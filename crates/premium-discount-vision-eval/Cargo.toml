@@ -29,6 +29,9 @@ premium-discount-nms.workspace = true
 # Wave P (desktop programs): cc folding, OS surfaces, click coordinates, overlay placement, focus theft
 premium-discount-schema.workspace = true
 premium-discount-window.workspace = true
+# Wave U (information-dense web): multilingual funnel query negation, superseding records
+premium-discount-analytic.workspace = true
+premium-discount-relay.workspace = true
 lv-core.workspace = true
 lv-screen.workspace = true
 lv-doc.workspace = true

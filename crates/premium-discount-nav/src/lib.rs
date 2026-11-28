@@ -69,8 +69,8 @@ pub use privacy::{
     PrivacyTrigger, RedactionKind, NAME_MAX_CHARS,
 };
 pub use region::{
-    above_layer, inside_modal, merge, merge_absorbing, obscured_ratio, sensitive_screen, unobscure_scroll, Rect, Region, Role, Source, CONTAIN_ABSORB, LAYER_BLOCKS,
-    MERGE_IOU,
+    above_layer, indent_tree, inside_modal, merge, merge_absorbing, obscured_ratio, sensitive_screen, unobscure_scroll, unobscure_scroll_x, IndentNode, Rect, Region,
+    Role, Source, CONTAIN_ABSORB, LAYER_BLOCKS, MERGE_IOU,
 };
 pub use resume::{
     frozen_overlap_ms, merge_frozen_spans, payment_route, receipt_finish_page, receipt_route, PrivacyPhase, PrivacyStateMachine, PrivacyTransitionCue, ResumeStepOutcome, StepContext,

@@ -17,6 +17,7 @@ pub mod wave_q;
 pub mod wave_r;
 pub mod wave_s;
 pub mod wave_t;
+pub mod wave_u;
 
 pub use suite::{contract, run_cases, BlindNavReport, CaseOutcome, Check};
 
@@ -28,6 +29,7 @@ pub const WAVES: &[(&str, &[(&str, suite::Runner)])] = &[
     ("blind_nav_wave_r", wave_r::RUNNERS),
     ("blind_nav_wave_s", wave_s::RUNNERS),
     ("blind_nav_wave_t", wave_t::RUNNERS),
+    ("blind_nav_wave_u", wave_u::RUNNERS),
 ];
 
 /// 지금 있는 모든 묶음을 돌려 하나의 보고로 합친다 (원장 줄 수 · 위반 수는 묶음마다 더한다)

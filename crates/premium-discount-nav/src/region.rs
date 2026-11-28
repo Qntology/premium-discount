@@ -194,6 +194,94 @@ pub fn unobscure_scroll(target: &Rect, covers: &[Rect]) -> Option<f32> {
     })
 }
 
+/// 가려진 `target` 이 왼쪽 · 오른쪽 고정 열(`position: sticky` 첫 열 · 끝 열) 사이로 보이게 할 가로 이동 (창 너비 비율).
+/// 내용을 오른쪽으로 밀면 +(가로 스크롤을 왼쪽으로), 왼쪽으로 밀면 − 다: 왼쪽 열(가운데가 창 왼쪽 절반) 밑이면 그 열의 오른쪽 끝까지
+/// 밀고, 오른쪽 열 밑이면 그 열의 왼쪽 끝까지 당긴다. 가리지 않았으면 `Some(0.0)`, 열 사이 틈이 `target` 보다 좁으면 `None`
+/// ([`unobscure_scroll`] 의 가로 판)
+pub fn unobscure_scroll_x(target: &Rect, covers: &[Rect]) -> Option<f32> {
+    let hit: Vec<&Rect> = covers.iter().filter(|c| c.overlap(target) > 0.0).collect();
+    if hit.is_empty() {
+        return Some(0.0);
+    }
+    let left_edge = covers.iter().filter(|c| c.center().0 < 0.5).map(|c| c.x + c.w).fold(0.0f32, f32::max);
+    let right_edge = covers.iter().filter(|c| c.center().0 >= 0.5).map(|c| c.x).fold(1.0f32, f32::min);
+    if right_edge - left_edge < target.w {
+        return None;
+    }
+    let (t0, t1) = (target.x, target.x + target.w);
+    Some(if t0 < left_edge {
+        left_edge - t0
+    } else if t1 > right_edge {
+        right_edge - t1
+    } else {
+        0.0
+    })
+}
+
+/// 들여쓰기 나무의 마디 하나 ([`indent_tree`])
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IndentNode {
+    /// 1 부터의 깊이 (맨 바깥 글이 1)
+    pub depth: u8,
+    /// 부모 글의 번호 (`regions` 안, 맨 바깥이면 None)
+    pub parent: Option<usize>,
+}
+
+/// 같은 들여쓰기 단계로 보는 왼쪽 끝의 차이 (창 너비 비율, 1920 px 창에서 약 8 px)
+const INDENT_TOLERANCE: f32 = 0.004;
+
+/// 들여쓰기로만 나타낸 답글 나무를 되살린다. 이슈 트래커 · 포럼의 대댓글이 모두 같은 `<div>` 평면 마크업이고 왼쪽 여백(24 px 의 배수)으로만
+/// 누구에 대한 답인지 보일 때, 읽는 순서로 놓인 글 영역의 왼쪽 끝에서 깊이와 부모를 낸다. 왼쪽 끝을 [`INDENT_TOLERANCE`] 안에서 묶은
+/// 무리의 평균이 단계이고, 들여쓰기 한 칸은 단계 사이 간격에서 어림한다([`indent_unit`]). 깊이는 가장 바깥 단계에서 몇 칸인가 + 1
+/// 이다(중간 단계가 화면에 없어도 칸 수로 센다). 부모는 거슬러 올라가며 처음 만나는 더 얕은 글이다(그보다 앞의 글은 다른 줄기다)
+pub fn indent_tree(regions: &[Region]) -> Vec<IndentNode> {
+    let mut lefts: Vec<f32> = regions.iter().map(|r| r.rect.x).collect();
+    lefts.sort_by(f32::total_cmp);
+    // (합, 수): 무리의 평균에서 허용 오차 안이면 같은 단계
+    let mut levels: Vec<(f32, f32)> = Vec::new();
+    for x in lefts {
+        match levels.last_mut() {
+            Some((sum, n)) if x - *sum / *n <= INDENT_TOLERANCE => {
+                *sum += x;
+                *n += 1.0;
+            }
+            _ => levels.push((x, 1.0)),
+        }
+    }
+    let centers: Vec<f32> = levels.iter().map(|(sum, n)| sum / n).collect();
+    let base = centers.first().copied().unwrap_or(0.0);
+    let unit = indent_unit(&centers);
+    let mut out: Vec<IndentNode> = Vec::with_capacity(regions.len());
+    for r in regions {
+        let steps = unit.map_or(0.0, |u| ((r.rect.x - base) / u).round().max(0.0));
+        let depth = (steps as u32 + 1).min(u32::from(u8::MAX)) as u8;
+        let parent = (0..out.len()).rev().find(|&j| out[j].depth < depth);
+        out.push(IndentNode { depth, parent });
+    }
+    out
+}
+
+/// 들여쓰기 한 칸 (단계 평균 `centers`, 오름차순): 가장 작은 간격의 1.5배 안인 간격들의 가운데 값으로 어림하고, 단계마다 칸 수를 정한 뒤
+/// 최소제곱으로 다듬는다 (픽셀 반올림 흔들림이 한 간격을 줄여도 먼 단계의 칸 수가 밀리지 않게). 단계가 하나면 None
+fn indent_unit(centers: &[f32]) -> Option<f32> {
+    let gaps: Vec<f32> = centers.windows(2).map(|w| w[1] - w[0]).collect();
+    let min = gaps.iter().copied().fold(f32::INFINITY, f32::min);
+    if !min.is_finite() || min <= 0.0 {
+        return None;
+    }
+    let mut near: Vec<f32> = gaps.iter().copied().filter(|g| *g <= 1.5 * min).collect();
+    near.sort_by(f32::total_cmp);
+    let rough = near[near.len() / 2];
+    let base = centers[0];
+    let (mut num, mut den) = (0.0f32, 0.0f32);
+    for c in centers {
+        let k = ((c - base) / rough).round();
+        num += k * (c - base);
+        den += k * k;
+    }
+    Some(if den > 0.0 { num / den } else { rough })
+}
+
 /// 열린 모달 밖의 후보를 뺀다. `inert` · native `<dialog>` 없이 뜬 모달에서도 배지가 바닥 페이지(뒤의 꼬리말 링크 …)로 새지
 /// 않게, 넓이의 [`CONTAIN_ABSORB`] 이상이 모달 사각형 안에 든 후보만 남긴다. 모달이 어디인지(dialog 역할 · 스크림 · 비전)는 부르는
 /// 쪽이 정한다
@@ -435,6 +523,38 @@ mod tests {
         pw.sensitive = true;
         let ink = region("cell:5,5", Role::Text, "읽은 글자", (0.3, 0.4, 0.4, 0.05), Source::Vision);
         assert_eq!(merge(vec![pw, ink], MERGE_IOU)[0].name, "");
+    }
+
+    #[test]
+    fn a_cell_under_a_sticky_first_column_is_scrolled_clear_sideways() {
+        let first_col = Rect::new(0.0, 0.10, 0.22, 0.80).unwrap();
+        let last_col = Rect::new(0.90, 0.10, 0.10, 0.80).unwrap();
+        let half_under = Rect::new(0.15, 0.40, 0.15, 0.05).unwrap();
+        let right_under = Rect::new(0.85, 0.40, 0.10, 0.05).unwrap();
+        let clear = Rect::new(0.40, 0.40, 0.15, 0.05).unwrap();
+        assert!((obscured_ratio(&half_under, &[first_col, last_col]) - 7.0 / 15.0).abs() < 1e-4);
+        let right = unobscure_scroll_x(&half_under, &[first_col, last_col]).unwrap();
+        assert!((right - 0.07).abs() < 1e-5, "{right}");
+        let left = unobscure_scroll_x(&right_under, &[first_col, last_col]).unwrap();
+        assert!((left + 0.05).abs() < 1e-5, "{left}");
+        assert_eq!(unobscure_scroll_x(&clear, &[first_col, last_col]), Some(0.0));
+        let wide = Rect::new(0.10, 0.40, 0.75, 0.05).unwrap();
+        assert_eq!(unobscure_scroll_x(&wide, &[first_col, last_col]), None);
+    }
+
+    #[test]
+    fn flat_replies_get_their_depth_and_parent_back_from_the_indent() {
+        // 24 px steps on a 1920 px window: 0.0125 of the width per level, a little jitter, depth 3 skipped once
+        let step = 24.0 / 1920.0;
+        let at = |level: f32, jitter: f32| region("thread>div", Role::Text, "", (0.10 + step * level + jitter, 0.1, 0.5, 0.05), Source::Tree);
+        let comments = vec![at(0.0, 0.0), at(1.0, 0.001), at(2.0, -0.001), at(1.0, 0.0), at(0.0, 0.0005), at(1.0, 0.0), at(3.0, 0.0), at(7.0, 0.0)];
+        let tree = indent_tree(&comments);
+        let depths: Vec<u8> = tree.iter().map(|n| n.depth).collect();
+        assert_eq!(depths, [1, 2, 3, 2, 1, 2, 4, 8]);
+        let parents: Vec<Option<usize>> = tree.iter().map(|n| n.parent).collect();
+        assert_eq!(parents, [None, Some(0), Some(1), Some(0), None, Some(4), Some(5), Some(6)], "a skipped level hangs on the nearest shallower reply");
+        assert!(indent_tree(&[]).is_empty());
+        assert_eq!(indent_tree(&[at(0.0, 0.0)]), [IndentNode { depth: 1, parent: None }]);
     }
 
     #[test]

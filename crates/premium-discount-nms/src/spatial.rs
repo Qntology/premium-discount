@@ -232,11 +232,22 @@ impl TableCellContext {
     }
 }
 
+/// Fewest requests for which a cell's mean over the requests is taken as that cell's hubness ([`assign_table_cells`])
+pub const MIN_REQUESTS_FOR_CELL_CENTERING: usize = 4;
+
+fn is_value_role(role: &str) -> bool {
+    let r = role.trim();
+    r.is_empty() || r.eq_ignore_ascii_case("value")
+}
+
 /// Requests ↔ table cells, one to one, on the cells' 2D context. Each cell is embedded from
 /// [`TableCellContext::embed_text`]; the cosine matrix `[request][cell]` is double-centred
 /// ([`double_center_guarded`](premium_discount_sds::matrix::double_center_guarded)) and assigned with the noise-margin
 /// gate of [`exclusive_assign_adaptive`](premium_discount_sds::matrix::exclusive_assign_adaptive), which holds back any
 /// request whose best cells form a flat tie ([`TieKind::Flat`](premium_discount_sds::TieKind)) instead of guessing.
+/// With fewer than [`MIN_REQUESTS_FOR_CELL_CENTERING`] requests only each request's own mean is removed: a cell's mean over
+/// two or three questions measures how the questions relate (two questions about the same row lift that row's cells), not
+/// how generic the cell is, and removing it would steer each question away from the row it shares.
 /// `margin` is raised to a positive value, so an exact tie never wins by a margin of 0.
 /// Returns per request `(cell index, raw cosine, centred margin)` and the gate's diagnostics.
 pub fn assign_table_cells(
@@ -246,7 +257,34 @@ pub fn assign_table_cells(
     residual: f32,
     margin: f32,
 ) -> (Vec<Option<(usize, f32, f32)>>, Vec<premium_discount_sds::AssignDiag>) {
-    use premium_discount_sds::matrix::{double_center_guarded, exclusive_assign_adaptive};
+    assign_table_cells_inner(requests, None, cells, embedder, residual, margin)
+}
+
+/// [`assign_table_cells`] where each request names the cell role it asks for (`""` or `"value"` for the plain value, else
+/// `"unit"`, `"struck"`, `"note"` …): a request only competes for cells of that role. A plain price question never lands on
+/// the struck old figure in the same cell, even after a near-identical row's question took the value it wanted.
+/// `roles` has one entry per request
+pub fn assign_table_cells_by_role(
+    requests: &[Vec<f32>],
+    roles: &[&str],
+    cells: &[TableCellContext],
+    embedder: &dyn crate::embed::TextEmbedder,
+    residual: f32,
+    margin: f32,
+) -> (Vec<Option<(usize, f32, f32)>>, Vec<premium_discount_sds::AssignDiag>) {
+    assert_eq!(roles.len(), requests.len(), "one role per request");
+    assign_table_cells_inner(requests, Some(roles), cells, embedder, residual, margin)
+}
+
+fn assign_table_cells_inner(
+    requests: &[Vec<f32>],
+    roles: Option<&[&str]>,
+    cells: &[TableCellContext],
+    embedder: &dyn crate::embed::TextEmbedder,
+    residual: f32,
+    margin: f32,
+) -> (Vec<Option<(usize, f32, f32)>>, Vec<premium_discount_sds::AssignDiag>) {
+    use premium_discount_sds::matrix::{double_center_guarded, exclusive_assign_adaptive, ABSENT};
     use premium_discount_sds::TieKind;
     if requests.is_empty() || cells.is_empty() {
         return (vec![None; requests.len()], Vec::new());
@@ -254,11 +292,32 @@ pub fn assign_table_cells(
     let texts: Vec<String> = cells.iter().map(TableCellContext::embed_text).collect();
     let refs: Vec<&str> = texts.iter().map(String::as_str).collect();
     let cell_vecs = embedder.embed_batch(&refs);
+    let wants = |i: usize, cell: &TableCellContext| {
+        roles.is_none_or(|r| {
+            let (asked, held) = (r[i].trim(), cell.cell_role.trim());
+            if is_value_role(asked) {
+                is_value_role(held)
+            } else {
+                asked.eq_ignore_ascii_case(held)
+            }
+        })
+    };
     let raw: Vec<Vec<f32>> = requests
         .iter()
-        .map(|q| cell_vecs.iter().map(|c| cosine(q, c).max(0.0)).collect())
+        .enumerate()
+        .map(|(i, q)| cell_vecs.iter().zip(cells).map(|(c, cell)| if wants(i, cell) { cosine(q, c).max(0.0) } else { ABSENT }).collect())
         .collect();
-    let centred = double_center_guarded(&raw);
+    let centred = if requests.len() >= MIN_REQUESTS_FOR_CELL_CENTERING {
+        double_center_guarded(&raw)
+    } else {
+        raw.iter()
+            .map(|row| {
+                let present: Vec<f32> = row.iter().copied().filter(|v| *v >= 0.0).collect();
+                let mean = if present.len() > 1 { present.iter().sum::<f32>() / present.len() as f32 } else { 0.0 };
+                row.iter().map(|v| if *v >= 0.0 { v - mean } else { ABSENT }).collect()
+            })
+            .collect()
+    };
     let margin = margin.max(1e-6);
     let (assigned, diags) = exclusive_assign_adaptive(&centred, residual, margin, |_, _, tie| tie != TieKind::Flat);
     let out = assigned
@@ -434,6 +493,41 @@ mod tests {
             assert_eq!(premium_discount_sds::matrix::line_tie_shape(&centred, line, -1.0).map(|s| s.0), Some(TieKind::Flat));
         }
         assert_eq!(assign_table_cells(&[], &cells, &e, 0.0, 0.02).0.len(), 0);
+    }
+
+    #[test]
+    fn two_questions_about_one_row_both_land_on_that_row() {
+        // rows told apart by one letter; both questions ask about row C
+        let e = HashedNgramEmbedder::default();
+        let cols = ["엘리베이터", "역까지 도보", "주차", "층", "관리비"];
+        let mut cells = Vec::new();
+        for (r, row) in ["매물 A", "매물 B", "매물 C", "매물 D", "매물 E", "매물 F"].iter().enumerate() {
+            for (c, col) in cols.iter().enumerate() {
+                let label = [if r % 2 == 0 { "있음" } else { "없음" }.to_string(), format!("도보 {}분", 3 + 2 * r), format!("{}대", 1 + r % 2), format!("{}층", 3 + r), format!("{}만 원", 12 + 3 * r)][c].clone();
+                cells.push(TableCellContext { table_title: "조건".into(), row_header: (*row).into(), col_header: (*col).into(), cell_role: "value".into(), raw_label: label });
+            }
+        }
+        let requests = vec![e.embed("매물 C 엘리베이터 유무"), e.embed("매물 C 역까지 도보 시간")];
+        let (got, _) = assign_table_cells(&requests, &cells, &e, 0.0, 0.02);
+        assert_eq!(got.iter().map(|g| g.map(|x| x.0)).collect::<Vec<_>>(), [Some(10), Some(11)], "{got:?}");
+    }
+
+    #[test]
+    fn a_plain_question_never_takes_the_struck_figure_beside_its_value() {
+        // two rows whose names collide once '+' is dropped; each price cell also holds a struck old price
+        let e = HashedNgramEmbedder::default();
+        let mut cells = Vec::new();
+        for (r, row) in ["phone s25", "phone s25+", "tablet x"].iter().enumerate() {
+            cells.push(TableCellContext { table_title: "compare".into(), row_header: (*row).into(), col_header: "price".into(), cell_role: "value".into(), raw_label: format!("{}", 790 + 70 * r) });
+            cells.push(TableCellContext { table_title: "compare".into(), row_header: (*row).into(), col_header: "price".into(), cell_role: "struck".into(), raw_label: format!("{}", 1_050 + 70 * r) });
+        }
+        let requests: Vec<Vec<f32>> = ["phone s25 price", "phone s25+ price", "tablet x price"].iter().map(|q| e.embed(q)).collect();
+        let (got, _) = assign_table_cells_by_role(&requests, &["value"; 3], &cells, &e, 0.0, 0.02);
+        assert!(got.iter().all(|g| g.is_none_or(|x| cells[x.0].cell_role == "value")), "{got:?}");
+        assert_eq!(got[2].map(|x| x.0), Some(4));
+        // asking for the old price by its role finds it
+        let (old, _) = assign_table_cells_by_role(&[e.embed("tablet x price struck")], &["struck"], &cells, &e, 0.0, 0.02);
+        assert_eq!(old[0].map(|x| x.0), Some(5));
     }
 
     #[test]

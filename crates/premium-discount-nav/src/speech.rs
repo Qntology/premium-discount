@@ -5,7 +5,8 @@
 //!
 //! - 조각이 끝나지 않았으면(말줄임 · 쉼표 · 간투사 · 종결 없는 두 낱말 이하) 기다리고, 끝났으면 모은 것을 낸다.
 //! - 앞 조각에서 [`SPEECH_COALESCE_WINDOW_MS`] 가 지나면 모은 것을 버리고 새로 시작한다 ([`SpeechCoalescer::flush_if_due`] 는 낸다).
-//! - 명시적 정정 · 취소("아니", "취소", "말고", "cancel", "stop" …)는 모은 것을 버리고 그 발화를 바로 낸다.
+//! - 명시적 정정 · 취소("아니", "취소", "말고", "cancel", "stop" …)는 모은 것을 버리고 그 발화를 바로 낸다. 다만 "-지" 로 끝난
+//!   낱말 뒤의 "말고"("제외하지 말고 보여줘": 금지의 "-지 말다")는 정정이 아니라 이어지는 말이다.
 
 /// 조각을 잇는 창 (ms)
 pub const SPEECH_COALESCE_WINDOW_MS: u64 = 2_500;
@@ -50,11 +51,17 @@ impl SpeechCoalescer {
         }
     }
 
-    fn is_cancel_or_correction(s: &str) -> bool {
+    /// 정정 · 취소 발화인가. "말고" 로 시작하는 낱말은 앞 낱말이 "-지" 로 끝나면(금지의 "-지 말고") 정정이 아니다. 낱말마다 끊어
+    /// 말하면 "말고" 가 홀로 들어오므로, 조각의 첫 낱말이면 `prev`(앞에 모아 둔 조각)의 끝을 본다
+    fn is_cancel_or_correction(s: &str, prev: Option<&str>) -> bool {
         let t = s.trim().to_ascii_lowercase();
-        ["아니", "취소", "말고", "그만", "cancel", "no wait", "stop"]
+        let prohibitive = |before: &str| before.trim_end().ends_with('지');
+        let words: Vec<&str> = t.split_whitespace().collect();
+        let malgo = words
             .iter()
-            .any(|k| t.starts_with(k) || t.contains(" 말고") || t.contains("취소"))
+            .enumerate()
+            .any(|(i, w)| w.starts_with("말고") && !if i == 0 { prev.is_some_and(prohibitive) } else { prohibitive(words[i - 1]) });
+        ["아니", "취소", "그만", "cancel", "no wait", "stop"].iter().any(|k| t.starts_with(k)) || t.contains("취소") || malgo
     }
 
     fn is_incomplete_fragment(s: &str) -> bool {
@@ -106,7 +113,9 @@ impl SpeechCoalescer {
         if raw.is_empty() {
             return CoalesceOutcome::Buffering;
         }
-        if Self::is_cancel_or_correction(raw) {
+        // 창 안의 앞 조각 (창이 지났으면 모은 것은 곧 버려진다)
+        let prev = self.last_at_ms.filter(|p| now_ms.saturating_sub(*p) <= self.window_ms).and(self.fragments.last()).map(String::as_str);
+        if Self::is_cancel_or_correction(raw, prev) {
             self.fragments.clear();
             self.last_at_ms = None;
             return CoalesceOutcome::CancelledAndReplaced(collapse_ws(raw));
@@ -166,6 +175,23 @@ mod tests {
         assert_eq!(coal.push("어... 3번", 5_000), CoalesceOutcome::Buffering);
         assert_eq!(coal.push("아니 취소 1번으로", 5_700), CoalesceOutcome::CancelledAndReplaced("아니 취소 1번으로".to_string()));
         assert_eq!(coal.flush_if_due(10_000), None);
+    }
+
+    #[test]
+    fn a_prohibitive_malgo_continues_the_utterance() {
+        // "제외하지 말고 보여줘", said word by word: one utterance, nothing thrown away
+        let mut c = SpeechCoalescer::new();
+        let words = ["결제", "페이지는", "제외하지", "말고", "보여줘"];
+        let outs: Vec<CoalesceOutcome> = words.iter().enumerate().map(|(i, w)| c.push(w, 1_000 + 1_200 * i as u64)).collect();
+        assert!(outs[..4].iter().all(|o| *o == CoalesceOutcome::Buffering), "{outs:?}");
+        assert_eq!(outs[4], CoalesceOutcome::Ready("결제 페이지는 제외하지 말고 보여줘".into()));
+        // in one breath too
+        assert_eq!(SpeechCoalescer::new().push("결제 페이지 제외하지 말고 보여줘", 0), CoalesceOutcome::Ready("결제 페이지 제외하지 말고 보여줘".into()));
+        // "3번 말고 4번" is still a correction, split or whole
+        let mut c = SpeechCoalescer::new();
+        assert_eq!(c.push("3번", 0), CoalesceOutcome::Buffering);
+        assert_eq!(c.push("말고 4번", 1_200), CoalesceOutcome::CancelledAndReplaced("말고 4번".into()));
+        assert_eq!(SpeechCoalescer::new().push("3번 말고 4번 눌러 줘", 0), CoalesceOutcome::CancelledAndReplaced("3번 말고 4번 눌러 줘".into()));
     }
 
     #[test]

@@ -10,7 +10,9 @@
 //!    "안 · 못 · 않 · 없이 · 제외 · 빼고", 일본어 "ない · なかった · せず · なし · 以外")는 앞의 가장 가까운 구간. 그쪽에 구간이
 //!    없으면 반대쪽에서 찾는다.
 //! 3. **홀수면 제외, 짝수면 포함** (이중 부정은 긍정): 한국어 · 영어 낱말 구간은 premium-discount-nms 의 [`read_span`] 부정 수와
-//!    견줘 큰 쪽을 쓴다 ("결제하지 않은" 의 긴 부정).
+//!    견줘 큰 쪽을 쓴다 ("결제하지 않은" 의 긴 부정). 빼라는 동사(exclude · ausschließen · exclure · 제외하지 · 除外 · 排除 …)도
+//!    표지 하나다: "X 를 빼라" 는 X 를 빼고, "빼지 마라" 는 표지 둘이 같은 구간을 덮어 그 구간의 극성을 바꾸지 않는다
+//!    ("결제 페이지는 안 간 경로 제외하지 말고" 의 결제 페이지는 "안" 하나만큼 제외).
 //! 4. **주절 우선**: 같은 키가 포함과 제외로 함께 나오면 주절(양보절이 아닌 절)의 것이, 그래도 같으면 뒤의 것이 이긴다.
 //!
 //! 표는 질의 언어(`lang`)에서 고른다: 이탈리아어 "ma"(그러나), 체코어 "ale"(그러나), 스페인어 "sin"(없이) 같은 낱말이 다른 언어
@@ -41,7 +43,10 @@ const NO_GLUED: &[(&str, bool)] = &[];
 
 const KO: Table = Table {
     forward: EMPTY,
-    backward: &["안", "못", "않", "않은", "않고", "않았고", "않았던", "않았는데", "못한", "못했고", "아닌", "없이", "없는", "제외", "제외한", "제외하고", "빼고", "말고"],
+    backward: &[
+        "안", "못", "않", "않은", "않고", "않았고", "않았던", "않았는데", "못한", "못했고", "아닌", "없이", "없는", "제외", "제외한", "제외하고", "제외하지", "빼고", "빼지",
+        "말고",
+    ],
     adversative: &["근데", "그런데", "하지만", "그렇지만", "그러나", "다만", "반면"],
     concessive_next: EMPTY,
     glued: NO_GLUED,
@@ -51,7 +56,7 @@ const KO: Table = Table {
 const EN: Table = Table {
     forward: &[
         "not", "never", "no", "don't", "dont", "didn't", "didnt", "doesn't", "doesnt", "haven't", "hasn't", "hadn't", "wasn't", "weren't",
-        "won't", "can't", "cannot", "without", "except", "excluding",
+        "won't", "can't", "cannot", "without", "except", "excluding", "exclude", "excludes", "excluded",
     ],
     backward: EMPTY,
     adversative: &["but", "however", "yet"],
@@ -65,7 +70,18 @@ const JA: Table = Table {
     backward: EMPTY,
     adversative: EMPTY,
     concessive_next: EMPTY,
-    glued: &[("なかった", false), ("ません", false), ("せず", false), ("ずに", false), ("ない", false), ("なし", false), ("以外", false), ("除く", false), ("除き", false)],
+    glued: &[
+        ("なかった", false),
+        ("ません", false),
+        ("せず", false),
+        ("ずに", false),
+        ("ない", false),
+        ("なし", false),
+        ("以外", false),
+        ("除外", false),
+        ("除く", false),
+        ("除き", false),
+    ],
     glued_adversative: &["のに", "けれど", "けど", "しかし", "でも"],
     adversative_endings: EMPTY,
 };
@@ -74,12 +90,12 @@ const ZH: Table = Table {
     backward: EMPTY,
     adversative: EMPTY,
     concessive_next: EMPTY,
-    glued: &[("没有", true), ("沒有", true), ("除了", true), ("没", true), ("沒", true), ("不", true), ("未", true), ("无", true), ("無", true)],
+    glued: &[("没有", true), ("沒有", true), ("除了", true), ("排除", true), ("没", true), ("沒", true), ("不", true), ("未", true), ("无", true), ("無", true)],
     glued_adversative: &["但是", "可是", "然而", "但", "却"],
     adversative_endings: EMPTY,
 };
 const DE: Table = Table {
-    forward: &["nicht", "nie", "niemals", "kein", "keine", "keinen", "keinem", "keiner", "ohne", "außer", "ausser"],
+    forward: &["nicht", "nie", "niemals", "kein", "keine", "keinen", "keinem", "keiner", "ohne", "außer", "ausser", "ausschließen", "ausschliessen", "ausgeschlossen"],
     backward: EMPTY,
     adversative: &["aber", "jedoch", "doch", "sondern"],
     concessive_next: &["obwohl", "obgleich"],
@@ -89,7 +105,7 @@ const DE: Table = Table {
 };
 const FR: Table = Table {
     // "ne … pas" 는 "pas" 하나로 센다
-    forward: &["pas", "jamais", "aucun", "aucune", "sans", "sauf"],
+    forward: &["pas", "jamais", "aucun", "aucune", "sans", "sauf", "exclure", "exclus", "exclue", "exclues"],
     backward: EMPTY,
     adversative: &["mais", "cependant", "pourtant"],
     concessive_next: &["bien", "quoique"],
@@ -98,7 +114,7 @@ const FR: Table = Table {
     adversative_endings: EMPTY,
 };
 const ES: Table = Table {
-    forward: &["no", "nunca", "jamás", "sin", "excepto", "salvo"],
+    forward: &["no", "nunca", "jamás", "sin", "excepto", "salvo", "excluir", "excluye", "excluyas", "excluya", "excluyan", "excluyendo"],
     backward: EMPTY,
     adversative: &["pero", "sino", "sin embargo"],
     concessive_next: &["aunque"],
@@ -107,7 +123,7 @@ const ES: Table = Table {
     adversative_endings: EMPTY,
 };
 const IT: Table = Table {
-    forward: &["non", "mai", "senza", "tranne", "eccetto"],
+    forward: &["non", "mai", "senza", "tranne", "eccetto", "escludere", "escludi", "escludendo"],
     backward: EMPTY,
     adversative: &["ma", "però", "tuttavia"],
     concessive_next: &["sebbene", "benché"],
@@ -116,7 +132,7 @@ const IT: Table = Table {
     adversative_endings: EMPTY,
 };
 const PT: Table = Table {
-    forward: &["não", "nao", "nunca", "sem", "exceto"],
+    forward: &["não", "nao", "nunca", "sem", "exceto", "excluir", "exclua", "excluam", "excluindo"],
     backward: EMPTY,
     adversative: &["mas", "porém", "contudo"],
     concessive_next: &["embora"],
@@ -125,7 +141,7 @@ const PT: Table = Table {
     adversative_endings: EMPTY,
 };
 const NL: Table = Table {
-    forward: &["niet", "nooit", "geen", "zonder", "behalve"],
+    forward: &["niet", "nooit", "geen", "zonder", "behalve", "uitsluiten", "uitgesloten"],
     backward: EMPTY,
     adversative: &["maar", "echter"],
     concessive_next: &["hoewel", "ofschoon"],
@@ -134,7 +150,7 @@ const NL: Table = Table {
     adversative_endings: EMPTY,
 };
 const CS: Table = Table {
-    forward: &["ne", "nikdy", "bez", "kromě"],
+    forward: &["ne", "nikdy", "bez", "kromě", "vyloučit", "vylučovat", "vyluč", "vylučte"],
     backward: EMPTY,
     adversative: &["ale", "však", "avšak"],
     concessive_next: &["ačkoli", "ačkoliv"],
@@ -143,7 +159,7 @@ const CS: Table = Table {
     adversative_endings: EMPTY,
 };
 const AR: Table = Table {
-    forward: &["لم", "لا", "لن", "ليس", "دون", "بدون", "بلا", "غير"],
+    forward: &["لم", "لا", "لن", "ليس", "دون", "بدون", "بلا", "غير", "استبعد", "تستبعد", "استبعاد", "باستثناء"],
     backward: EMPTY,
     adversative: &["لكن", "ولكن"],
     concessive_next: &["رغم"],
@@ -340,6 +356,35 @@ mod tests {
             let p = span_polarities(text, lang, &spans_of(text, &phrases));
             assert!(!p[0].main && p[1].main, "{lang}: the step before the adversative is the concessive clause");
         }
+    }
+
+    #[test]
+    fn an_exclusion_verb_excludes_and_its_negation_leaves_the_step_alone() {
+        // "X 를 빼라" 는 X 를 뺀다 (예전에는 빼라는 동사를 읽지 않아 X 를 포함했다)
+        assert_eq!(excluded("exclude the checkout from cart sessions", "en", &["checkout", "cart"]), vec![true, false]);
+        assert_eq!(excluded("Warenkorb-Besuche, Kasse ausschließen", "de", &["warenkorb", "kasse"]), vec![false, true]);
+        assert_eq!(excluded("決済ページを除外したカートの記録", "ja", &["決済ページ", "カート"]), vec![true, false]);
+        // "빼지 마라": 표지 둘이 같은 구간을 덮어 바뀌지 않는다. 앞의 부정 하나("안" · "never" · "ohne" …)만 남는다
+        let cases: [(&str, &str, [&str; 3]); 12] = [
+            ("ko", "장바구니에는 담았는데 쿠폰 오류 나서 결제 페이지는 안 간 경로 제외하지 말고 보여줘", ["장바구니", "쿠폰", "결제 페이지"]),
+            ("en", "show the sessions that added to the cart and used a coupon but never reached the checkout, don't exclude them", ["cart", "coupon", "checkout"]),
+            ("ja", "カートに入れたのにクーポンエラーで決済ページに進まなかった経路を除外しないで表示して", ["カート", "クーポン", "決済ページ"]),
+            ("zh", "不要排除加入购物车并使用优惠券但是没有进入结算页面的路径", ["购物车", "优惠券", "结算页面"]),
+            ("de", "Pfade mit Warenkorb und Gutschein, aber ohne Kasse nicht ausschließen", ["warenkorb", "gutschein", "kasse"]),
+            ("fr", "ne pas exclure les parcours avec panier et coupon mais sans aller au paiement", ["panier", "coupon", "au paiement"]),
+            ("es", "no excluyas los recorridos con carrito y cupón pero sin llegar al pago", ["carrito", "cupón", "al pago"]),
+            ("it", "non escludere i percorsi con carrello e coupon ma senza arrivare al pagamento", ["carrello", "coupon", "al pagamento"]),
+            ("pt", "não exclua os percursos com carrinho e cupom mas sem chegar ao pagamento", ["carrinho", "cupom", "ao pagamento"]),
+            ("nl", "paden met winkelwagen en kortingsbon maar zonder afrekenen niet uitsluiten", ["winkelwagen", "kortingsbon", "afrekenen"]),
+            ("cs", "nevylučuj cesty s košíkem a kupónem, ale bez pokladny", ["košíkem", "kupónem", "pokladny"]),
+            ("ar", "لا تستبعد المسارات مع سلة مع كوبون لكن بدون صفحة الدفع", ["سلة", "كوبون", "صفحة الدفع"]),
+        ];
+        for (lang, text, phrases) in cases {
+            assert_eq!(excluded(text, lang, &phrases), vec![false, false, true], "{lang}: {text}");
+        }
+        // 빼라는 동사를 부정한 것만 있으면 아무것도 빼지 않는다
+        assert_eq!(excluded("don't exclude the checkout", "en", &["checkout"]), vec![false]);
+        assert_eq!(excluded("결제 페이지 제외하지 말고", "ko", &["결제 페이지"]), vec![false]);
     }
 
     #[test]
