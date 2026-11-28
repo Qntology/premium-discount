@@ -572,6 +572,8 @@ pub struct LiveEpisodeWindow {
     search_ms: i64,
     locked: bool,
     tainted: bool,
+    /// 앱이 일하는 동안 사용자가 기다린다 ([`LiveEpisodeWindow::begin_wait`])
+    waiting: bool,
 }
 
 impl LiveEpisodeWindow {
@@ -599,6 +601,10 @@ impl LiveEpisodeWindow {
     /// 잠금 중에는 받지 않는다
     pub fn note_activity(&mut self, now_ms: i64) {
         if self.locked {
+            return;
+        }
+        if self.waiting {
+            self.last_pointer_active_ms = self.last_pointer_active_ms.max(now_ms);
             return;
         }
         let gap = now_ms - self.last_pointer_active_ms;
@@ -640,13 +646,33 @@ impl LiveEpisodeWindow {
         }
     }
 
-    /// 지금 에피소드의 실시간 판독 ([`FrictionBaselines::peek_live`]). 잠금 중에는 경보를 내지 않는다(Calm)
+    /// 지금 에피소드의 실시간 판독 ([`FrictionBaselines::peek_live`]). 잠금 · 기다림 중에는 경보를 내지 않는다(Calm)
     pub fn peek(&self, baselines: &FrictionBaselines, now_ms: i64, ghost_overrun_ms: u32, p: &BehaviorParams) -> LiveFrictionReading {
         let mut reading = baselines.peek_live(&self.cc, &self.screen, &self.episode, &self.probe(now_ms, ghost_overrun_ms), p);
-        if self.locked {
+        if self.locked || self.waiting {
             reading.stage = FrictionAlertStage::Calm;
         }
         reading
+    }
+
+    /// 앱이 일하는 동안(인코딩 · 렌더 · 설치 진행 막대) 사용자가 기다린다. 그동안의 활동(진행률을 들으려는 키 · 포인터)은 첫 동작
+    /// 전 탐색 시간에 넣지 않고, 실시간 판독은 순항(Calm)이다. 개인정보 잠금과 달리 사건은 지우지 않고 에피소드도 기록한다. 기다림을
+    /// 알아보는 것(진행 막대 · 바쁨 커서 · 작업 표시줄 진행률)은 부르는 쪽이 한다. 화면이 바뀌면 기다림도 끝난다
+    pub fn begin_wait(&mut self, now_ms: i64) {
+        self.note_activity(now_ms);
+        self.waiting = true;
+    }
+
+    /// 기다림이 끝났다: 이때부터 탐색 시계가 다시 간다 (기다린 시간은 넣지 않는다)
+    pub fn end_wait(&mut self, now_ms: i64) {
+        if self.waiting {
+            self.waiting = false;
+            self.last_pointer_active_ms = self.last_pointer_active_ms.max(now_ms);
+        }
+    }
+
+    pub fn waiting(&self) -> bool {
+        self.waiting
     }
 
     /// 키보드 Tab/화살표·UIA 포커스·단일 스위치 입력 등 비포인터 활성 신호를 기록해 AFK 오판을 막는다 (Phase 7 Part 1).
@@ -670,7 +696,7 @@ impl LiveEpisodeWindow {
             ghost_overrun_ms: ghost_overrun_ms.saturating_sub(grace),
         };
         let mut reading = baselines.peek_live(&self.cc, &self.screen, &self.episode, &probe, p);
-        if self.locked {
+        if self.locked || self.waiting {
             reading.stage = FrictionAlertStage::Calm;
         }
         reading
@@ -732,6 +758,7 @@ impl LiveEpisodeWindow {
         self.last_pointer_active_ms = now_ms;
         self.acted_on_screen = false;
         self.search_ms = 0;
+        self.waiting = false;
         // 잠금 중에 시작한 에피소드도 잠금을 걸친다
         self.tainted = self.locked;
     }
@@ -1014,6 +1041,41 @@ mod tests {
         let (live_rz, decided_rz) = (first.region.unwrap().z.unwrap(), decided.region.unwrap().z.unwrap());
         assert!((live_rz - decided_rz).abs() < 1e-12);
         assert_eq!((first.committed_friction, first.effective_friction), (decided.friction, decided.friction), "가상 탐색이 없으면 같다");
+    }
+
+    #[test]
+    fn polling_a_progress_dialog_while_the_app_works_is_waiting_not_searching() {
+        let p = BehaviorParams::default();
+        let mut b = FrictionBaselines::default();
+        peers(&mut b, "editor.exe", 12, &p);
+        // a 95 s export: the progress dialog is a screen of its own, the user presses a key every 5 s to hear the percentage
+        let poll = |w: &mut LiveEpisodeWindow| {
+            let mut worst = FrictionAlertStage::Calm;
+            for t in (5_000..=95_000).step_by(5_000) {
+                w.note_non_pointer_activity(t);
+                let s = w.peek(&b, t, 0, &p).stage;
+                if s != FrictionAlertStage::Calm {
+                    worst = s;
+                }
+            }
+            worst
+        };
+        let mut before = LiveEpisodeWindow::new("editor.exe", "0xexport-progress", 0);
+        assert_eq!(poll(&mut before), FrictionAlertStage::CoachReady, "unmarked, the wait reads as a search");
+        let mut w = LiveEpisodeWindow::new("editor.exe", "0xexport-progress", 0);
+        w.begin_wait(0);
+        assert!(w.waiting());
+        assert_eq!(poll(&mut w), FrictionAlertStage::Calm);
+        assert_eq!(w.active_unacted_search_ms(), 0);
+        // events still land (the episode is recorded), and the clock runs again once the work is done
+        assert!(w.push_filtered(at(96_000, Signal::Engaged, "#1"), false));
+        w.end_wait(97_000);
+        w.note_non_pointer_activity(99_000);
+        assert!(!w.waiting() && w.recordable() && w.events().len() == 1);
+        // a new screen ends the wait
+        w.begin_wait(100_000);
+        let _ = w.flush_completed("0xeditor", 101_000);
+        assert!(!w.waiting());
     }
 
     #[test]

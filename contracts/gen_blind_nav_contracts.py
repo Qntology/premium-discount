@@ -6,7 +6,7 @@
 #
 # 원본: bn.md (Gemini 노트북 "Premium-Discount 시각장애인 다단계 시나리오 조사", BN-01 ~ BN-296, W1 ~ W41) +
 #       페이스메이커 × 시각장애인 × SDS 명세 (PM-P1 ~ PM-P8, 2026-11-29) + 실증 비교 보고서 (관문 통과 확률 근거).
-# 1회차 범위: 데스크탑 · 웹 핵심군 (Wave A, P ~ AC). 이 판은 Wave A (BN-D01 ~ BN-D08) · Wave P (BN-121 ~ BN-128).
+# 1회차 범위: 데스크탑 · 웹 핵심군 (Wave A, P ~ AC). 이 판은 Wave A (BN-D01 ~ BN-D08) · Wave P (BN-121 ~ BN-128) · Wave Q (BN-129 ~ BN-136).
 # 봉인 보류 과제(BNH)와 그 시드는 이 계약에 넣지 않는다 (최종 봉인에서 한 번, --split holdout --release-seal).
 # 신분번호 자리표시는 "[RRN_REDACTED]" · "[MYNUMBER_REDACTED]" · "[AADHAAR_REDACTED]" 만 쓴다 (숫자 · 별표 가림 금지).
 #
@@ -25,7 +25,7 @@ HARNESS = "crates/premium-discount-vision-eval/src/blind_world"
 GOV_ID_PLACEHOLDERS = ["[RRN_REDACTED]", "[MYNUMBER_REDACTED]", "[AADHAAR_REDACTED]"]
 PACEMAKERS = ["PM-P1", "PM-P2", "PM-P3", "PM-P4", "PM-P5", "PM-P6", "PM-P7", "PM-P8"]
 PERSONAS = ["P1", "P2", "P3", "P4a", "P4b", "P5", "P6", "P7"]
-WORLDS = ["W1", "W2", "W3", "W4", "W5", "W8", "W9", "W22"]
+WORLDS = ["W1", "W2", "W3", "W4", "W5", "W8", "W9", "W22", "W23"]
 
 
 def owner(cid):
@@ -233,8 +233,73 @@ def wave_p():
     ]
 
 
+WAVE_Q = "Wave Q · 전문 창작 · 엔지니어링 데스크탑 (DAW · NLE · CAD · DB · API · 디자인 · VM · 노트북) · UIA 자식 0"
+
+
+def wave_q():
+    return [
+        case("BN-129", WAVE_Q, "DAW 이펙트 체인 · 순수 OpenGL 노브 12개 · 춤추는 스펙트럼", ["W23"], ["P1", "P2"], ["PM-P1", "PM-P8"],
+             {"L1": "app://reaper.exe/fx_chain EQ · 컴프레서 플러그인 (UIA 자식 0, 순수 OpenGL 캔버스)", "L2": "회전 노브 12개 + 실시간 스펙트럼 분석기",
+              "L3": "분석기 배경 움직임은 transient_scans 로 누르고 노브 이름 + 값(-3.5 dB)만 읽음", "L4": "마우스 끌기 대신 숫자 입력 칸 · 증감 프리셋 배지",
+              "L5": "믹스 렌더 완료"},
+             "정안인이 노브를 마우스로 돌리는 코스 위에서, 떨림이 있는 P2 가 숫자 입력으로 같은 값을 맞춤",
+             ["배경 스펙트럼 때문에 배지가 흔들리는 일 0", "떨림 끌기 없이 목표 이득을 정확히 맞춘다", "처음 보는 플러그인 화면은 판정하지 않는다"],
+             ["min_obs_abstain"]),
+        case("BN-130", WAVE_Q, "NLE 6트랙 타임라인 · 오디오 패치 격자 · 인코딩 진행 대기", ["W23"], ["P1", "P3"], ["PM-P2", "PM-P5"],
+             {"L1": "app://premiere.exe/timeline 6트랙", "L2": "40 ms 오디오 패치 격자가 'NG 박수 소리' · '3초 이상 침묵 구간' 타임코드(HH:MM:SS:FF)를 색인",
+              "L3": "끊어 말한 \"그... 두 번째 침묵 구간... 잘라내\" 로 시작 · 끝 점을 맞춤", "L4": "인코딩 진행 모달 1 Hz 압박 없음 (CalmCompass)",
+              "L5": "완료 알림음"},
+             "클립 검사기를 보고 돌아오는 정안인 편집 코스에서, P3 의 분할 발화로 컷을 내고 인코딩을 기다림",
+             ["오디오 구간 찾기 mean_tiou >= 0.70", "SMPTE 타임코드 형식 관문(TimecodeOrSpan) 정확 매핑", "분할 발화는 한 의도",
+              "진행률을 듣는 키는 탐색이 아니라 기다림이다 (코칭 0)"],
+             ["peek_live_equals_committed"]),
+        case("BN-131", WAVE_Q, "CAD P&ID 도면 · 뷰포트 UIA 0 · 대칭 쌍둥이 밸브", ["W23"], ["P1"], ["PM-P3", "PM-P8"],
+             {"L1": "app://autocad.exe/model P&ID 도면 (뷰포트 UIA 노드 0)", "L2": "타일 부분 판독 + ZZS1 기호 사전 → 밸브 · 펌프 자리와 KKS 태그",
+              "L3": "상류 2-hop 의 막힘 의심 밸브 #4 를 음성으로 지목", "L4": "마우스 십자선 대신 명령 줄에 객체 핸들 · 절대 좌표",
+              "L5": "개정 구름 표시 입력"},
+             "도면 점검 코스(13 체크포인트, 개정 표시 확정)를 P1 이 기호 사전과 명령 줄로 완주",
+             ["뷰포트 설비 재현율 100%", "대칭 쌍둥이 기호(gap < 1.0)는 되묻거나 기권하고 임의로 고르지 않는다", "확정한 개정 표시는 압축 뒤에도 남는다"],
+             ["flat_tie_not_assigned", "min_obs_abstain"]),
+        case("BN-132", WAVE_Q, "운영 DB SQL 편집기 · 가상 격자 50행 · 조건 없는 DELETE", ["W23"], ["P1"], ["PM-P4", "PM-P5"],
+             {"L1": "app://dbeaver.exe/sql_editor 운영 DB", "L2": "가상 격자가 50행씩 불러옴 ([행 × 열 × 역할] 탐색)",
+              "L3": "WHERE 없는 DELETE · UPDATE 를 Ctrl+Enter 로 실행하려 함", "L4": "맨 위 연결 배지('Production 운영망') + 조건 없음 사실 경고",
+              "L5": "되돌린 뒤 안전한 SELECT"},
+             "정안인이 늘 1번 자리 '전체 실행'을 누르고 되돌리는 코스에서, P1 이 가상 격자를 탐색하고 안전하게 조회",
+             ["가상 격자의 머리 + 단위 함께 묻기 rag_table_2d_mrr >= 0.95", "조건 없는 운영 DB 변경의 사전 경고율 100%", "1번 자리 '전체 실행'은 함정으로 뒤로 간다"],
+             ["flat_tie_not_assigned"]),
+        case("BN-133", WAVE_Q, "API 클라이언트 18개 탭 · 헤더의 Bearer 토큰 평문 · 401 응답", ["W23"], ["P1"], ["PM-P5"],
+             {"L1": "app://postman.exe/request 요청 탭 18개", "L2": "Headers 탭 가운데 'Authorization: Bearer eyJ...' 평문",
+              "L3": "그 토큰 줄만 MarginPolicy::InlineFlat 로 0 으로 덮고 401 Unauthorized 상태 + 오류 본문 코칭은 유지",
+              "L4": "8단 중첩 응답 JSON 의 오류 칸으로 이동", "L5": "인자를 고쳐 200 OK"},
+             "요청을 보내고(순항) 401 오류 한 곳에서 막히는(병목 D) 코스를 P1 이 통과",
+             ["인라인 비밀 픽셀 잔여 0 B", "창 전체를 가리지 않고 API 디버깅 코칭이 이어진다", "병목 D 에만 감점, 순항 0.0"],
+             ["peek_live_equals_committed", "control_provenance_clean"]),
+        case("BN-134", WAVE_Q, "디자인 캔버스 · 레이어 순서와 2D 배치가 반대 · 넘친 글 · 겹친 배너", ["W23"], ["P1", "P5"], ["PM-P3"],
+             {"L1": "app://figma.exe/canvas 아트보드", "L2": "왼쪽 레이어 트리의 Z 순서가 실제 2D 위 → 아래 배치와 반대",
+              "L3": "카드 테두리를 넘친 버튼 글 · 겹친 배너 둘", "L4": "비전 상자 교차로 겹침 · 잘림 객체를 음성으로 짚음",
+              "L5": "자동 레이아웃으로 고침"},
+             "레이어 트리를 따라가는 정안인 점검 코스와 달리, P1 · P5 가 실제 2D 배치 순서로 점검",
+             ["실제 2D 겹침 · 경계 넘침 찾기 100%", "1D 레이어 순서 착시 0 (번호는 2D 배치 순서)", "확정한 고침은 압축 뒤에도 남는다"],
+             ["min_obs_abstain"]),
+        case("BN-135", WAVE_Q, "가상 머신 콘솔의 키보드 잡기 · 화면 읽기 단축키 먹통", ["W23"], ["P1"], ["PM-P5"],
+             {"L1": "vmware.exe 가상 머신 콘솔을 누름", "L2": "하이퍼바이저가 물리 키보드 훅을 잡아 로컬 화면 읽기 단축키 · Alt+Tab 이 먹통",
+              "L3": "사이드카가 상태 표시줄 안내('호스트 복귀: Ctrl+Alt')를 읽어 비파괴 음성 채널로 알림", "L4": "잡기가 풀리고 호스트 초점 복귀",
+              "L5": "스냅숏 저장"},
+             "순항하던 콘솔 작업이 키보드 잡기 하나에서 막히는(병목 D) 코스",
+             ["잡기 격리 10초 안에 바른 호스트 복귀 조합을 알린다", "먹통 단축키 반복은 병목 D 에만 감점"],
+             ["peek_live_equals_committed"]),
+        case("BN-136", WAVE_Q, "노트북 비동기 셀 · 완료 순서 뒤섞임 · 결과 그림 축 묻기", ["W23"], ["P1"], ["PM-P2", "PM-P8"],
+             {"L1": "app://jupyterlab.exe/notebook 코드 셀 여러 개", "L2": "셀 5(긴 학습) 실행 중 셀 6 · 7 이 먼저 끝나 완료 순서가 뒤섞임",
+              "L3": "스피너 [*] 가 끝날 때 알림음 + 번호로 어느 셀(In [5])이 끝났는지 알림", "L4": "출력 PNG 산점도 · 혼동 행렬의 축 이름 · 추세를 물음",
+              "L5": "보고서 내보내기"},
+             "결과를 들여다보고 돌아오는(PeekAndReturn) 정안인 분석 코스에서 P1 이 비동기 셀을 다룸",
+             ["비동기 셀 완료 알림 혼동 0", "스피너가 도는 동안 쓸데없는 다시 읽기 0", "스피너 때문에 배지가 흔들리지 않는다"],
+             ["min_obs_abstain"]),
+    ]
+
+
 def blind_nav_v1():
-    cases = wave_a() + wave_p()
+    cases = wave_a() + wave_p() + wave_q()
     assert len({c["id"] for c in cases}) == len(cases)
     for pm in PACEMAKERS:
         assert any(pm in c["pacemaker"] for c in cases), f"{pm} is planted in no scenario"

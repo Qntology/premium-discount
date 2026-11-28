@@ -13,11 +13,16 @@ pub mod suite;
 pub mod trace;
 pub mod wave_a;
 pub mod wave_p;
+pub mod wave_q;
 
 pub use suite::{contract, run_cases, BlindNavReport, CaseOutcome, Check};
 
 /// 묶음 (구간 이름, 사례 실행기). 구간마다 `*_plan` · `*_results` · `*_sds_trace.jsonl` 을 쓴다
-pub const WAVES: &[(&str, &[(&str, suite::Runner)])] = &[("blind_nav_wave_a", wave_a::RUNNERS), ("blind_nav_wave_p", wave_p::RUNNERS)];
+pub const WAVES: &[(&str, &[(&str, suite::Runner)])] = &[
+    ("blind_nav_wave_a", wave_a::RUNNERS),
+    ("blind_nav_wave_p", wave_p::RUNNERS),
+    ("blind_nav_wave_q", wave_q::RUNNERS),
+];
 
 /// 지금 있는 모든 묶음을 돌려 하나의 보고로 합친다 (원장 줄 수 · 위반 수는 묶음마다 더한다)
 pub fn run_blind_nav_suite(split: &str, out_dir: Option<&std::path::Path>) -> anyhow::Result<BlindNavReport> {
