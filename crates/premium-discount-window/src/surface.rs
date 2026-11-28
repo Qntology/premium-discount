@@ -223,7 +223,7 @@ pub const PAYMENT_PROCESS_PREFIXES: &[&str] = &[
     "keepass",
 ];
 
-/// 창 제목(소문자)에 이 낱말이 있으면 결제 · 인증 · 시드 구문 화면으로 본다. 영숫자로만 된 낱말(`otp` · `2fa`)은
+/// 창 제목(소문자)에 이 낱말이 있으면 결제 · 인증 · 시드 구문 · 비밀번호 화면으로 본다. 영숫자로만 된 낱말(`otp` · `2fa`)은
 /// 낱말 단위로 맞춘다 (`hotpot` 에 걸리지 않게)
 pub const SENSITIVE_TITLE_WORDS: &[&str] = &[
     "/checkout/pay",
@@ -240,6 +240,11 @@ pub const SENSITIVE_TITLE_WORDS: &[&str] = &[
     "시드 구문",
     "seed phrase",
     "recovery phrase",
+    // 비밀번호를 적어 둔 파일 · 비밀번호 바꾸기 창 (화면 공유 · 원격 지원 중에 그대로 보이면 안 된다)
+    "비밀번호",
+    "password",
+    "passwords",
+    "passwd",
 ];
 
 /// 메신저: 이 프로그램의 작은 맨 위 창이 화면 구석에 뜨면 메시지 미리보기로 보고 그 자리만 가린다
@@ -685,10 +690,13 @@ mod tests {
             "본인인증 | 쇼핑몰",
             "https://shop.example/checkout/pay?step=2",
             "Enter your seed phrase",
+            "비밀번호.txt - 메모장",
+            "passwords.txt - Notepad",
+            "Change password | Settings",
         ] {
             assert!(sensitive_title(t), "{t}");
         }
-        for t in ["Hotpot recipe", "보스 공략", "Stop the timer", ""] {
+        for t in ["Hotpot recipe", "보스 공략", "Stop the timer", "", "Passport photo", "비밀 정원 - 메모장"] {
             assert!(!sensitive_title(t), "{t}");
         }
         let auth = win(

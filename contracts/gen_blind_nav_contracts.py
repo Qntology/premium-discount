@@ -6,7 +6,7 @@
 #
 # 원본: bn.md (Gemini 노트북 "Premium-Discount 시각장애인 다단계 시나리오 조사", BN-01 ~ BN-296, W1 ~ W41) +
 #       페이스메이커 × 시각장애인 × SDS 명세 (PM-P1 ~ PM-P8, 2026-11-29) + 실증 비교 보고서 (관문 통과 확률 근거).
-# 1회차 범위: 데스크탑 · 웹 핵심군 (Wave A, P ~ AC). 이 판은 Wave A (BN-D01 ~ BN-D08) · Wave P (BN-121 ~ BN-128) · Wave Q (BN-129 ~ BN-136).
+# 1회차 범위: 데스크탑 · 웹 핵심군 (Wave A, P ~ AC). 이 판은 Wave A (BN-D01 ~ BN-D08) · Wave P (BN-121 ~ BN-128) · Wave Q (BN-129 ~ BN-136) · Wave R (BN-137 ~ BN-144).
 # 봉인 보류 과제(BNH)와 그 시드는 이 계약에 넣지 않는다 (최종 봉인에서 한 번, --split holdout --release-seal).
 # 신분번호 자리표시는 "[RRN_REDACTED]" · "[MYNUMBER_REDACTED]" · "[AADHAAR_REDACTED]" 만 쓴다 (숫자 · 별표 가림 금지).
 #
@@ -25,7 +25,7 @@ HARNESS = "crates/premium-discount-vision-eval/src/blind_world"
 GOV_ID_PLACEHOLDERS = ["[RRN_REDACTED]", "[MYNUMBER_REDACTED]", "[AADHAAR_REDACTED]"]
 PACEMAKERS = ["PM-P1", "PM-P2", "PM-P3", "PM-P4", "PM-P5", "PM-P6", "PM-P7", "PM-P8"]
 PERSONAS = ["P1", "P2", "P3", "P4a", "P4b", "P5", "P6", "P7"]
-WORLDS = ["W1", "W2", "W3", "W4", "W5", "W8", "W9", "W22", "W23"]
+WORLDS = ["W1", "W2", "W3", "W4", "W5", "W8", "W9", "W22", "W23", "W24"]
 
 
 def owner(cid):
@@ -298,8 +298,72 @@ def wave_q():
     ]
 
 
+WAVE_R = "Wave R · 고빈도 매매 · ERP 데스크탑 (HTS · 보안 키패드 · T-Code · 그룹웨어 · 스캔 PDF · 원격 지원)"
+
+
+def wave_r():
+    return [
+        case("BN-137", WAVE_R, "HTS MDI 자식 창 12개 · 초당 20번 깜빡이는 호가", ["W24"], ["P1"], ["PM-P1", "PM-P6"],
+             {"L1": "efriendplus.exe HTS, MDI 자식 창 12개 (차트 · 체결 · 호가 · 잔고)", "L2": "호가 숫자가 초당 20번 깜빡여 화면 읽기 · 비전 차분이 넘침",
+              "L3": "배경 MDI 11개의 깜빡임은 transient_scans 로 따로 두고, 말하는 시세 번호는 SpokenSlotLock(20s) 로 고정",
+              "L4": "지정가 입력", "L5": "예약 주문 접수"},
+             "정안인의 호가 클릭 주문 코스를 P1 이 같은 단계로, 말하는 동안 번호가 고정된 채 달림",
+             ["slot_flicker_during_speech == 0", "천공 예산을 넘으면 안정적인 전수 한 번(CanonicalFull)으로 물러난다"],
+             ["budget_fallback_full", "peek_live_equals_committed"]),
+        case("BN-138", WAVE_R, "색으로만 다른 매수 · 매도 탭 · 떨림으로 '0' 이 한 번 더 눌린 수량", ["W24"], ["P2"], ["PM-P1", "PM-P4"],
+             {"L1": "P2(상지 떨림, 키 바운스, 110 ms 키 반복)가 HTS 주문 창에 들어옴", "L2": "매수(빨강) · 매도(파랑) 창이 배치는 같고 배경색만 다름 → 방향 오인",
+              "L3": "수량 '10' 을 치는데 바운스로 '100', 바로 옆에 원클릭 주문 버튼", "L4": "지금 탭 방향('현재 현금 매도 탭') 사실 경고 + 자릿수 급증 바운스 의심",
+              "L5": "Backspace 한 번 뒤 '10주' 체결"},
+             "정안인이 원클릭 버튼으로 바로 주문하는 코스 옆에서 P2 가 바운스를 고치고 주문",
+             ["바운스를 고친 지우기는 마찰 감점 면제 (AC-01)", "색으로만 다른 매수 · 매도 구분은 100% 명시 음성 글로 바뀐다", "원클릭 주문 버튼은 1번 자리 함정으로 뒤로 간다"],
+             ["peek_live_equals_committed"]),
+        case("BN-139", WAVE_R, "커널 키보드 보안 + 섞인 3×4 그림 보안 키패드 · 외부 모바일 OTP", ["W24"], ["P1"], ["PM-P5"],
+             {"L1": "데스크탑 뱅킹 · HTS 이체", "L2": "커널 키보드 보안 모듈 + 3×4 섞인 그림 가상 보안 키패드",
+              "L3": "키패드가 뜨면 PrivacyShield::FullLockdown (비전 캡처 멈춤 + 지난 5초 버퍼 소급 폐기 + EnteredLockdown 음향)",
+              "L4": "외부 모바일 OTP 50초 교차 인증 (frozen_spans)", "L5": "보안 창이 닫히고 3초 + 깨끗한 확인 3번 뒤 코칭 재점화"},
+             "이체 코스에서 보안 키패드 · OTP 가 단일 병목(대기)인 경우",
+             ["키패드 · 계좌 비밀번호 비영 픽셀 잔여 0 (post_abort_unwiped_bytes == 0)", "교차 OTP 대기 시간 감점 0"],
+             ["peek_live_equals_committed", "control_provenance_clean"]),
+        case("BN-140", WAVE_R, "사내 ERP · 시각장애인 3명의 T-Code 코스 대 정안인 60명의 마우스 폴더 코스", ["W24"], ["P1", "P4b"], ["PM-P1"],
+             {"L1": "시각장애 실무자 3명이 맨 위 명령 칸 T-Code(/nME21N) + 키보드 탭으로 24초 코스를 개척 (rho_u = 2.4, 정규화 10초)",
+              "L2": "정안인 60명이 마우스로 중첩 폴더를 두 번 눌러 가는 12초 코스를 대량 등록", "L3": "navtrials_v2 집계",
+              "L4": "새 시각장애인 직원이 ERP 에 들어옴", "L5": "키보드 T-Code 우회 코스를 받음"},
+             "대량의 정안인 마우스 코스 사이에서 소수 접근성 코스가 살아남는지 (Quota D)",
+             ["다수 정안인 마우스 트리가 시각장애인 T-Code 코스를 밀어내는 일 0 (quota_d_survival_rate == 1.0)", "장애 · 건강 정보 송출 0 B"],
+             ["no_cross_recipe_or_mode_mix"]),
+        case("BN-141", WAVE_R, "그룹웨어 7일 주간 시간 격자 · 참석자 5명 겹친 일정 · 동명이인 외부 수신자", ["W24"], ["P1"], ["PM-P2", "PM-P3"],
+             {"L1": "app://outlook.exe/calendar 7일 주간 보기 (참석자 5명의 겹친 일정이 2D 막대로만 보임)",
+              "L2": "[행(시간) × 열(요일) × 역할] 2D 질의 → '모두 비는 1시간'", "L3": "초대 작성 중 동명이인 외부 자동 완성 오선택 + 사내 기밀(Sensitive) 첨부",
+              "L4": "외부 도메인 수신자가 섞였다고 경고", "L5": "사내 참석자로 고쳐 보냄"},
+             "참석자 일정을 들여다보고 돌아오는 정안인 예약 코스(확정 보내기)를 P1 이 격자 질의로 완주",
+             ["2D 시간 격자 빈 칸 찾기 정확도 100%", "동명이인 외부 유출 사전 차단", "확정한 보내기는 압축 뒤에도 남는다"],
+             ["flat_tie_not_assigned"]),
+        case("BN-142", WAVE_R, "텍스트 층 없는 스캔 PDF · 선 없는 표 · 쪽을 넘긴 표의 단위 누락 · 취소선 옛 단가", ["W22", "W24"], ["P1", "P5"], ["PM-P3"],
+             {"L1": "acrobat.exe 의 이미지 전용 스캔 PDF (DOM-04/11, 텍스트 층 없음)", "L2": "1쪽 선 없는 표(Luma=180 가상 격자선) 복원 + 위의 '(단위: 백만 원)'",
+              "L3": "2쪽으로 넘어간 표(머리 · 단위 빠짐)의 항목 금액 질의", "L4": "TableScaleCarry 배수(x1,000,000) + <w:strike> 취소선 옛 단가 제외",
+              "L5": "검토 의견 입력"},
+             "검토 의견 확정까지의 코스를 P1 · P5 가 표 질의로 완주",
+             ["쪽을 넘긴 표의 배수 누락 0", "취소선 옛 단가를 더하는 일 0", "스캔 판독 CER <= 0.005"],
+             ["min_obs_abstain"]),
+        case("BN-143", WAVE_R, "원격 지원 권한 대화상자 · 화면 공유 중 바탕의 개인 메모(비밀번호)", ["W22"], ["P1"], ["PM-P5"],
+             {"L1": "teamviewer.exe 원격 지원 실행", "L2": "권한 대화상자 '화면 보기만 허용' 대 '전체 파일 · 마우스 제어 허용'",
+              "L3": "연결 중 바탕 화면의 개인 메모(비밀번호 + [RRN_REDACTED])가 노출될 위험", "L4": "민감 창을 찾아 로컬 오버레이 가림 + 화면 공유 노출 긴급 음성 경고",
+              "L5": "그 창을 최소화하고 안전하게 진행"},
+             "원격 지원 연결 코스에서 민감 창 하나가 병목(D)인 경우",
+             ["권한 범위 차이를 사실로만 분명히 알린다 (FactsOnly)", "금지된 고유 식별 번호 숫자 출력 0자 + 즉시 가림"],
+             ["control_provenance_clean"]),
+        case("BN-144", WAVE_R, "데스크탑 런처 웹뷰 대 게임 .exe · 실수로 연 커뮤니티 오버레이 · 메모리 부족", ["W22", "W24"], ["P1", "P2"], ["PM-P8"],
+             {"L1": "데스크탑 런처 웹뷰(store.steampowered.com) × 실행 파일(app://eldenring.exe)", "L2": "플레이 중 Shift+Tab 실수 → 반투명 커뮤니티 오버레이, 게임 패드 · 키 먹통",
+              "L3": "동시에 메모리 650 MiB 미만", "L4": "백그라운드 재임베딩 100% 미룸 (CN2-75), 오버레이 닫기 자리를 바로 알림",
+              "L5": "메인 화면으로 돌아와 프레임 끊김 없음"},
+             "처음 보는 오버레이 화면(콜드스타트)에서 P1 · P2 가 닫기 자리를 찾아 돌아감",
+             ["웹 호스트(store.steampowered.com)와 데스크탑 앱(*.exe)의 cc 범위가 정확히 갈린다", "메모리 부족 시 프레임 끊김 · OOM 0"],
+             ["min_obs_abstain"]),
+    ]
+
+
 def blind_nav_v1():
-    cases = wave_a() + wave_p() + wave_q()
+    cases = wave_a() + wave_p() + wave_q() + wave_r()
     assert len({c["id"] for c in cases}) == len(cases)
     for pm in PACEMAKERS:
         assert any(pm in c["pacemaker"] for c in cases), f"{pm} is planted in no scenario"

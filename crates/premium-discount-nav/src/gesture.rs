@@ -354,6 +354,9 @@ impl KinematicProfile {
 
 /// 의도하지 않은 같은 키 반복으로 보는 기본 간격 띠 (ms)
 pub const KEY_BOUNCE_MS: std::ops::RangeInclusive<i64> = 80..=150;
+/// 바운스로 한 번 더 들어간 글자 바로 뒤의 지우기 한 번을 복구로 보는 시간 (ms). 화면 읽기가 되읽어 준 뒤에야 알아채므로 수식 키
+/// 미끄럼([`MODIFIER_SLIP_RECOVERY_MS`])보다 길다
+pub const BOUNCE_RECOVERY_MS: i64 = 5_000;
 /// 수식 키 미끄럼 뒤 지우기 한 번을 복구로 보는 기본 시간 (ms)
 pub const MODIFIER_SLIP_RECOVERY_MS: i64 = 600;
 /// 지우기 키의 이름
@@ -376,7 +379,7 @@ pub enum KeyVerdict {
     Keep,
     /// 의도하지 않은 같은 키 반복: 다시 고침(Retried) 마찰로 세지 않는다 (sign 0)
     Bounce,
-    /// 수식 키가 미끄러진 입력 바로 뒤의 지우기 한 번: 마찰로 세지 않는다 (sign 0)
+    /// 수식 키가 미끄러진 입력, 또는 바운스로 한 번 더 들어간 글자 바로 뒤의 지우기 한 번: 마찰로 세지 않는다 (sign 0)
     SlipRecovery,
 }
 
@@ -385,25 +388,35 @@ pub enum KeyVerdict {
 /// - 같은 키를 같은 수식 상태로 바운스 띠([`KinematicProfile::key_bounce_band`]) 안의 간격으로 다시 눌렀으면 [`KeyVerdict::Bounce`].
 /// - 수식 키와 함께 누른 글자 키 바로 뒤([`KinematicProfile::modifier_slip_window_ms`] 안)의 지우기 한 번(다음 누름이 또 지우기가
 ///   아님)은 [`KeyVerdict::SlipRecovery`].
+/// - 바운스로 한 번 더 들어간 글자 바로 뒤([`BOUNCE_RECOVERY_MS`] 안, 사이에 다른 누름 없음)의 지우기 한 번도
+///   [`KeyVerdict::SlipRecovery`]: 화면 읽기가 되읽어 준 "100" 을 듣고 "10" 으로 고친 것이다.
 pub fn filter_keyboard_bounces(presses: &[KeyPress], profile: &KinematicProfile) -> Vec<KeyVerdict> {
     let (lo, hi) = profile.key_bounce_band();
     let slip = profile.modifier_slip_window_ms();
     let printable = |k: &KeyPress| k.key.chars().count() == 1;
-    (0..presses.len())
-        .map(|i| {
-            let cur = &presses[i];
-            let Some(prev) = i.checked_sub(1).map(|j| &presses[j]) else { return KeyVerdict::Keep };
-            let gap = cur.t_ms - prev.t_ms;
-            if cur.key == prev.key && cur.modified == prev.modified && (lo..=hi).contains(&gap) {
-                return KeyVerdict::Bounce;
-            }
+    let mut out: Vec<KeyVerdict> = Vec::with_capacity(presses.len());
+    for i in 0..presses.len() {
+        let cur = &presses[i];
+        let Some(prev) = i.checked_sub(1).map(|j| &presses[j]) else {
+            out.push(KeyVerdict::Keep);
+            continue;
+        };
+        let gap = cur.t_ms - prev.t_ms;
+        let verdict = if cur.key == prev.key && cur.modified == prev.modified && (lo..=hi).contains(&gap) {
+            KeyVerdict::Bounce
+        } else {
             let single = presses.get(i + 1).is_none_or(|next| next.key != BACKSPACE_KEY);
-            if cur.key == BACKSPACE_KEY && prev.modified && printable(prev) && (0..=slip).contains(&gap) && single {
-                return KeyVerdict::SlipRecovery;
+            let after_slip = prev.modified && printable(prev) && (0..=slip).contains(&gap);
+            let after_bounce = out[i - 1] == KeyVerdict::Bounce && printable(prev) && (0..=BOUNCE_RECOVERY_MS).contains(&gap);
+            if cur.key == BACKSPACE_KEY && single && (after_slip || after_bounce) {
+                KeyVerdict::SlipRecovery
+            } else {
+                KeyVerdict::Keep
             }
-            KeyVerdict::Keep
-        })
-        .collect()
+        };
+        out.push(verdict);
+    }
+    out
 }
 
 /// 개인 운동 기저선([`KinematicProfile`])을 적용한 획 분류. 손떨림·지연 해제가 있는 일반 클릭도 표준 [`Gesture::Press`] 로 수렴한다.
@@ -562,6 +575,16 @@ mod tests {
         let v = filter_keyboard_bounces(&presses, &profile);
         use KeyVerdict::*;
         assert_eq!(v, vec![Keep, Bounce, Keep, SlipRecovery, Keep, Keep, Keep, Keep, Keep, Bounce]);
+        // "10" with the '0' bouncing (110 ms) reads back as "100": the single Backspace after it corrects the bounce
+        let qty = [key(0, "1", false), key(180, "0", false), key(290, "0", false), key(1_400, BACKSPACE_KEY, false), key(2_100, "Enter", false)];
+        assert_eq!(filter_keyboard_bounces(&qty, &profile), vec![Keep, Keep, Bounce, SlipRecovery, Keep]);
+        // another key typed in between, or two Backspaces, is not that one correction
+        let typed = [key(0, "1", false), key(110, "1", false), key(600, "2", false), key(1_300, BACKSPACE_KEY, false)];
+        assert_eq!(filter_keyboard_bounces(&typed, &profile)[3], Keep);
+        let twice = [key(0, "0", false), key(110, "0", false), key(900, BACKSPACE_KEY, false), key(1_600, BACKSPACE_KEY, false)];
+        assert_eq!(filter_keyboard_bounces(&twice, &profile)[2], Keep);
+        let late = [key(0, "0", false), key(110, "0", false), key(110 + BOUNCE_RECOVERY_MS + 1, BACKSPACE_KEY, false)];
+        assert_eq!(filter_keyboard_bounces(&late, &profile)[2], Keep);
         // 기저선이 쌓이면 그 사람의 띠를 쓴다
         let mut learned = KinematicProfile::default();
         for g in [190.0, 200.0, 210.0, 205.0, 195.0] {

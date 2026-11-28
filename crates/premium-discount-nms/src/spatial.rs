@@ -216,9 +216,13 @@ impl TableCellContext {
         crate::embed::fnv1a_64(&self.address_key())
     }
 
-    /// Embedding input `"{row_header} / {col_header}: {raw_label}"`; empty headers are left out.
+    /// Embedding input `"{row_header} / {col_header}: {raw_label}"`; empty headers are left out. A role other than the plain
+    /// value (`""` or `"value"`) joins the headers (`"{row_header} / {col_header} / {cell_role}: {raw_label}"`), so a unit, a note,
+    /// a struck old figure or one attendee's slot never shares the embedding of the value beside it.
     pub fn embed_text(&self) -> String {
-        let headers: Vec<&str> = [self.row_header.trim(), self.col_header.trim()].into_iter().filter(|h| !h.is_empty()).collect();
+        let role = self.cell_role.trim();
+        let role = (!role.is_empty() && !role.eq_ignore_ascii_case("value")).then_some(role);
+        let headers: Vec<&str> = [Some(self.row_header.trim()), Some(self.col_header.trim()), role].into_iter().flatten().filter(|h| !h.is_empty()).collect();
         let label = self.raw_label.trim();
         match (headers.is_empty(), label.is_empty()) {
             (true, _) => label.to_string(),
@@ -430,5 +434,44 @@ mod tests {
             assert_eq!(premium_discount_sds::matrix::line_tie_shape(&centred, line, -1.0).map(|s| s.0), Some(TieKind::Flat));
         }
         assert_eq!(assign_table_cells(&[], &cells, &e, 0.0, 0.02).0.len(), 0);
+    }
+
+    #[test]
+    fn a_value_its_unit_and_a_struck_old_figure_under_the_same_headers_stay_apart() {
+        let e = HashedNgramEmbedder::default();
+        let items = ["steel", "cement", "gravel", "sand"];
+        let cols = ["qty", "price", "amount"];
+        let mut cells = Vec::new();
+        for (r, item) in items.iter().enumerate() {
+            for (c, col) in cols.iter().enumerate() {
+                for role in ["value", "unit"] {
+                    cells.push(TableCellContext {
+                        table_title: "materials".into(),
+                        row_header: (*item).into(),
+                        col_header: (*col).into(),
+                        cell_role: role.into(),
+                        raw_label: if role == "unit" { "million won".into() } else { format!("{}", 3 + 5 * r + 7 * c) },
+                    });
+                }
+            }
+        }
+        let struck = cells.len();
+        cells.push(TableCellContext { table_title: "materials".into(), row_header: "gravel".into(), col_header: "price".into(), cell_role: "struck".into(), raw_label: "5".into() });
+        assert_eq!(cells[0].embed_text(), "steel / qty: 3", "a plain value keeps its text");
+        assert_eq!(cells[1].embed_text(), "steel / qty / unit: million won");
+        // a value is asked by its headers, a unit by its headers and the word for the role
+        let wanted: Vec<usize> = (0..struck).collect();
+        let requests: Vec<Vec<f32>> = wanted
+            .iter()
+            .map(|&i| {
+                let c = &cells[i];
+                let role = if c.cell_role == "unit" { " unit" } else { "" };
+                e.embed(&format!("{} {}{role}", c.row_header, c.col_header))
+            })
+            .collect();
+        let (got, _) = assign_table_cells(&requests, &cells, &e, 0.0, 0.02);
+        let right = got.iter().zip(&wanted).filter(|(g, w)| g.map(|x| x.0) == Some(**w)).count();
+        assert_eq!(right, wanted.len(), "{got:?}");
+        assert!(got.iter().all(|g| g.is_none_or(|x| x.0 != struck)), "no request lands on the struck figure");
     }
 }

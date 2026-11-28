@@ -46,7 +46,7 @@ pub use credit::{
 pub use dom::{selector_template, DomNode, SELECTOR_DEPTH};
 pub use gesture::{
     classify_stroke, classify_stroke_adaptive, filter_keyboard_bounces, filter_spastic_bounces, rage_presses, rage_presses_adaptive, scroll_bursts, Gesture, GestureParams, KeyPress,
-    KeyVerdict, KinematicProfile, PointerKind, PointerSample, ScrollBurst, ScrollSample, Stroke, BACKSPACE_KEY, BASE_HOLD_MS, HOLD_SHIFT_MARGIN_MS, KEY_BOUNCE_MS,
+    KeyVerdict, KinematicProfile, PointerKind, PointerSample, ScrollBurst, ScrollSample, Stroke, BACKSPACE_KEY, BASE_HOLD_MS, BOUNCE_RECOVERY_MS, HOLD_SHIFT_MARGIN_MS, KEY_BOUNCE_MS,
     MODIFIER_SLIP_RECOVERY_MS, SPASTIC_BOUNCE_MS,
 };
 pub use hash::{app_hash, element_hash, hash_id, hash_message, page_hash, region_hash, screen_hash, structure_template, url_template};
