@@ -6,7 +6,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 use lv_core::siglip2::EpochWatch;
-use lv_screen::naflex::{redact_rgb_for_naflex, Preprocess};
+use lv_screen::naflex::{image_size_for_max_patches, redact_rgb_for_naflex, Preprocess};
+use lv_screen::{PerforationPolicy, ScreenConfig};
 use lv_screen::sensor::{extract_rois, LogLumSensor, PurgableSensor};
 use lv_screen::ScreenGeometry;
 use premium_discount_nav::{
@@ -24,6 +25,45 @@ pub struct NavFrameOutcome {
     pub numbered: Vec<Numbered>,
     pub masked_patches: Vec<u32>,
     pub event_roi_count: usize,
+    /// NaFlex patch cells the event ROIs cover (sorted, unique, none of `masked_patches`): `PassGuard::event_roi_cells`
+    /// for the next vision pass, so a changed small target is read in the first perforated pass
+    pub event_roi_cells: Vec<u32>,
+}
+
+/// How the vision pass reads a screen: the first frame of a screen runs the full pass (the NavMap's labels and anchors
+/// baseline), later frames of the same screen `PerforationPolicy::Auto` (on a CPU tower a checkerboard first pass
+/// united with the forced cells and one budgeted round, on a GPU the full pass). A new screen key starts over.
+#[derive(Debug, Clone, Default)]
+pub struct LiveNavPassPlanner {
+    last_screen_key: Option<String>,
+}
+
+impl LiveNavPassPlanner {
+    pub fn plan_screen_cfg(&mut self, screen_key: &str, max_patches: usize) -> ScreenConfig {
+        let first_frame = self.last_screen_key.as_deref() != Some(screen_key);
+        if first_frame {
+            self.last_screen_key = Some(screen_key.to_string());
+        }
+        ScreenConfig {
+            max_patches,
+            perforation: if first_frame { PerforationPolicy::Off } else { PerforationPolicy::Auto },
+            ..ScreenConfig::default()
+        }
+    }
+}
+
+/// The NaFlex patch cells (`grid_w × grid_h` of a `w × h` frame under `max_patches`) a normalised rect touches
+fn rect_cells(rect: &Rect, w: usize, h: usize, max_patches: usize) -> Vec<u32> {
+    let patch = lv_core::siglip2::PATCH;
+    let (th, tw) = image_size_for_max_patches(h, w, patch, max_patches);
+    let (gw, gh) = (tw / patch, th / patch);
+    let span = |a: f32, len: f32, n: usize| -> (usize, usize) {
+        let lo = ((a * n as f32).floor().max(0.0) as usize).min(n);
+        let hi = (((a + len) * n as f32).ceil().max(0.0) as usize).min(n);
+        (lo, hi.max(lo))
+    };
+    let ((c0, c1), (r0, r1)) = (span(rect.x, rect.w, gw), span(rect.y, rect.h, gh));
+    (r0..r1).flat_map(|r| (c0..c1).map(move |c| (r * gw + c) as u32)).collect()
 }
 
 pub struct LiveNavFrameRouter {
@@ -82,6 +122,7 @@ impl LiveNavFrameRouter {
 
         let mut all_candidates = tree_candidates;
         let mut event_roi_count = 0usize;
+        let mut event_rects: Vec<Rect> = Vec::new();
         let epoch_watch = EpochWatch::capture(&self.privacy_epoch);
 
         if !os_lock_hit {
@@ -95,6 +136,7 @@ impl LiveNavFrameRouter {
                 let rw = ((roi.bbox.x1 - roi.bbox.x0) / self.width as f32).clamp(0.0, 1.0 - x);
                 let rh = ((roi.bbox.y1 - roi.bbox.y0) / self.height as f32).clamp(0.0, 1.0 - y);
                 if let Some(rect) = Rect::new(x, y, rw, rh) {
+                    event_rects.push(rect);
                     all_candidates.push(Region {
                         anchor: format!("event-roi:{idx}"),
                         role: Role::Other,
@@ -158,12 +200,26 @@ impl LiveNavFrameRouter {
         let merged = merge(filtered, MERGE_IOU);
         let (numbered, _) = self.numberer.update(merged, tiers, MERGE_IOU, ctx);
 
+        // the changed spots, as patch cells for the next pass (never a masked one; nothing while locked)
+        let mut event_roi_cells: Vec<u32> = if event_roi_count == 0 {
+            Vec::new()
+        } else {
+            event_rects
+                .iter()
+                .flat_map(|r| rect_cells(r, self.width, self.height, self.max_patches))
+                .filter(|c| masked_patches.binary_search(c).is_err())
+                .collect()
+        };
+        event_roi_cells.sort_unstable();
+        event_roi_cells.dedup();
+
         NavFrameOutcome {
             shield,
             record,
             numbered,
             masked_patches,
             event_roi_count,
+            event_roi_cells,
         }
     }
 }
@@ -186,6 +242,31 @@ mod tests {
             changed: false,
             sensitive: false,
         }
+    }
+
+    #[test]
+    fn the_first_frame_of_a_screen_reads_in_full_and_later_frames_in_auto() {
+        let mut planner = LiveNavPassPlanner::default();
+        let seq: Vec<PerforationPolicy> = ["shop/cart", "shop/cart", "shop/cart", "shop/pay", "shop/pay"]
+            .iter()
+            .map(|k| planner.plan_screen_cfg(k, 256).perforation)
+            .collect();
+        use PerforationPolicy::{Auto, Off};
+        assert_eq!(seq, vec![Off, Auto, Auto, Off, Auto]);
+        assert_eq!(planner.plan_screen_cfg("shop/pay", 128).max_patches, 128);
+    }
+
+    #[test]
+    fn event_roi_cells_cover_the_rect_on_the_patch_grid() {
+        // 128 × 96 under 64 patches -> 9 × 7 grid (the NaFlex binary search)
+        let (th, tw) = image_size_for_max_patches(96, 128, lv_core::siglip2::PATCH, 64);
+        let gw = (tw / lv_core::siglip2::PATCH) as u32;
+        let cells = rect_cells(&Rect::new(0.0, 0.0, 0.01, 0.01).unwrap(), 128, 96, 64);
+        assert_eq!(cells, vec![0], "a corner speck is the first cell");
+        let all = rect_cells(&Rect::new(0.0, 0.0, 1.0, 1.0).unwrap(), 128, 96, 64);
+        assert_eq!(all.len() as u32, gw * (th / lv_core::siglip2::PATCH) as u32);
+        let right = rect_cells(&Rect::new(0.99, 0.5, 0.01, 0.01).unwrap(), 128, 96, 64);
+        assert!(right.iter().all(|c| c % gw == gw - 1), "{right:?}");
     }
 
     #[test]

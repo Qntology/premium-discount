@@ -4488,7 +4488,7 @@ checksum = "4050469837a6ff301cd14c1f8f24f88549e6d548f24f64e2148eb0f72cebc51f"
 [[package]]
 name = "lv-core"
 version = "0.1.0"
-source = "git+https://github.com/Qntology/louis-vision?rev=54b161b3f182ccef867ff9fafa1c684946be2611#54b161b3f182ccef867ff9fafa1c684946be2611"
+source = "git+https://github.com/Qntology/louis-vision?rev=a2dd50a682720c622db76450c003b3ffd6785644#a2dd50a682720c622db76450c003b3ffd6785644"
 dependencies = [
  "anyhow",
  "candle-core",
@@ -4502,7 +4502,9 @@ dependencies = [
  "once_cell",
  "premium-discount-cpu-kernels",
  "premium-discount-eval",
+ "premium-discount-nms",
  "premium-discount-quant",
+ "premium-discount-relay",
  "rayon",
  "safetensors 0.8.0",
  "serde",
@@ -4518,7 +4520,7 @@ dependencies = [
 [[package]]
 name = "lv-doc"
 version = "0.1.0"
-source = "git+https://github.com/Qntology/louis-vision?rev=54b161b3f182ccef867ff9fafa1c684946be2611#54b161b3f182ccef867ff9fafa1c684946be2611"
+source = "git+https://github.com/Qntology/louis-vision?rev=a2dd50a682720c622db76450c003b3ffd6785644#a2dd50a682720c622db76450c003b3ffd6785644"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -4544,7 +4546,7 @@ dependencies = [
 [[package]]
 name = "lv-domain"
 version = "0.1.0"
-source = "git+https://github.com/Qntology/louis-vision?rev=54b161b3f182ccef867ff9fafa1c684946be2611#54b161b3f182ccef867ff9fafa1c684946be2611"
+source = "git+https://github.com/Qntology/louis-vision?rev=a2dd50a682720c622db76450c003b3ffd6785644#a2dd50a682720c622db76450c003b3ffd6785644"
 dependencies = [
  "anyhow",
  "chrono",
@@ -4558,7 +4560,7 @@ dependencies = [
 [[package]]
 name = "lv-kernels"
 version = "0.1.0"
-source = "git+https://github.com/Qntology/louis-vision?rev=54b161b3f182ccef867ff9fafa1c684946be2611#54b161b3f182ccef867ff9fafa1c684946be2611"
+source = "git+https://github.com/Qntology/louis-vision?rev=a2dd50a682720c622db76450c003b3ffd6785644#a2dd50a682720c622db76450c003b3ffd6785644"
 dependencies = [
  "premium-discount-cpu-kernels",
  "rayon",
@@ -4567,7 +4569,7 @@ dependencies = [
 [[package]]
 name = "lv-planar"
 version = "0.1.0"
-source = "git+https://github.com/Qntology/louis-vision?rev=54b161b3f182ccef867ff9fafa1c684946be2611#54b161b3f182ccef867ff9fafa1c684946be2611"
+source = "git+https://github.com/Qntology/louis-vision?rev=a2dd50a682720c622db76450c003b3ffd6785644#a2dd50a682720c622db76450c003b3ffd6785644"
 dependencies = [
  "anyhow",
  "image",
@@ -4590,7 +4592,7 @@ dependencies = [
 [[package]]
 name = "lv-screen"
 version = "0.1.0"
-source = "git+https://github.com/Qntology/louis-vision?rev=54b161b3f182ccef867ff9fafa1c684946be2611#54b161b3f182ccef867ff9fafa1c684946be2611"
+source = "git+https://github.com/Qntology/louis-vision?rev=a2dd50a682720c622db76450c003b3ffd6785644#a2dd50a682720c622db76450c003b3ffd6785644"
 dependencies = [
  "anyhow",
  "candle-core",
@@ -4609,7 +4611,7 @@ dependencies = [
 [[package]]
 name = "lv-sds"
 version = "0.1.0"
-source = "git+https://github.com/Qntology/louis-vision?rev=54b161b3f182ccef867ff9fafa1c684946be2611#54b161b3f182ccef867ff9fafa1c684946be2611"
+source = "git+https://github.com/Qntology/louis-vision?rev=a2dd50a682720c622db76450c003b3ffd6785644#a2dd50a682720c622db76450c003b3ffd6785644"
 dependencies = [
  "candle-core",
  "candle-nn",
@@ -4623,7 +4625,7 @@ dependencies = [
 [[package]]
 name = "lv-spatial"
 version = "0.1.0"
-source = "git+https://github.com/Qntology/louis-vision?rev=54b161b3f182ccef867ff9fafa1c684946be2611#54b161b3f182ccef867ff9fafa1c684946be2611"
+source = "git+https://github.com/Qntology/louis-vision?rev=a2dd50a682720c622db76450c003b3ffd6785644#a2dd50a682720c622db76450c003b3ffd6785644"
 dependencies = [
  "anyhow",
  "candle-core",
@@ -5617,6 +5619,7 @@ dependencies = [
  "premium-discount-filter",
  "premium-discount-manifest",
  "premium-discount-nav",
+ "premium-discount-nms",
  "premium-discount-quant",
  "premium-discount-schema",
  "premium-discount-sds",
@@ -5704,11 +5707,21 @@ dependencies = [
  "memmap2",
  "premium-discount-cpu-kernels",
  "premium-discount-manifest",
+ "premium-discount-sds",
  "rayon",
  "serde",
  "serde_json",
  "sha2 0.10.9",
  "unicode-normalization",
+]
+
+[[package]]
+name = "premium-discount-relay"
+version = "0.1.0"
+dependencies = [
+ "premium-discount-nms",
+ "premium-discount-sds",
+ "serde",
 ]
 
 [[package]]
