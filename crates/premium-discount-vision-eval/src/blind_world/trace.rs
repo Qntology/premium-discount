@@ -2,7 +2,8 @@
 
 use premium_discount_eval::sds_audit::{verify_sds_trace_stream, SdsDialect, SdsInvariantReport, SdsTraceLineV1, PERFORATED_SUFFIX};
 use premium_discount_sds::{backoff, Moments, TieKind};
-use premium_discount_verdict::{effective_half_life_ms, AdaptiveHalfLifeCfg};
+use premium_discount_nav::{BehaviorParams, Episode, FrictionBaselines, LiveProbeContext};
+use premium_discount_verdict::{effective_half_life_ms, AdaptiveHalfLifeCfg, Level};
 
 pub const DAY_MS: f64 = 86_400_000.0;
 
@@ -88,6 +89,37 @@ impl TraceSink {
         }
         self.lines.push(l);
         z
+    }
+
+    /// nav 의 실제 마찰 경로 한 번: 진행 중 에피소드를 `peek_live` 로 읽기만 한 z 와, 끝난 뒤 `decide` 가 넣기 직전에 낸 z 를 함께
+    /// 적는다 (화면 판정: 같은 앱 → 전역 백오프, 하한은 nav 트랙 `BehaviorParams.min_obs`). 줄의 표본 수 · 하한은 결정한 단계의
+    /// 것이고, 기권했으면 가장 좁은 단계(같은 앱)의 것이다. 돌려주는 값은 decide 의 z
+    #[allow(clippy::too_many_arguments)]
+    pub fn nav_friction(&mut self, b: &mut FrictionBaselines, cc: &str, screen: &str, live: &Episode, now_ms: i64, p: &BehaviorParams, input_mode: &str) -> Option<f64> {
+        let probe = LiveProbeContext { now_ms, ..Default::default() };
+        let peek = b.peek_live(cc, screen, live, &probe, p);
+        let app = b.apps.get(cc).copied().unwrap_or_default();
+        let this = b.screens.get(screen).copied().unwrap_or_default();
+        let (n_primary, n_global) = (app.without(&this).n, b.global.without(&this).n);
+        let decided = b.decide(cc, screen, peek.bottleneck_anchor.as_deref(), live, p);
+        let level = decided.screen.level;
+        let (n, min) = match level {
+            Some(Level::Global) => (n_global, p.min_obs.get(Level::Global)),
+            _ => (n_primary, p.min_obs.get(Level::Primary)),
+        };
+        let mut l = self.line(format!("nav|{cc}|{screen}"), input_mode);
+        l.resolved_level = level.map(|lv| match lv {
+            Level::Secondary => "secondary".to_string(),
+            Level::Primary => "primary".to_string(),
+            Level::Global => "global".to_string(),
+        });
+        l.observed_n = n;
+        l.min_obs_required = min;
+        l.effective_n = n as f64;
+        l.peek_live_z = peek.screen.z;
+        l.committed_z = decided.screen.z;
+        self.lines.push(l);
+        decided.screen.z
     }
 
     /// 드리프트 한 번: |z| 와 nav 반감기

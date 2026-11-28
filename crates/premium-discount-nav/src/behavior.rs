@@ -167,9 +167,40 @@ impl Episode {
         self.events.last().map_or(0, |e| e.at_ms)
     }
 
-    /// 마찰 점수: 사건마다 가중치를 더한다
+    /// 마찰 점수: 사건마다 가중치를 더한다. 보고 돌아오기(PeekAndReturn, [`PEEK_RETURN_MAX_MS`])의 두 사건은 탐색이라 세지 않는다
     pub fn friction(&self, p: &BehaviorParams) -> f64 {
-        self.events.iter().map(|e| weight(&e.signal, p)).sum()
+        let benign = self.benign_peek_events();
+        self.events.iter().enumerate().filter(|(i, _)| !benign.contains(i)).map(|(_, e)| weight(&e.signal, p)).sum()
+    }
+
+    /// 보고 돌아오기로 면제되는 사건의 순번: 되돌아가기(Backtracked)마다, 같은 곳을 연 마지막 보기(Hovered · Picked)가
+    /// [`PEEK_RETURN_MAX_MS`] 안이고, 그 사이 그곳에서 다시 고침 · 광클이 없고, 돌아온 뒤 일이 이어졌으면(Engaged · Submitted)
+    /// 그 보기와 되돌아가기 둘 다 (스크린리더 사용자가 상세 · 각주를 확인하고 돌아오는 정상 탐색)
+    fn benign_peek_events(&self) -> Vec<usize> {
+        let ev = &self.events;
+        let mut out = Vec::new();
+        for (j, back) in ev.iter().enumerate() {
+            if !matches!(back.signal, Signal::Backtracked) {
+                continue;
+            }
+            let Some(anchor) = back.anchor.as_deref() else {
+                continue;
+            };
+            let opened = (0..j).rev().find(|&i| ev[i].anchor.as_deref() == Some(anchor) && matches!(ev[i].signal, Signal::Hovered | Signal::Picked));
+            let Some(i) = opened else {
+                continue;
+            };
+            if back.at_ms - ev[i].at_ms > PEEK_RETURN_MAX_MS {
+                continue;
+            }
+            let troubled = ev[i + 1..j].iter().any(|e| e.anchor.as_deref() == Some(anchor) && matches!(e.signal, Signal::Retried | Signal::RageClick));
+            let progressed = ev[j + 1..].iter().any(|e| matches!(e.signal, Signal::Engaged | Signal::Submitted));
+            if !troubled && progressed {
+                out.push(i);
+                out.push(j);
+            }
+        }
+        out
     }
 
     /// 제출했거나, 입력을 시작하고 버리지 않았다
@@ -194,8 +225,9 @@ impl Episode {
     fn bottleneck_except(&self, p: &BehaviorParams, skip: Option<&str>) -> Option<&str> {
         // (위치 단서, 마찰 합, 마지막 마찰 사건의 시각, 그 순번)
         let mut sums: Vec<(&str, f64, i64, usize)> = Vec::new();
+        let benign = self.benign_peek_events();
         for (i, e) in self.events.iter().enumerate() {
-            let w = weight(&e.signal, p);
+            let w = if benign.contains(&i) { 0.0 } else { weight(&e.signal, p) };
             let Some(anchor) = e.anchor.as_deref().filter(|a| Some(*a) != skip && w > 0.0) else {
                 continue;
             };
@@ -726,6 +758,9 @@ pub fn reading_grace_ms(visible_chars: usize) -> u32 {
 /// Phase 4 Part 3: 화면·장면 전환 직후 1-Hop 역추적 관찰 창(8초)과 감쇠 계수(0.85).
 pub const CROSS_BOUNDARY_BOUNCE_WINDOW_MS: i64 = 8_000;
 pub const CROSS_BOUNDARY_HOP_DECAY: f64 = 0.85;
+/// 보고 돌아오기(PeekAndReturn)의 최대 길이: 다른 곳을 보고 이 안에 되돌아와야 탐색으로 본다 (analytic 의
+/// `PostPickContext::is_benign_peek_and_return` 의 8초, 화면 전환 1-hop 창과 같은 값)
+pub const PEEK_RETURN_MAX_MS: i64 = CROSS_BOUNDARY_BOUNCE_WINDOW_MS;
 
 /// 비DOM(무확장 UIA · 데스크톱 앱 · 인게임 배지) 범용 선택-마찰 교차 분류 (Phase 4 Part 3).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -917,6 +952,32 @@ mod tests {
         }
         out.sort();
         out
+    }
+
+    #[test]
+    fn a_benign_peek_and_return_is_exploration_not_friction() {
+        let p = BehaviorParams::default();
+        // two detail looks, each closed within 8 s, then the list goes on (engaged, submitted): no friction
+        let peeks = Episode {
+            events: vec![
+                at(0, Signal::Picked, "#1"),
+                at(700, Signal::Hovered, "#2"),
+                at(3_200, Signal::Backtracked, "#2"),
+                at(4_000, Signal::Hovered, "#3"),
+                at(6_500, Signal::Backtracked, "#3"),
+                at(7_200, Signal::Engaged, "#1"),
+                at(8_000, Signal::Submitted, "#1"),
+            ],
+        };
+        assert_eq!(peeks.friction(&p), 0.0);
+        assert_eq!(peeks.bottleneck_focus(&p), None);
+        // a peek where the user fought the target, one that never comes back to work, and one longer than 8 s still count
+        let fought = Episode { events: vec![at(0, Signal::Hovered, "#2"), at(1_000, Signal::Retried, "#2"), at(2_000, Signal::Backtracked, "#2"), at(2_500, Signal::Engaged, "#1")] };
+        assert!(fought.friction(&p) >= p.retried + p.backtracked + p.hovered - 1e-9);
+        let stuck = Episode { events: vec![at(0, Signal::Hovered, "#2"), at(2_000, Signal::Backtracked, "#2")] };
+        assert_eq!(stuck.friction(&p), p.hovered + p.backtracked);
+        let long = Episode { events: vec![at(0, Signal::Hovered, "#2"), at(9_000, Signal::Backtracked, "#2"), at(9_500, Signal::Engaged, "#1")] };
+        assert_eq!(long.friction(&p), p.hovered + p.backtracked);
     }
 
     #[test]

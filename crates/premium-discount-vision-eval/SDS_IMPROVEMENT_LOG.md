@@ -54,9 +54,27 @@
 - ④ 후: 비슷한 무라벨 아이콘 쌍(0.81 · 0.80, 꼬리 σ 0.14)이 `PairConfusion` 으로 기권한다.
 - ⑤ 판정 규칙은 그대로다.
 
+## 2026-11-29 · Wave A 2회차 (nav 실제 마찰 경로)
+
+`peek_live == committed` 를 하네스 자체 기준선 대신 nav 의 실제 경로로 바꿨다. 판정은 `FrictionBaselines::peek_live` 대 `decide`,
+화면 판정은 같은 앱 → 전역 백오프, 하한은 `BehaviorParams.min_obs` 다. 원장의 마찰 줄 31개가 primary(n 12~15 ≥ 4)에서 결정됐고,
+peek 와 commit 의 차이는 사례마다 0.0 이다. 표본 부족 기권(PM-P8)도 nav 의 콜드스타트(기준선 없음 → 판정 없음)로 바꿨다.
+
+### E3. 정상적인 "보고 돌아오기"가 마찰로 감점됐다 (엔진)
+- ① 점검표 4번(전맹 사용자의 정상 PeekAndReturn 무감점)을 BN-D01 에 탐침으로 넣었다. 상품 상세를 두 번 보고 돌아와 목록에서 그대로
+  진행한 에피소드가 같은 앱 기준선 위에서 `Discount`(z = +2.47)로 찍혔다. nav 마찰은 신호 무게의 단순 합이라
+  `Hovered` · `Backtracked` 를 탐색과 실패로 구분하지 않았다 (`crates/premium-discount-nav/src/behavior.rs` `Episode::friction`).
+- ② 보고 돌아오기 면제를 넣었다. 되돌아가기마다 같은 곳을 연 마지막 보기(Hovered · Picked)가 8초(`PEEK_RETURN_MAX_MS`, analytic 의
+  `is_benign_peek_and_return` 과 같은 값) 안이고, 그 사이 그곳에서 다시 고침 · 광클이 없고, 돌아온 뒤 일이 이어졌으면(Engaged ·
+  Submitted) 그 두 사건을 마찰 합과 병목 판정에서 뺀다.
+- ③ 탐침: 상세 두 번 → 마찰 0, 병목 없음. 그 곳에서 다시 고친 경우 · 돌아와 진행하지 않은 경우 · 9초 걸린 경우는 그대로 센다.
+- ④ 전: z +2.47 `Discount`. 후: z −0.49, 표시 없음. nav 시험 126개 통과(기존 시험 깨짐 없음), 원장 63줄 위반 0.
+- ⑤ 다른 신호 무게와 판정 띠는 그대로다. `Searched` · 광클 · 다시 고침은 계속 마찰이다. 돌아온 뒤 진행이 없는 왕복(헤맴)도 계속
+  마찰로 센다 (기존 병목 시험 `bottleneck_focus_weighs_friction_then_recency` 가 그 경우다).
+
 ### 남은 한계 (다음 회차)
-- `peek_live == committed` 는 지금 하네스의 기준선에서 확인한다. nav 의 `FrictionBaselines::peek_live` / `decide` 경로를 사례에
-  붙이는 일은 다음 회차다 (엔진 단독은 nav `pf01_` 시험이 이미 본다).
+- 이 탐침은 하네스에서 만든 사건 열로 본다. 실제 화면에서 같은 사건 열이 나오는지는 raon-zena `pipeline.rs` 의 에피소드 수집에서
+  확인해야 한다.
 - 2FA · PIN · CAPTCHA 대기 구간은 하네스가 `frozen_spans` 로 넣는다. `PrivacyStateMachine` 이 직접 구간을 내게 하는 것은 다음 회차다.
 - 호스트 몫 기대 11개(CourseBrief 축약, SpokenSlotLock 승계, 프리롤 파열음, 스피너 배지, 무음 오류 요약 등)는 raon-zena ·
   louis-vision 에서 확인해야 한다. 결과의 `host_checks` 에 적어 두었고, 통과로 세지 않는다.

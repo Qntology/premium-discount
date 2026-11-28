@@ -37,7 +37,7 @@ mod trial;
 pub use behavior::{
     reading_grace_ms, split_episodes, split_episodes_with_freezes, BehaviorParams, Decision, Episode, Event, FrictionAlertStage, FrictionBaselines, Judgement, LiveEpisodeWindow, LiveFrictionReading,
     LiveParams, LiveProbeContext, Signal, UniversalChoiceBook, UniversalChoiceEntry, UniversalChoiceKind, Welford, CROSS_BOUNDARY_BOUNCE_WINDOW_MS, CROSS_BOUNDARY_HOP_DECAY, IDLE_AFK_CUTOFF_MS,
-    PRIVACY_PURGE_MS, READING_MS_PER_CHAR,
+    PEEK_RETURN_MAX_MS, PRIVACY_PURGE_MS, READING_MS_PER_CHAR,
 };
 pub use credit::{
     accept_window_ms, listening_adjusted_ms, run_credit, step_fault_mask, InputSurfaceRole, RunCredit, StepOutcome, ACCEPT_WINDOW_MS, BOTTLENECK_Z, NOOP_CLICK_FAULT,

@@ -14,6 +14,7 @@ use premium_discount_nav::{
     RouteEvalContext, Run, RunCredit, Source, SpeechCoalescer, StepOutcome, StepRef, UniversalChoiceBook, UniversalChoiceKind,
     MAX_DETOUR_LOOP_MS, MAX_STEPS, TRAIT_NO_FINE_GESTURE, TRAIT_TREE_ACCESSIBLE,
 };
+use premium_discount_nav::{BehaviorParams, Episode, Event, FrictionBaselines, MarkType, Signal};
 use premium_discount_nms::embed::{HashedNgramEmbedder, TextEmbedder};
 use premium_discount_nms::spatial::{assign_table_cells, TableCellContext};
 use premium_discount_sds::matrix::line_tie_shape;
@@ -25,7 +26,7 @@ use premium_discount_verdict::Tier;
 use super::course::{app_hash, checkpoints, commit, pacemaker_course, press, screen, timeline, Waypoint};
 use super::observe::{visual_leakage_diff_actions, EngineScreen, Observer};
 use super::suite::{CaseOutcome, Ctx, Runner};
-use super::trace::{baseline, ScopeLevel, TraceSink, NAV_BASE_HALF_LIFE_MS};
+use super::trace::{TraceSink, NAV_BASE_HALF_LIFE_MS};
 
 pub const RUNNERS: &[(&str, Runner)] = &[
     ("BN-D01", bn_d01),
@@ -118,22 +119,42 @@ fn quota_d_survival(sighted: &PublicCourse, accessible: &[&PublicCourse]) -> f64
     alive as f64 / accessible.len().max(1) as f64
 }
 
-/// 스텝마다 마찰 판정을 원장에 적는다 (스텝 스코프 ← 화면 스코프 ← 전역 백오프). 기준선은 페이스메이커들의 구간 시간
-fn friction_trace(sink: &mut TraceSink, world: &str, run: &Run, ghost: &PublicCourse, rho_u: f64, mode: &str) -> Vec<Option<f64>> {
+/// 스텝마다 nav 의 실제 마찰 경로(`FrictionBaselines::peek_live` 대 `decide`)를 원장에 적는다. 기준선은 같은 앱의 다른 화면을
+/// 무마찰로 지나간 페이스메이커 에피소드이고, 런의 스텝마다 그 스텝에 심은 신호(되돌아가기 · 다시 고침 · 광클)로 에피소드를 만든다
+fn friction_trace(sink: &mut TraceSink, world: &str, run: &Run, trouble: &[(usize, &[Signal])], mode: &str) -> Vec<Option<f64>> {
+    let p = BehaviorParams::default();
+    let cc = app_hash(world);
+    let mut b = pacemaker_baselines(&cc);
     let mut out = Vec::new();
-    let ghost_steps: Vec<f64> = ghost.average.windows(2).map(|w| f64::from(w[1].saturating_sub(w[0]))).collect();
-    let pool: Vec<f64> = ghost_steps.iter().flat_map(|s| [s * 0.9, *s, s * 1.1]).collect();
-    for (i, w) in run.steps.windows(2).enumerate() {
-        let dt = f64::from(w[1].split_ms.saturating_sub(w[0].split_ms)) / rho_u.max(1.0);
-        let step_samples: Vec<f64> = ghost_steps.get(i).map(|s| vec![s * 0.95, *s, s * 1.05]).unwrap_or_default();
-        let mut levels = [
-            ScopeLevel { name: "secondary", moments: baseline(&step_samples), min_obs: 8 },
-            ScopeLevel { name: "primary", moments: baseline(&pool), min_obs: 4 },
-            ScopeLevel { name: "global", moments: baseline(&pool), min_obs: 12 },
-        ];
-        out.push(sink.friction(&format!("nav|{world}|{}", &w[1].hash[..10]), &mut levels, dt, mode));
+    for (i, st) in run.steps.iter().enumerate().skip(1) {
+        let mut events = vec![ev(0, Signal::Picked, "#1"), ev(700, Signal::Engaged, "#1")];
+        if let Some((_, extra)) = trouble.iter().find(|(k, _)| *k == i) {
+            for (j, sig) in extra.iter().enumerate() {
+                events.push(ev(1_400 + 700 * j as i64, *sig, "#2"));
+            }
+        }
+        let live = Episode { events };
+        out.push(sink.nav_friction(&mut b, &cc, &st.hash, &live, 3_000, &p, mode));
     }
     out
+}
+
+/// 같은 앱의 다른 화면 12개를 지나간 페이스메이커 에피소드 (대개 무마찰, 셋 중 하나는 되돌아가기 · 다시 고침 하나)
+fn pacemaker_baselines(cc: &str) -> FrictionBaselines {
+    let p = BehaviorParams::default();
+    let mut b = FrictionBaselines::default();
+    for i in 0..12 {
+        let mut e = Episode { events: vec![ev(0, Signal::Picked, "#1"), ev(800, Signal::Engaged, "#1"), ev(1_600, Signal::Submitted, "#1")] };
+        if i % 3 == 0 {
+            e.events.push(ev(2_000, if i % 2 == 0 { Signal::Backtracked } else { Signal::Retried }, "#2"));
+        }
+        b.decide(cc, &format!("0xpacemaker-screen-{i}"), None, &e, &p);
+    }
+    b
+}
+
+fn ev(at_ms: i64, signal: Signal, anchor: &str) -> Event {
+    Event { at_ms, signal, anchor: Some(anchor.into()) }
 }
 
 /// 낭독이 이어지는 동안 바뀌는 영역(타이머 · 경보)이 있어도 다른 영역의 번호가 흔들리지 않는가: 번호가 바뀐 횟수
@@ -172,7 +193,23 @@ fn reduce(world: &str, tl: &[(i64, Waypoint)], ghost: &[StepRef], frozen: &[(i64
     Run::from_checkpoints_with(&app_hash(world), &checkpoints(world, tl), None, &opts).expect("a valid run")
 }
 
+/// 처음 여는 앱 · 화면 (기준선 없음): nav 가 판정하지 않고 기권하는가 (MinObs)
+fn nav_cold_start(sink: &mut TraceSink, app: &str) -> bool {
+    let p = BehaviorParams::default();
+    let mut b = FrictionBaselines::default();
+    let live = Episode { events: vec![ev(0, Signal::Picked, "#1"), ev(700, Signal::Retried, "#1"), ev(1_400, Signal::Backtracked, "#1")] };
+    sink.nav_friction(&mut b, &app_hash(app), "0xfirst-screen", &live, 2_000, &p, "").is_none() && sink.lines().last().is_some_and(|l| l.resolved_level.is_none())
+}
+
 fn finish(mut out: CaseOutcome, sink: TraceSink) -> CaseOutcome {
+    let max_diff = sink
+        .lines()
+        .iter()
+        .filter_map(|l| Some((l.peek_live_z?, l.committed_z?)))
+        .map(|(a, b)| (a - b).abs())
+        .fold(0.0f64, f64::max);
+    out.metric("max_peek_live_z_diff", max_diff);
+    out.check("max_peek_live_z_diff < 1e-12", max_diff < 1e-12, format!("{max_diff:e}"));
     let r = sink.verify();
     out.check("sds_invariants", r.clean(), format!("{} lines, violations {:?}", r.lines, r.violations));
     out.metric("sds_lines", r.lines as f64);
@@ -261,7 +298,24 @@ pub fn bn_d01(ctx: &Ctx) -> CaseOutcome {
     let leaks = visual_leakage_diff_actions(&frames, pick_by_label("결제"));
     out.metric("visual_leakage_diff_actions", leaks as f64);
     out.check("visual_leakage_diff_actions == 0", leaks == 0, format!("{leaks}"));
-    friction_trace(&mut sink, w, &run, &accessible, p1.rho_u, "");
+    friction_trace(&mut sink, w, &run, &[(1, &[Signal::Hovered, Signal::Backtracked])], "");
+    // PM-P2 probe: two benign detail peeks (look at a product, come back, carry on) on the usual baseline of this app must
+    // not mark the list screen down: exploration is not friction (checklist #4)
+    let (mut b, p) = (pacemaker_baselines(&app_hash("W1-peek")), BehaviorParams::default());
+    let peeks = Episode {
+        events: vec![
+            ev(0, Signal::Picked, "#1"),
+            ev(700, Signal::Hovered, "#2"),
+            ev(3_200, Signal::Backtracked, "#2"),
+            ev(4_000, Signal::Hovered, "#3"),
+            ev(6_500, Signal::Backtracked, "#3"),
+            ev(7_200, Signal::Engaged, "#1"),
+            ev(8_000, Signal::Submitted, "#1"),
+        ],
+    };
+    let d = b.decide(&app_hash("W1-peek"), "0xproduct-list", None, &peeks, &p);
+    out.metric("benign_peeks_z", d.screen.z.unwrap_or(f64::NAN));
+    out.check("pm_p2_benign_peeks_not_marked_down", d.screen.mark != Some(MarkType::Discount), format!("{:?} z {:?}", d.screen.mark, d.screen.z));
     out.host("통이미지 상세는 대체 텍스트 없이도 PeekAndReturn 으로 감점되지 않는다 (live 창의 reading grace)", "premium-discount-nav behavior.rs · raon-zena pipeline.rs");
     finish(out, sink)
 }
@@ -316,7 +370,7 @@ pub fn bn_d02(ctx: &Ctx) -> CaseOutcome {
     // PS-08: the unlabelled secure keypad is a sensitive screen
     let pad = vec![Region { sensitive: true, ..region("keypad", Role::Input, "", (0.3, 0.5, 0.4, 0.4)) }];
     out.check("keypad_shielded", shielded(&pad), "unlabelled 3×4 secure keypad");
-    friction_trace(&mut sink, w, &run, &ghost, p2.rho_u, "");
+    friction_trace(&mut sink, w, &run, &[(3, &[Signal::Retried])], "");
     let _ = p1;
     out.host("정적 <span> 무음 오류를 모드 왕복 없이 요약해 읽는다", "louis-vision lv-screen · raon-zena watcher");
     out.host("EnteredLockdown 음향 단서와 최근 5초 소급 폐기 (PS-08)", "premium-discount-nav resume.rs · raon-zena pipeline.rs");
@@ -373,10 +427,8 @@ pub fn bn_d03(ctx: &Ctx) -> CaseOutcome {
     global.course = "0xglobal".into();
     let picked = select_stratified_portfolio(&[global, portfolio_entry(&mine, Tier::Neutral)], None, std::slice::from_ref(&run.course));
     out.check("works_for_me_only_kept_local", picked.contains(&run.course), format!("{picked:?}"));
-    // PM-P6 cross-check: the scope's own (non-pooled) baseline is too thin on the first day after the switch: abstain
-    let mut thin = [ScopeLevel { name: "secondary", moments: baseline(&[1.0, 1.1]), min_obs: 8 }];
-    let z = sink.friction(&format!("nav|{w}|tts-switch"), &mut thin, 2.0, "");
-    out.check("min_obs_abstain_after_switch", z.is_none(), "observed_n 2 < 8");
+    // the settlement app opened for the first time on this device after the switch: nav abstains (no baseline, MinObs)
+    out.check("min_obs_abstain_after_switch", nav_cold_start(&mut sink, "W2-new-device"), "nav cold start");
     out.host("고배율에서 CourseBrief 가 가리지 않게 줄어든다 (overlay_iou <= 0.05)", "raon-zena zena-core brief.rs");
     out.host("TTS 전환 뒤 진자 패닝 감점 면제 + SpokenSlotLock(20s) 승계", "raon-zena zena-core nav_target.rs");
     finish(out, sink)
@@ -428,8 +480,7 @@ pub fn bn_d04(ctx: &Ctx) -> CaseOutcome {
     out.metric("open_cell_ratio_fovea", f64::from(fr));
     out.check("budget_fallback_full_over_065", guard.initial_over_budget(252, fovea.len()) && !guard.initial_over_budget(252, checker.len()), format!("fovea {fr:.2}, checker {cr:.2}"));
     // PM-P8: a terminal screen first seen this session: abstain
-    let mut thin = [ScopeLevel { name: "secondary", moments: baseline(&[1.0]), min_obs: 8 }, ScopeLevel { name: "primary", moments: baseline(&[1.0, 1.2]), min_obs: 4 }];
-    out.check("pm_p8_min_obs_abstain", sink.friction(&format!("nav|W4|terminal"), &mut thin, 3.0, "").is_none(), "observed_n below every floor");
+    out.check("pm_p8_min_obs_abstain", nav_cold_start(&mut sink, "W4-terminal"), "nav cold start");
     out.host("640ms 프리롤로 첫 파열음 보존 (mean_tiou >= 0.70)", "louis-vision lv-core gemma_audio.rs (AudioPrerollRing) · raon-zena");
     out.host("1틱 스피너에 번호 배지를 붙이지 않는다 (CN-05)", "raon-zena · premium-discount-nav order.rs");
     finish(out, sink)
@@ -465,7 +516,7 @@ pub fn bn_d05(ctx: &Ctx) -> CaseOutcome {
     let normalized_s = f64::from(run.total_ms) / p1.rho_u / 1000.0;
     out.metric("normalized_total_s", normalized_s);
     out.check("within_patience_180s", normalized_s < 180.0, format!("{normalized_s:.1}"));
-    friction_trace(&mut sink, w, &run, &ghost, p1.rho_u, "");
+    friction_trace(&mut sink, w, &run, &[(2, &[Signal::Backtracked])], "");
     out.host("초점 초기화 뒤 마지막 체크포인트(element_hash)로 한 번에 복귀", "premium-discount-nav trial.rs guide_live · raon-zena pipeline.rs");
     finish(out, sink)
 }
@@ -550,7 +601,7 @@ pub fn bn_d07(ctx: &Ctx) -> CaseOutcome {
     // PS-01: entering the password field takes vision to 0
     let pw = vec![Region { sensitive: true, ..region("pw", Role::Input, "비밀번호", (0.3, 0.4, 0.4, 0.06)) }];
     out.check("ps01_password_area_shielded", shielded(&pw), "sensitive field");
-    friction_trace(&mut sink, w, &run, &ghost, p1.rho_u, "");
+    friction_trace(&mut sink, w, &run, &[(2, &[Signal::Backtracked])], "");
     out.host("색으로만 바뀌는 비밀번호 규칙을 글자 상태 요약으로 읽는다", "raon-zena · louis-vision lv-screen");
     finish(out, sink)
 }
@@ -589,8 +640,7 @@ pub fn bn_d08(ctx: &Ctx) -> CaseOutcome {
     sink.tie(&format!("nav|{w}|무라벨 아이콘"), kind, assigned);
     out.check("pm_p8_pair_confusion_abstains", kind == TieKind::PairConfusion && !assigned, format!("{shape:?}"));
     // PM-P8: a dashboard first opened today: no verdict below MinObs
-    let mut thin = [ScopeLevel { name: "secondary", moments: baseline(&[2.0]), min_obs: 8 }, ScopeLevel { name: "primary", moments: baseline(&[2.0, 2.2]), min_obs: 4 }];
-    out.check("pm_p8_min_obs_abstain", sink.friction(&format!("nav|{w}|관제 대시보드"), &mut thin, 4.0, "").is_none(), "first visit");
+    out.check("pm_p8_min_obs_abstain", nav_cold_start(&mut sink, "W9-dashboard"), "nav cold start");
     let leaks = visual_leakage_diff_actions(&frames, pick_by_label("경보 확인"));
     out.metric("visual_leakage_diff_actions", leaks as f64);
     out.check("visual_leakage_diff_actions == 0", leaks == 0, format!("{leaks}"));
