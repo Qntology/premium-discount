@@ -574,6 +574,8 @@ pub struct LiveEpisodeWindow {
     tainted: bool,
     /// 앱이 일하는 동안 사용자가 기다린다 ([`LiveEpisodeWindow::begin_wait`])
     waiting: bool,
+    /// 지금의 기다림이 시작된 시각 ([`LiveEpisodeWindow::stalled_wait_ms`])
+    wait_since_ms: Option<i64>,
 }
 
 impl LiveEpisodeWindow {
@@ -660,6 +662,9 @@ impl LiveEpisodeWindow {
     /// 알아보는 것(진행 막대 · 바쁨 커서 · 작업 표시줄 진행률)은 부르는 쪽이 한다. 화면이 바뀌면 기다림도 끝난다
     pub fn begin_wait(&mut self, now_ms: i64) {
         self.note_activity(now_ms);
+        if !self.waiting {
+            self.wait_since_ms = Some(now_ms);
+        }
         self.waiting = true;
     }
 
@@ -667,12 +672,24 @@ impl LiveEpisodeWindow {
     pub fn end_wait(&mut self, now_ms: i64) {
         if self.waiting {
             self.waiting = false;
+            self.wait_since_ms = None;
             self.last_pointer_active_ms = self.last_pointer_active_ms.max(now_ms);
         }
     }
 
     pub fn waiting(&self) -> bool {
         self.waiting
+    }
+
+    /// 기다림이 멈췄나: 지금의 기다림이 `expected_ms`(이 걸음의 고스트 평균 구간 × 사용자 속도비 ρ_u)의 [`STALLED_WAIT_FACTOR`] 배와
+    /// [`STALLED_WAIT_MIN_MS`] 를 모두 넘었으면 기다린 시간. 서드파티 쿠키가 막혀 빈 내장 인증창의 스피너처럼 앱이 소리 없이 멈추면
+    /// 사용자는 끝없이 기다리고, 기다림 중 판독은 순항(Calm)이라 경보도 없다. 판독은 그대로 둔다(사용자의 마찰이 아니다): 부르는 쪽은
+    /// 경보 대신 사실(응답 지연 · 우회로)을 알린다. 기다리지 않으면 None
+    pub fn stalled_wait_ms(&self, now_ms: i64, expected_ms: u32) -> Option<u32> {
+        let since = self.wait_since_ms.filter(|_| self.waiting)?;
+        let waited = now_ms - since;
+        let bound = ((f64::from(expected_ms) * STALLED_WAIT_FACTOR).round() as i64).max(STALLED_WAIT_MIN_MS);
+        (waited >= bound).then(|| waited.clamp(0, i64::from(u32::MAX)) as u32)
     }
 
     /// 키보드 Tab/화살표·UIA 포커스·단일 스위치 입력 등 비포인터 활성 신호를 기록해 AFK 오판을 막는다 (Phase 7 Part 1).
@@ -759,6 +776,7 @@ impl LiveEpisodeWindow {
         self.acted_on_screen = false;
         self.search_ms = 0;
         self.waiting = false;
+        self.wait_since_ms = None;
         // 잠금 중에 시작한 에피소드도 잠금을 걸친다
         self.tainted = self.locked;
     }
@@ -773,6 +791,11 @@ fn wipe_events(events: &mut Vec<Event>) {
     }
     events.clear();
 }
+
+/// 기다림이 고스트 걸음(× 사용자 속도비)의 이 배를 넘으면 멈춘 기다림이다 ([`LiveEpisodeWindow::stalled_wait_ms`])
+pub const STALLED_WAIT_FACTOR: f64 = 3.0;
+/// 멈춘 기다림으로 보는 가장 짧은 기다림 (ms)
+pub const STALLED_WAIT_MIN_MS: i64 = 20_000;
 
 /// Phase 7 Part 3: Calm Compass 독해 여유 시간(글자당 120 ms).
 pub const READING_MS_PER_CHAR: u32 = 120;
@@ -1076,6 +1099,36 @@ mod tests {
         w.begin_wait(100_000);
         let _ = w.flush_completed("0xeditor", 101_000);
         assert!(!w.waiting());
+    }
+
+    #[test]
+    fn a_wait_far_past_the_ghost_pace_is_stalled_but_still_calm() {
+        let p = BehaviorParams::default();
+        let mut b = FrictionBaselines::default();
+        peers(&mut b, "shop.example", 12, &p);
+        // the pacemakers take 9 s on the card-check step; this user runs at 2.4 x, so 21.6 s is expected
+        let expected = 21_600;
+        let mut w = LiveEpisodeWindow::new("shop.example", "0xcheckout", 0);
+        assert!(w.push_filtered(at(1_000, Signal::Submitted, "#pay"), false));
+        assert_eq!(w.stalled_wait_ms(5_000, expected), None, "not waiting");
+        // the embedded frame's spinner: the host marks the wait every frame it sees the spinner
+        w.begin_wait(2_000);
+        for t in (2_500..=60_000).step_by(500) {
+            w.begin_wait(t);
+            assert_eq!(w.stalled_wait_ms(t, expected), None, "{t}: before 3 x the paced ghost");
+        }
+        assert_eq!(w.stalled_wait_ms(2_000 + 64_800, expected), Some(64_800));
+        assert_eq!(w.peek(&b, 2_000 + 64_800, 0, &p).stage, FrictionAlertStage::Calm, "the user is not at fault");
+        // a short expected step still waits at least the floor
+        assert_eq!(w.stalled_wait_ms(2_000 + 19_999, 1_000), None);
+        assert_eq!(w.stalled_wait_ms(2_000 + 20_000, 1_000), Some(20_000));
+        // the frame loaded: the wait ends and the stall clock with it; a new wait starts from zero
+        w.end_wait(70_000);
+        assert_eq!(w.stalled_wait_ms(200_000, expected), None);
+        w.begin_wait(80_000);
+        assert_eq!(w.stalled_wait_ms(100_000, expected), None);
+        let _ = w.flush_completed("0xreceipt", 101_000);
+        assert_eq!(w.stalled_wait_ms(500_000, expected), None, "a new screen ends the wait");
     }
 
     #[test]

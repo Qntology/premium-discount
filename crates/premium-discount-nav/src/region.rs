@@ -201,6 +201,38 @@ pub fn inside_modal(regions: Vec<Region>, modal: &Rect) -> Vec<Region> {
     regions.into_iter().filter(|r| r.rect.containment(modal) >= CONTAIN_ABSORB).collect()
 }
 
+/// 바닥 후보의 넓이 중 이만큼 이상이 덮개 층 밑에 들면 층에 갇힌 것이다 ([`above_layer`])
+pub const LAYER_BLOCKS: f32 = 0.70;
+
+/// 위치 단서 `anchor` 가 `layer` 의 자손인가 (웹 ARIA 경로 · 앱 경로의 `>` · `/` 경계)
+fn descends_from(anchor: &str, layer: &str) -> bool {
+    !layer.is_empty() && anchor.strip_prefix(layer).is_some_and(|rest| rest.starts_with(['>', '/']))
+}
+
+/// 맨 위 덮개 층(`role="dialog"` · `inert` 없이 화면을 덮은 스크림 · 가림막 div) 밑에 갇힌 후보를 뺀다. 층에 그려진 컨트롤(닫기 ·
+/// 계속 읽기: 위치 단서가 `layer_anchor` 의 자손인 트리 후보)은 남기고, 층 자신(덮개 바탕)은 뺀다. 그 밖의 후보는 넓이의
+/// [`LAYER_BLOCKS`] 이상이 `layer` 밑에 들면 뺀다(화면 읽기의 가상 커서는 읽어도 누를 수 없다). 비전 · 이벤트 후보는 화면에 그려진
+/// 것을 읽었으므로 남긴 층 컨트롤과 같은 자리면(IoU [`MERGE_IOU`] 이상이거나 넓이의 [`CONTAIN_ABSORB`] 이상이 그 안) 남긴다.
+/// 사각형만 보는 [`inside_modal`] 과 달리 덮개 사각형 안의 바닥 본문을 남기지 않고, 덮개 상자 밖(화면 구석)의 닫기도 놓치지 않는다.
+/// 층이 어디인지(맨 위 Z 순서 · 적중 시험)는 부르는 쪽이 정한다
+pub fn above_layer(regions: Vec<Region>, layer_anchor: &str, layer: &Rect) -> Vec<Region> {
+    let member = |r: &Region| r.source == Source::Tree && descends_from(&r.anchor, layer_anchor);
+    let controls: Vec<Rect> = regions.iter().filter(|r| member(r)).map(|r| r.rect).collect();
+    regions
+        .into_iter()
+        .filter(|r| {
+            if member(r) {
+                return true;
+            }
+            if r.source == Source::Tree && r.anchor == layer_anchor {
+                return false;
+            }
+            let drawn_on_layer = r.source != Source::Tree && controls.iter().any(|c| r.rect.iou(c) >= MERGE_IOU || r.rect.containment(c) >= CONTAIN_ABSORB);
+            drawn_on_layer || obscured_ratio(&r.rect, std::slice::from_ref(layer)) < LAYER_BLOCKS
+        })
+        .collect()
+}
+
 /// 후보 영역 하나
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Region {
@@ -289,6 +321,8 @@ fn merge_with(candidates: Vec<Region>, iou: f32, contain: Option<f32>) -> Vec<Re
     let mut changed = vec![false; candidates.len()];
     // 이름 없는 트리 영역이 물려받은 비전 후보 (owner-drawn 트리 · 직접 그린 목록: UIA 가 역할만 주고 이름은 비운다)
     let mut named_by: Vec<Option<usize>> = vec![None; candidates.len()];
+    // 역할 없는 트리 영역(클릭 처리기만 단 div: UIA 가 Group · Custom 으로 준다)이 물려받은 비전 후보
+    let mut typed_by: Vec<Option<usize>> = vec![None; candidates.len()];
     for i in order {
         let c = &candidates[i];
         let overlap: Vec<usize> = kept.iter().copied().filter(|&k| candidates[k].rect.iou(&c.rect) >= iou).collect();
@@ -297,6 +331,14 @@ fn merge_with(candidates: Vec<Region>, iou: f32, contain: Option<f32>) -> Vec<Re
             for &k in &overlap {
                 if candidates[k].source == Source::Tree && candidates[k].name.trim().is_empty() && named_by[k].is_none() {
                     named_by[k] = Some(i);
+                }
+            }
+        }
+        // 같은 자리를 비전이 버튼 · 입력 칸 · 링크 … 로 알아보았으면, 역할 없는 트리 영역이 그 역할을 받는다 (끌어다 놓기 상자)
+        if c.source == Source::Vision && c.role != Role::Other {
+            for &k in &overlap {
+                if candidates[k].source == Source::Tree && candidates[k].role == Role::Other && typed_by[k].is_none() {
+                    typed_by[k] = Some(i);
                 }
             }
         }
@@ -325,6 +367,9 @@ fn merge_with(candidates: Vec<Region>, iou: f32, contain: Option<f32>) -> Vec<Re
             r.changed = changed[i];
             if let Some(v) = named_by[i] {
                 r.name = candidates[v].name.clone();
+            }
+            if let Some(v) = typed_by[i] {
+                r.role = candidates[v].role;
             }
             if r.source == Source::Event {
                 r.role = Role::Other;
@@ -390,6 +435,51 @@ mod tests {
         pw.sensitive = true;
         let ink = region("cell:5,5", Role::Text, "읽은 글자", (0.3, 0.4, 0.4, 0.05), Source::Vision);
         assert_eq!(merge(vec![pw, ink], MERGE_IOU)[0].name, "");
+    }
+
+    #[test]
+    fn a_roleless_tree_div_takes_the_role_vision_saw_at_the_same_place() {
+        // a drop zone drawn as a dashed box: the tree gives a nameless group, vision reads a button-like box with its words
+        let zone = region("main>div.dropzone", Role::Other, "", (0.20, 0.30, 0.60, 0.25), Source::Tree);
+        let mut seen = region("cell:4,4", Role::Button, "여기로 파일을 끌어다 놓으세요", (0.21, 0.31, 0.58, 0.23), Source::Vision);
+        seen.score = 0.8;
+        let out = merge(vec![zone, seen], MERGE_IOU);
+        assert_eq!(out.len(), 1);
+        assert_eq!((out[0].anchor.as_str(), out[0].role, out[0].name.as_str()), ("main>div.dropzone", Role::Button, "여기로 파일을 끌어다 놓으세요"));
+        // a role the tree gave stays; a vision reading that is only text or 'other' gives no role
+        let item = region("tree>item[1]", Role::Menu, "", (0.0, 0.0, 0.3, 0.05), Source::Tree);
+        let text = region("cell:0,0", Role::Button, "열기", (0.0, 0.0, 0.3, 0.05), Source::Vision);
+        assert_eq!(merge(vec![item, text], MERGE_IOU)[0].role, Role::Menu);
+        let blob = region("main>div.card", Role::Other, "", (0.5, 0.5, 0.3, 0.2), Source::Tree);
+        let other = region("cell:7,7", Role::Other, "", (0.5, 0.5, 0.3, 0.2), Source::Vision);
+        assert_eq!(merge(vec![blob, other], MERGE_IOU)[0].role, Role::Other);
+    }
+
+    #[test]
+    fn a_scrim_without_a_dialog_role_keeps_only_its_own_controls() {
+        // a full-screen paywall scrim over an article: its box in the middle, a low-contrast close at the screen's top right
+        let scrim = Rect::new(0.0, 0.0, 1.0, 1.0).unwrap();
+        let regions = vec![
+            region("body>div.scrim", Role::Other, "", (0.0, 0.0, 1.0, 1.0), Source::Tree),
+            region("body>div.scrim>div.x", Role::Other, "", (0.94, 0.02, 0.04, 0.04), Source::Tree),
+            region("body>div.scrim>div.box>a.free", Role::Link, "무료로 계속 읽기", (0.62, 0.36, 0.14, 0.03), Source::Tree),
+            region("body>div.scrim>div.box>button", Role::Button, "구독하고 계속 읽기", (0.35, 0.60, 0.30, 0.06), Source::Tree),
+            region("body>main>article>p[3]", Role::Text, "본문 셋째 문단", (0.10, 0.40, 0.80, 0.08), Source::Tree),
+            region("body>header>nav>a[1]", Role::Link, "홈", (0.02, 0.01, 0.06, 0.03), Source::Tree),
+            region("body>div.scrimmer", Role::Button, "이름만 비슷한 형제", (0.40, 0.90, 0.20, 0.05), Source::Tree),
+            region("cell:9,0", Role::Button, "닫기", (0.94, 0.02, 0.04, 0.04), Source::Vision),
+            region("cell:4,4", Role::Text, "흐릿한 본문", (0.10, 0.50, 0.80, 0.08), Source::Vision),
+        ];
+        let kept = above_layer(regions.clone(), "body>div.scrim", &scrim);
+        let anchors: Vec<&str> = kept.iter().map(|r| r.anchor.as_str()).collect();
+        assert_eq!(anchors, ["body>div.scrim>div.x", "body>div.scrim>div.box>a.free", "body>div.scrim>div.box>button", "cell:9,0"]);
+        // merged, the close takes vision's name and role
+        let merged = merge(kept, MERGE_IOU);
+        assert!(merged.iter().any(|r| r.anchor == "body>div.scrim>div.x" && r.name == "닫기" && r.role == Role::Button), "{merged:#?}");
+        // a layer over part of the page only takes what it covers
+        let banner = Rect::new(0.0, 0.85, 1.0, 0.15).unwrap();
+        let kept = above_layer(regions, "body>div.cookie", &banner);
+        assert!(kept.iter().any(|r| r.anchor == "body>main>article>p[3]") && !kept.iter().any(|r| r.anchor == "body>div.scrimmer"));
     }
 
     #[test]

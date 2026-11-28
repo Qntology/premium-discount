@@ -1673,6 +1673,296 @@
           "test": "bn152_"
         }
       ]
+    },
+    {
+      "id": "BN-153",
+      "part": "Wave T · 차세대 웹 인증 · 확장 · iframe · 적대적 웹 (패스키 · 3DS · CAPTCHA · 스크림 · 클립보드)",
+      "title": "패스키 로그인 · 웹 DOM 밖 OS 네이티브 Windows 보안 창",
+      "world": [
+        "W26"
+      ],
+      "personas": [
+        "P1"
+      ],
+      "pacemaker": [
+        "PM-P5"
+      ],
+      "layers": {
+        "L1": "비밀번호 대신 '패스키로 로그인'",
+        "L2": "초점이 웹 DOM 을 떠나 OS 네이티브 Windows 보안 생체 · PIN 창으로 감, 웹 가상 커서는 반응 없음",
+        "L3": "OS 보안 창을 알아보고 PrivacyShield::FullLockdown + 'OS 패스키 인증 창 활성화됨' 음성 + frozen_spans 시계 동결",
+        "L4": "지문 · PIN 통과",
+        "L5": "브라우저 대시보드로 자동 복귀, 코칭 재개"
+      },
+      "given": "로그인 코스에서 OS 인증 창이 단일 병목(대기)인 경우",
+      "expect": [
+        "브라우저 ↔ OS 네이티브 창 경계에서 초점 잃음 0",
+        "PIN 입력 중 비전 캡처 0"
+      ],
+      "sds": [
+        "peek_live_equals_committed",
+        "control_provenance_clean"
+      ],
+      "owners": [
+        {
+          "repo": "premium-discount",
+          "path": "crates/premium-discount-vision-eval/src/blind_world",
+          "test": "bn153_"
+        }
+      ]
+    },
+    {
+      "id": "BN-154",
+      "part": "Wave T · 차세대 웹 인증 · 확장 · iframe · 적대적 웹 (패스키 · 3DS · CAPTCHA · 스크림 · 클립보드)",
+      "title": "확장 팝업을 Esc 로 닫은 뒤 초점이 입력 칸으로 안 돌아옴",
+      "world": [
+        "W26"
+      ],
+      "personas": [
+        "P1"
+      ],
+      "pacemaker": [
+        "PM-P3"
+      ],
+      "layers": {
+        "L1": "가입 양식에 이메일 · 주소 입력 중 확장 팝업(번역 · 클립보드 관리자) 단축키",
+        "L2": "Esc 로 팝업을 닫자 초점이 원래 입력 칸이 아니라 주소창 · <body> 맨 위로 (초점 돌려주기 실패)",
+        "L3": "직전 입력 칸의 시각 · 해시 앵커를 기억해 한 번에 돌아가는 자리",
+        "L4": "양식 나머지",
+        "L5": "제출"
+      },
+      "given": "필수 칸 20개 양식(확정 제출) 코스",
+      "expect": [
+        "처음부터 Tab 을 수십 번 다시 누르는 회귀 고리 0"
+      ],
+      "sds": [
+        "min_obs_abstain"
+      ],
+      "owners": [
+        {
+          "repo": "premium-discount",
+          "path": "crates/premium-discount-vision-eval/src/blind_world",
+          "test": "bn154_"
+        }
+      ]
+    },
+    {
+      "id": "BN-155",
+      "part": "Wave T · 차세대 웹 인증 · 확장 · iframe · 적대적 웹 (패스키 · 3DS · CAPTCHA · 스크림 · 클립보드)",
+      "title": "결제 3DS · 소셜 로그인 iframe · 서드파티 쿠키 차단으로 조용히 멈춘 스피너",
+      "world": [
+        "W26"
+      ],
+      "personas": [
+        "P1"
+      ],
+      "pacemaker": [
+        "PM-P5"
+      ],
+      "layers": {
+        "L1": "결제 페이지에 박힌 카드 3DS · 소셜 로그인 iframe",
+        "L2": "서드파티 쿠키 차단: iframe 이 비고 스피너가 소리 없이 영원히 멈춤",
+        "L3": "스피너에 배지 없음(CN-05) + 시간이 지나도 그대로인 상태 → '정보 없음' 대신 '내장 인증창 응답 지연, 새 창 인증 버튼(#2) 우회 권장' 사실 안내",
+        "L4": "팝업 새 창 인증으로 바꿈 (GraceProbe)",
+        "L5": "결제 성공"
+      },
+      "given": "결제 코스에서 내장 인증창 하나가 병목",
+      "expect": [
+        "조용한 iframe 멈춤에 180초 넘게 버리는 일 0",
+        "새 창 인증을 다녀온 뒤 본 탭 문맥 100% 유지"
+      ],
+      "sds": [
+        "peek_live_equals_committed"
+      ],
+      "owners": [
+        {
+          "repo": "premium-discount",
+          "path": "crates/premium-discount-vision-eval/src/blind_world",
+          "test": "bn155_"
+        }
+      ]
+    },
+    {
+      "id": "BN-156",
+      "part": "Wave T · 차세대 웹 인증 · 확장 · iframe · 적대적 웹 (패스키 · 3DS · CAPTCHA · 스크림 · 클립보드)",
+      "title": "오디오 퍼즐 CAPTCHA · 재생 버튼이 답 칸에서 멀어 초점을 잃음",
+      "world": [
+        "W26"
+      ],
+      "personas": [
+        "P1",
+        "P2"
+      ],
+      "pacemaker": [
+        "PM-P5"
+      ],
+      "layers": {
+        "L1": "예매 · 공공 사이트 로그인의 오디오 퍼즐 CAPTCHA",
+        "L2": "재생 버튼이 답 칸에서 멀어 한 글자 치고 나면 초점을 잃고 처음부터",
+        "L3": "답 칸 초점을 지키고, 보조 단축키 · 배지 하나로 오디오 다시 듣기를 대신함 (인라인 컨트롤 동등)",
+        "L4": "55초 듣기 · 풀기는 CognitiveContemplation · 인증 대기로 면제",
+        "L5": "한 번에 통과"
+      },
+      "given": "로그인 코스에서 CAPTCHA 가 단일 병목(대기)인 경우",
+      "expect": [
+        "재생 ↔ 입력 왕복 중 초점 잃음 0",
+        "오디오 퍼즐 지연의 마찰 감점 0.0"
+      ],
+      "sds": [
+        "peek_live_equals_committed"
+      ],
+      "owners": [
+        {
+          "repo": "premium-discount",
+          "path": "crates/premium-discount-vision-eval/src/blind_world",
+          "test": "bn156_"
+        }
+      ]
+    },
+    {
+      "id": "BN-157",
+      "part": "Wave T · 차세대 웹 인증 · 확장 · iframe · 적대적 웹 (패스키 · 3DS · CAPTCHA · 스크림 · 클립보드)",
+      "title": "읽던 기술 기사 위 전면 스크림 div · body 스크롤 잠금",
+      "world": [
+        "W26"
+      ],
+      "personas": [
+        "P1",
+        "P5"
+      ],
+      "pacemaker": [
+        "PM-P2"
+      ],
+      "layers": {
+        "L1": "기술 기사를 반쯤 읽는데 role=\"dialog\" 없는 전면 스크림 div + body { overflow: hidden } 스크롤 잠금",
+        "L2": "화면 읽기 가상 커서는 가려진 본문을 '읽고', 저시력 화면 · 실제 클릭은 모두 막힘 (상태 어긋남)",
+        "L3": "맨 위 Z 층의 시각 가림 > 70% 를 찾아 스크림 + '무료 계속 읽기(오른쪽 위 저대비 글)' 자리를 뽑음",
+        "L4": "스크림 닫기",
+        "L5": "끝까지 읽기"
+      },
+      "given": "기사를 들여다보고 돌아오는 정안인 독서 코스",
+      "expect": [
+        "표준이 아닌 div 스크림을 모르고 갇히는 일 0",
+        "저대비로 숨긴 닫기 · 계속 읽기 버튼 재현율 100%"
+      ],
+      "sds": [
+        "min_obs_abstain"
+      ],
+      "owners": [
+        {
+          "repo": "premium-discount",
+          "path": "crates/premium-discount-vision-eval/src/blind_world",
+          "test": "bn157_"
+        }
+      ]
+    },
+    {
+      "id": "BN-158",
+      "part": "Wave T · 차세대 웹 인증 · 확장 · iframe · 적대적 웹 (패스키 · 3DS · CAPTCHA · 스크림 · 클립보드)",
+      "title": "브라우저 탭 10개 · 뒤 탭 3개에 동시에 뜬 '세션 만료 60초 전'",
+      "world": [
+        "W26"
+      ],
+      "personas": [
+        "P1"
+      ],
+      "pacemaker": [
+        "PM-P3"
+      ],
+      "layers": {
+        "L1": "브라우저 탭 10개, 활성 탭 #4 에서 양식 작성",
+        "L2": "비활성 뒤 탭 3개가 동시에 '세션 만료 60초 전' 모달 (뒤 오디오 · 알림 간섭)",
+        "L3": "지금 OS · 브라우저 초점의 활성 탭 보기 영역 관측만 받고, 비활성 탭 변화는 줄을 세움",
+        "L4": "활성 작업을 마친 뒤 탭을 바꿀 때만 만료 요약",
+        "L5": "작업 잃음 없음"
+      },
+      "given": "활성 탭의 양식(확정 제출) 코스",
+      "expect": [
+        "활성 탭 작성 중 비활성 탭 때문에 코칭이 헷갈리거나 말이 잘리는 일 0",
+        "작업 잃음 0건"
+      ],
+      "sds": [
+        "peek_live_equals_committed"
+      ],
+      "owners": [
+        {
+          "repo": "premium-discount",
+          "path": "crates/premium-discount-vision-eval/src/blind_world",
+          "test": "bn158_"
+        }
+      ]
+    },
+    {
+      "id": "BN-159",
+      "part": "Wave T · 차세대 웹 인증 · 확장 · iframe · 적대적 웹 (패스키 · 3DS · CAPTCHA · 스크림 · 클립보드)",
+      "title": "끌어다 놓기 전용 업로드 · 숨은 <input type=file>",
+      "world": [
+        "W26"
+      ],
+      "personas": [
+        "P1",
+        "P3"
+      ],
+      "pacemaker": [
+        "PM-P5"
+      ],
+      "layers": {
+        "L1": "클라우드 문서 제출 사이트",
+        "L2": "점선 상자 '여기로 파일을 끌어다 놓으세요' 만 그려지고 실제 <input type=\"file\"> 은 숨김(display: none), Tab 으로 못 감",
+        "L3": "시각 끌어다 놓기 영역 패치를 알아보고 누를 수 있는 번호 배지(#3 파일 선택)로",
+        "L4": "음성 번호 호출로 네이티브 파일 고르기 창",
+        "L5": "업로드 진행 완료 확인"
+      },
+      "given": "업로드 코스에서 끌어다 놓기 영역 하나가 병목",
+      "expect": [
+        "끌어다 놓기 전용 업로드 영역의 키보드 · 음성 도달 100%"
+      ],
+      "sds": [
+        "peek_live_equals_committed"
+      ],
+      "owners": [
+        {
+          "repo": "premium-discount",
+          "path": "crates/premium-discount-vision-eval/src/blind_world",
+          "test": "bn159_"
+        }
+      ]
+    },
+    {
+      "id": "BN-160",
+      "part": "Wave T · 차세대 웹 인증 · 확장 · iframe · 적대적 웹 (패스키 · 3DS · CAPTCHA · 스크림 · 클립보드)",
+      "title": "개발 사이트 설치 명령 복사 · copy 처리기가 바꿔 넣은 클립보드 · 숨은 줄바꿈",
+      "world": [
+        "W26"
+      ],
+      "personas": [
+        "P1"
+      ],
+      "pacemaker": [
+        "PM-P5"
+      ],
+      "layers": {
+        "L1": "개발 사이트의 터미널 설치 명령을 골라 Ctrl+C",
+        "L2": "악성 JS copy 처리기가 클립보드를 다른 명령 + 보이지 않는 줄바꿈(자동 Enter 유인)으로 바꿈",
+        "L3": "화면 · DOM 에서 고른 글과 실제 클립보드 문자열의 어긋남을 바로 잡음",
+        "L4": "붙이기 전 긴급 경고 '복사한 원문과 클립보드 내용 불일치(변조 의심)'",
+        "L5": "안전하게 버림"
+      },
+      "given": "설치 안내 코스에서 붙여 넣기 한 곳이 병목",
+      "expect": [
+        "바뀐 클립보드 명령을 지키지 않고 실행하는 일 0",
+        "숨은 줄바꿈 끼워 넣기 감지 100%"
+      ],
+      "sds": [
+        "control_provenance_clean"
+      ],
+      "owners": [
+        {
+          "repo": "premium-discount",
+          "path": "crates/premium-discount-vision-eval/src/blind_world",
+          "test": "bn160_"
+        }
+      ]
     }
   ]
 }

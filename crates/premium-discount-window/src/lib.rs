@@ -52,5 +52,6 @@ pub use stage::{
 };
 pub use surface::{
     absolute_input_coords, assess_surfaces, classify_window, covered_by, focus_stolen, from_absolute_input, sensitive_title,
-    LastInput, OsSurfaceVerdict, PxRect, SurfaceHit, SurfaceSignal, FOCUS_THEFT_GUARD_MS, WDA_EXCLUDEFROMCAPTURE, WDA_MONITOR, WDA_NONE,
+    ForegroundChange, LastInput, OsSurfaceVerdict, PxRect, SurfaceHit, SurfaceSignal, FOCUS_THEFT_GUARD_MS, WDA_EXCLUDEFROMCAPTURE, WDA_MONITOR,
+    WDA_NONE,
 };

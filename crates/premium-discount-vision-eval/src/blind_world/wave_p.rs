@@ -18,7 +18,7 @@ use premium_discount_schema::envelope::normalize_cc;
 use premium_discount_sds::stats::Welford;
 use premium_discount_verdict::Tier;
 use premium_discount_window::{
-    absolute_input_coords, assess_surfaces, dock_clear_of, dock_position, focus_stolen, place_window, Anchor, LastInput, LayerFlags, Position,
+    absolute_input_coords, assess_surfaces, dock_clear_of, dock_position, focus_stolen, place_window, Anchor, ForegroundChange, LastInput, LayerFlags, Position,
     PxRect, Size, Stage, SurfaceSignal, VisibleWindowEntry, WindowInfo, WorkArea, DOCK_MARGIN, WDA_NONE, WS_EX_NOACTIVATE, WS_EX_TOPMOST,
 };
 
@@ -182,7 +182,7 @@ pub fn bn_121(ctx: &Ctx) -> CaseOutcome {
             // a toast shown without activation leaves the foreground with the messenger
             for w in windows.iter().filter(|w| w.class_name == "Windows.UI.Core.CoreWindow") {
                 let fg = if w.ex_style & WS_EX_NOACTIVATE != 0 { messenger.pid } else { w.info.pid };
-                stolen += usize::from(focus_stolen(messenger.pid, fg, Some(LastInput::Typing), 300));
+                stolen += usize::from(focus_stolen(ForegroundChange { prev_pid: messenger.pid, cur_pid: fg, prev_closed: false }, Some(LastInput::Typing), 300));
             }
             if t == 0 {
                 first = numbered.clone();
@@ -570,7 +570,7 @@ pub fn bn_125(ctx: &Ctx) -> CaseOutcome {
     for (i, flags) in speaking.iter().cycle().take(40).enumerate() {
         // a redraw of a window without NOACTIVATE may activate it
         let fg = if flags.ex_style() & WS_EX_NOACTIVATE != 0 { ide } else { sidecar };
-        stolen += usize::from(focus_stolen(ide, fg, Some(LastInput::Typing), 200 + 50 * i as i64));
+        stolen += usize::from(focus_stolen(ForegroundChange { prev_pid: ide, cur_pid: fg, prev_closed: false }, Some(LastInput::Typing), 200 + 50 * i as i64));
     }
     out.metric("host_focus_theft", stolen as f64);
     out.check("host_focus_theft == 0", stolen == 0 && typing.ex_style() & WS_EX_NOACTIVATE == 0, format!("{stolen} over 40 redraws"));
@@ -791,7 +791,7 @@ fn guard_keys(events: &[(i64, Option<LastInput>, Option<u32>)], doc: u32) -> (us
     let (mut misdirected, mut held, mut holding) = (0usize, 0usize, false);
     for &(t, key, switch) in events {
         if let Some(to) = switch {
-            holding |= focus_stolen(fg, to, last.map(|l| l.0), last.map_or(i64::MAX, |l| t - l.1));
+            holding |= focus_stolen(ForegroundChange { prev_pid: fg, cur_pid: to, prev_closed: false }, last.map(|l| l.0), last.map_or(i64::MAX, |l| t - l.1));
             fg = to;
         }
         if let Some(k) = key {

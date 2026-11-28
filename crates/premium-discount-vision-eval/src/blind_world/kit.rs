@@ -3,14 +3,14 @@
 use std::collections::HashMap;
 
 use premium_discount_nav::{
-    evaluate_privacy, is_course_superseded_preserving_traits, route_marks_v2, select_stratified_portfolio, MarkOutcome, PortfolioCourse,
-    PrivacyProbeInput, PublicCourse, Rect, ReduceOptions, Region, Role, RouteEvalContext, Run, Source, StepRef, MAX_DETOUR_LOOP_MS,
+    evaluate_privacy, is_course_superseded_preserving_traits, route_marks_v2, select_stratified_portfolio, step_fault_mask, MarkOutcome, PortfolioCourse,
+    PrivacyProbeInput, PublicCourse, Rect, ReduceOptions, Region, Role, RouteEvalContext, Run, Source, StepOutcome, StepRef, MAX_DETOUR_LOOP_MS,
     TRAIT_NO_FINE_GESTURE, TRAIT_TREE_ACCESSIBLE,
 };
 use premium_discount_nav::{BehaviorParams, Episode, Event, FrictionBaselines, Signal};
 use premium_discount_verdict::Tier;
 
-use super::course::{app_hash, checkpoints, Waypoint};
+use super::course::{app_hash, checkpoints, step_ref, Waypoint};
 use super::observe::{EngineScreen, Observer};
 use super::suite::CaseOutcome;
 use super::trace::TraceSink;
@@ -123,6 +123,22 @@ pub fn friction_trace_except(sink: &mut TraceSink, world: &str, run: &Run, troub
         out.push(sink.nav_friction(&mut b, &cc, &st.hash, &live, 3_000, &p, mode));
     }
     out
+}
+
+/// 경유지 `wp` 가 런의 몇째 스텝인가 (없으면 `usize::MAX`)
+pub fn step_index(world: &str, run: &Run, wp: &Waypoint) -> usize {
+    run.steps.iter().position(|s| s.hash == step_ref(world, wp).hash).unwrap_or(usize::MAX)
+}
+
+/// 귀책: 병목 스텝 `d` 하나에만 마찰(`trouble`)을 심었을 때 그 스텝만 귀책인가 (그런가, 마스크, 순항 귀책 수). `skip` 의 스텝은
+/// 판정하지 않는다 (개인정보 잠금을 걸친 스텝, [`friction_trace_except`])
+pub fn only_bottleneck(sink: &mut TraceSink, world: &str, run: &Run, d: usize, trouble: &[Signal], skip: &[usize]) -> (bool, u16, usize) {
+    let zs = friction_trace_except(sink, world, run, &[(d, trouble)], skip, "");
+    let outcomes: Vec<StepOutcome> = zs.iter().map(|z| StepOutcome { friction_z: *z, ..Default::default() }).collect();
+    let mask = step_fault_mask(&outcomes, 0, false);
+    let d_bit = 1u16 << (d - 1);
+    let cruise = (0..outcomes.len()).filter(|i| mask & (1 << i) != 0 && *i + 1 != d).count();
+    (mask == d_bit && cruise == 0, mask, cruise)
 }
 
 /// 같은 앱의 다른 화면 12개를 지나간 페이스메이커 에피소드 (대개 무마찰, 셋 중 하나는 되돌아가기 · 다시 고침 하나)

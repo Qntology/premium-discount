@@ -141,12 +141,21 @@ pub enum LastInput {
 /// 사용자의 누름 · 초점 옮김 뒤 이 안에 앞 창이 바뀌면 사용자가 바꾼 것으로 본다
 pub const FOCUS_THEFT_GUARD_MS: i64 = 1_500;
 
+/// 앞 창이 바뀐 일 하나 (호스트가 앞 창 바뀜 알림 `EVENT_SYSTEM_FOREGROUND` 에서 만든다)
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ForegroundChange {
+    pub prev_pid: u32,
+    pub cur_pid: u32,
+    /// 앞 창이 닫혀서(파괴 · 숨김) 바뀌었다: 시스템이 그다음 창을 앞으로 보냈다 (OS 인증 창 · 대화상자 · 팝업이 끝남)
+    pub prev_closed: bool,
+}
+
 /// 입력하던 창의 초점을 다른 프로세스 창이 빼앗았는가 (메신저 · 백신 업데이트 팝업). 앞 창이 다른 프로세스로 바뀌었고, 그
 /// 직전 [`FOCUS_THEFT_GUARD_MS`] 안에 사용자가 누르거나 초점을 옮기지 않았으면 빼앗긴 것이다. 타자 중이었든 멈춰 읽던
-/// 중이었든 같다 (멈춘 뒤 뜬 팝업도 다음 Space · Enter 를 받는다). 최상위 창인지는 보지 않는다. 참이면 호스트는 들어오는
-/// 키를 붙잡고 알린다
-pub fn focus_stolen(prev_pid: u32, cur_pid: u32, last: Option<LastInput>, ms_since_last_input: i64) -> bool {
-    if prev_pid == cur_pid {
+/// 중이었든 같다 (멈춘 뒤 뜬 팝업도 다음 Space · Enter 를 받는다). 최상위 창인지는 보지 않는다. 앞 창이 닫혀서 바뀐 것
+/// (PIN 을 넣은 OS 인증 창이 닫히고 브라우저로 돌아옴)은 빼앗긴 것이 아니다. 참이면 호스트는 들어오는 키를 붙잡고 알린다
+pub fn focus_stolen(change: ForegroundChange, last: Option<LastInput>, ms_since_last_input: i64) -> bool {
+    if change.prev_pid == change.cur_pid || change.prev_closed {
         return false;
     }
     let user_moved = matches!(last, Some(LastInput::Activation | LastInput::FocusGesture)) && (0..=FOCUS_THEFT_GUARD_MS).contains(&ms_since_last_input);
@@ -232,6 +241,14 @@ pub const SENSITIVE_TITLE_WORDS: &[&str] = &[
     "otp",
     "본인인증",
     "안심클릭",
+    // 카드 3-D Secure 인증 창 (카드사 ACS 페이지가 새 창 · 팝업으로 뜰 때의 제목)
+    "3d secure",
+    "3-d secure",
+    "3dsecure",
+    "verified by visa",
+    "identity check",
+    "securecode",
+    "safekey",
     "간편비밀번호",
     "인증번호",
     "보안카드",
@@ -461,13 +478,17 @@ mod tests {
 
     #[test]
     fn a_popup_of_another_process_steals_focus_unless_the_user_moved_it() {
-        assert!(focus_stolen(10, 77, Some(LastInput::Typing), 300), "while typing");
-        assert!(focus_stolen(10, 77, Some(LastInput::Typing), 4_000), "after a pause to read back");
-        assert!(focus_stolen(10, 77, None, 0), "nothing pressed yet");
-        assert!(!focus_stolen(10, 10, Some(LastInput::Typing), 300), "the same program");
-        assert!(!focus_stolen(10, 77, Some(LastInput::FocusGesture), 300), "Alt+Tab");
-        assert!(!focus_stolen(10, 77, Some(LastInput::Activation), 900), "a link that opened another program");
-        assert!(focus_stolen(10, 77, Some(LastInput::Activation), 6_000), "a press long before the popup");
+        let to = |prev_pid: u32, cur_pid: u32| ForegroundChange { prev_pid, cur_pid, prev_closed: false };
+        assert!(focus_stolen(to(10, 77), Some(LastInput::Typing), 300), "while typing");
+        assert!(focus_stolen(to(10, 77), Some(LastInput::Typing), 4_000), "after a pause to read back");
+        assert!(focus_stolen(to(10, 77), None, 0), "nothing pressed yet");
+        assert!(!focus_stolen(to(10, 10), Some(LastInput::Typing), 300), "the same program");
+        assert!(!focus_stolen(to(10, 77), Some(LastInput::FocusGesture), 300), "Alt+Tab");
+        assert!(!focus_stolen(to(10, 77), Some(LastInput::Activation), 900), "a link that opened another program");
+        assert!(focus_stolen(to(10, 77), Some(LastInput::Activation), 6_000), "a press long before the popup");
+        // the OS sign-in sheet took the PIN and closed: the system hands the foreground back to the browser
+        let back = ForegroundChange { prev_pid: 77, cur_pid: 10, prev_closed: true };
+        assert!(!focus_stolen(back, Some(LastInput::Typing), 200), "a closed window handing focus back");
     }
 
     fn win(pid: u32, exe: &str, title: &str, rect: PxRect) -> VisibleWindowEntry {
@@ -693,10 +714,14 @@ mod tests {
             "비밀번호.txt - 메모장",
             "passwords.txt - Notepad",
             "Change password | Settings",
+            "3D Secure 2.0 - Mastercard Identity Check - Chrome",
+            "Verified by Visa - 카드 인증",
+            "American Express SafeKey",
+            "3-D Secure authentication",
         ] {
             assert!(sensitive_title(t), "{t}");
         }
-        for t in ["Hotpot recipe", "보스 공략", "Stop the timer", "", "Passport photo", "비밀 정원 - 메모장"] {
+        for t in ["Hotpot recipe", "보스 공략", "Stop the timer", "", "Passport photo", "비밀 정원 - 메모장", "3D 프린터 특가 | 쇼핑몰", "Safe keyboard layouts"] {
             assert!(!sensitive_title(t), "{t}");
         }
         let auth = win(

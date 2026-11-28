@@ -19,7 +19,8 @@ use premium_discount_sds::TieKind;
 
 use super::course::{app_hash, commit, pacemaker_course, press, screen, step_ref, timeline, with_gesture, Waypoint};
 use super::kit::{
-    ev, finish, friction_trace, marks_against, nav_cold_start, pacemaker_baselines, quota_d_survival, reduce, region, ACCESSIBLE,
+    ev, finish, friction_trace, marks_against, nav_cold_start, only_bottleneck, pacemaker_baselines, quota_d_survival, reduce, region, step_index,
+    ACCESSIBLE,
 };
 use super::suite::{CaseOutcome, Ctx, Runner};
 use super::trace::TraceSink;
@@ -45,20 +46,6 @@ fn vision(anchor: &str, role: Role, name: &str, rect: (f32, f32, f32, f32)) -> R
 
 fn cx(screen_key: &str, now_ms: i64) -> FrameContext {
     FrameContext { screen_key: Some(screen_key.into()), now_ms, ..FrameContext::default() }
-}
-
-fn step_index(run: &premium_discount_nav::Run, wp: &Waypoint) -> usize {
-    run.steps.iter().position(|s| s.hash == step_ref(W, wp).hash).unwrap_or(usize::MAX)
-}
-
-/// 귀책: 병목 스텝 하나에만 마찰을 심었을 때 그 스텝만 귀책인가 (마스크, 순항 귀책 수)
-fn only_bottleneck(sink: &mut TraceSink, run: &premium_discount_nav::Run, d: usize, trouble: &[Signal]) -> (bool, u16, usize) {
-    let zs = friction_trace(sink, W, run, &[(d, trouble)], "");
-    let outcomes: Vec<premium_discount_nav::StepOutcome> = zs.iter().map(|z| premium_discount_nav::StepOutcome { friction_z: *z, ..Default::default() }).collect();
-    let mask = premium_discount_nav::step_fault_mask(&outcomes, 0, false);
-    let d_bit = 1u16 << (d - 1);
-    let cruise = (0..outcomes.len()).filter(|i| mask & (1 << i) != 0 && *i + 1 != d).count();
-    (mask == d_bit && cruise == 0, mask, cruise)
 }
 
 /// 실시간 판독이 처음 CoachReady 가 된 시각 (`script` 의 사건을 차례로 넣으며 500 ms 마다 본다)
@@ -194,8 +181,8 @@ pub fn bn_147(ctx: &Ctx) -> CaseOutcome {
     let path = [screen("정산 격자"), press("머리 3번 정렬"), press("머리 7번 다중 정렬"), press("오류 칸"), commit("수식 고쳐 확정")];
     let ghost = pacemaker_course(W, &path, &[1_500, 1_200, 2_000, 2_500], 50, 0.10, ACCESSIBLE, &mut rng);
     let run = reduce(W, &timeline(&path, &[1_500.0, 1_200.0, 2_000.0, 2_500.0].map(|ms| p1.paced_ms(ms)), 0), &ghost.steps, &[]);
-    let d = step_index(&run, &path[3]);
-    let (only_d, mask, cruise) = only_bottleneck(&mut sink, &run, d, &[Signal::Retried, Signal::Retried, Signal::Backtracked]);
+    let d = step_index(W, &run, &path[3]);
+    let (only_d, mask, cruise) = only_bottleneck(&mut sink, W, &run, d, &[Signal::Retried, Signal::Retried, Signal::Backtracked], &[]);
     out.metric("cruise_steps_faulted", cruise as f64);
     out.check("pm_p5_only_the_error_cell_at_fault", only_d, format!("mask {mask:#06b}"));
     out.host("두 번 눌러 인라인 편집에 들어가고 나올 때 '편집 중' · '읽기' 상태를 알린다 (100%)", "raon-zena · louis-vision lv-screen");
@@ -313,8 +300,8 @@ pub fn bn_150(ctx: &Ctx) -> CaseOutcome {
     let path = [screen("로그 뷰어"), press("시각 거르개"), press("검색 칸"), press("Row #50,000"), commit("사고 로그 복사")];
     let ghost = pacemaker_course(W, &path, &[1_500, 1_500, 3_000, 2_000], 50, 0.10, ACCESSIBLE, &mut rng);
     let run = reduce(W, &timeline(&path, &[1_500.0, 1_500.0, 3_000.0, 2_000.0].map(|ms| p1.paced_ms(ms)), 0), &ghost.steps, &[]);
-    let d = step_index(&run, &path[2]);
-    let (only_d, mask, cruise) = only_bottleneck(&mut sink, &run, d, &[Signal::Retried, Signal::Retried, Signal::Backtracked]);
+    let d = step_index(W, &run, &path[2]);
+    let (only_d, mask, cruise) = only_bottleneck(&mut sink, W, &run, d, &[Signal::Retried, Signal::Retried, Signal::Backtracked], &[]);
     out.metric("cruise_steps_faulted", cruise as f64);
     out.check("pm_p5_only_the_search_at_fault", only_d, format!("mask {mask:#06b}"));
     out.check("pm_p8_min_obs_abstain", nav_cold_start(&mut sink, "W25-log-viewer-first"), "nav cold start");

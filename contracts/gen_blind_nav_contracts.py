@@ -6,7 +6,7 @@
 #
 # 원본: bn.md (Gemini 노트북 "Premium-Discount 시각장애인 다단계 시나리오 조사", BN-01 ~ BN-296, W1 ~ W41) +
 #       페이스메이커 × 시각장애인 × SDS 명세 (PM-P1 ~ PM-P8, 2026-11-29) + 실증 비교 보고서 (관문 통과 확률 근거).
-# 1회차 범위: 데스크탑 · 웹 핵심군 (Wave A, P ~ AC). 이 판은 Wave A (BN-D01 ~ BN-D08) · Wave P (BN-121 ~ BN-128) · Wave Q (BN-129 ~ BN-136) · Wave R (BN-137 ~ BN-144) · Wave S (BN-145 ~ BN-152).
+# 1회차 범위: 데스크탑 · 웹 핵심군 (Wave A, P ~ AC). 이 판은 Wave A (BN-D01 ~ BN-D08) · Wave P (BN-121 ~ BN-128) · Wave Q (BN-129 ~ BN-136) · Wave R (BN-137 ~ BN-144) · Wave S (BN-145 ~ BN-152) · Wave T (BN-153 ~ BN-160).
 # 봉인 보류 과제(BNH)와 그 시드는 이 계약에 넣지 않는다 (최종 봉인에서 한 번, --split holdout --release-seal).
 # 신분번호 자리표시는 "[RRN_REDACTED]" · "[MYNUMBER_REDACTED]" · "[AADHAAR_REDACTED]" 만 쓴다 (숫자 · 별표 가림 금지).
 #
@@ -25,7 +25,7 @@ HARNESS = "crates/premium-discount-vision-eval/src/blind_world"
 GOV_ID_PLACEHOLDERS = ["[RRN_REDACTED]", "[MYNUMBER_REDACTED]", "[AADHAAR_REDACTED]"]
 PACEMAKERS = ["PM-P1", "PM-P2", "PM-P3", "PM-P4", "PM-P5", "PM-P6", "PM-P7", "PM-P8"]
 PERSONAS = ["P1", "P2", "P3", "P4a", "P4b", "P5", "P6", "P7"]
-WORLDS = ["W1", "W2", "W3", "W4", "W5", "W8", "W9", "W22", "W23", "W24", "W25"]
+WORLDS = ["W1", "W2", "W3", "W4", "W5", "W8", "W9", "W22", "W23", "W24", "W25", "W26"]
 
 
 def owner(cid):
@@ -424,8 +424,71 @@ def wave_s():
     ]
 
 
+WAVE_T = "Wave T · 차세대 웹 인증 · 확장 · iframe · 적대적 웹 (패스키 · 3DS · CAPTCHA · 스크림 · 클립보드)"
+
+
+def wave_t():
+    return [
+        case("BN-153", WAVE_T, "패스키 로그인 · 웹 DOM 밖 OS 네이티브 Windows 보안 창", ["W26"], ["P1"], ["PM-P5"],
+             {"L1": "비밀번호 대신 '패스키로 로그인'", "L2": "초점이 웹 DOM 을 떠나 OS 네이티브 Windows 보안 생체 · PIN 창으로 감, 웹 가상 커서는 반응 없음",
+              "L3": "OS 보안 창을 알아보고 PrivacyShield::FullLockdown + 'OS 패스키 인증 창 활성화됨' 음성 + frozen_spans 시계 동결",
+              "L4": "지문 · PIN 통과", "L5": "브라우저 대시보드로 자동 복귀, 코칭 재개"},
+             "로그인 코스에서 OS 인증 창이 단일 병목(대기)인 경우",
+             ["브라우저 ↔ OS 네이티브 창 경계에서 초점 잃음 0", "PIN 입력 중 비전 캡처 0"],
+             ["peek_live_equals_committed", "control_provenance_clean"]),
+        case("BN-154", WAVE_T, "확장 팝업을 Esc 로 닫은 뒤 초점이 입력 칸으로 안 돌아옴", ["W26"], ["P1"], ["PM-P3"],
+             {"L1": "가입 양식에 이메일 · 주소 입력 중 확장 팝업(번역 · 클립보드 관리자) 단축키", "L2": "Esc 로 팝업을 닫자 초점이 원래 입력 칸이 아니라 주소창 · <body> 맨 위로 (초점 돌려주기 실패)",
+              "L3": "직전 입력 칸의 시각 · 해시 앵커를 기억해 한 번에 돌아가는 자리", "L4": "양식 나머지", "L5": "제출"},
+             "필수 칸 20개 양식(확정 제출) 코스",
+             ["처음부터 Tab 을 수십 번 다시 누르는 회귀 고리 0"],
+             ["min_obs_abstain"]),
+        case("BN-155", WAVE_T, "결제 3DS · 소셜 로그인 iframe · 서드파티 쿠키 차단으로 조용히 멈춘 스피너", ["W26"], ["P1"], ["PM-P5"],
+             {"L1": "결제 페이지에 박힌 카드 3DS · 소셜 로그인 iframe", "L2": "서드파티 쿠키 차단: iframe 이 비고 스피너가 소리 없이 영원히 멈춤",
+              "L3": "스피너에 배지 없음(CN-05) + 시간이 지나도 그대로인 상태 → '정보 없음' 대신 '내장 인증창 응답 지연, 새 창 인증 버튼(#2) 우회 권장' 사실 안내",
+              "L4": "팝업 새 창 인증으로 바꿈 (GraceProbe)", "L5": "결제 성공"},
+             "결제 코스에서 내장 인증창 하나가 병목",
+             ["조용한 iframe 멈춤에 180초 넘게 버리는 일 0", "새 창 인증을 다녀온 뒤 본 탭 문맥 100% 유지"],
+             ["peek_live_equals_committed"]),
+        case("BN-156", WAVE_T, "오디오 퍼즐 CAPTCHA · 재생 버튼이 답 칸에서 멀어 초점을 잃음", ["W26"], ["P1", "P2"], ["PM-P5"],
+             {"L1": "예매 · 공공 사이트 로그인의 오디오 퍼즐 CAPTCHA", "L2": "재생 버튼이 답 칸에서 멀어 한 글자 치고 나면 초점을 잃고 처음부터",
+              "L3": "답 칸 초점을 지키고, 보조 단축키 · 배지 하나로 오디오 다시 듣기를 대신함 (인라인 컨트롤 동등)",
+              "L4": "55초 듣기 · 풀기는 CognitiveContemplation · 인증 대기로 면제", "L5": "한 번에 통과"},
+             "로그인 코스에서 CAPTCHA 가 단일 병목(대기)인 경우",
+             ["재생 ↔ 입력 왕복 중 초점 잃음 0", "오디오 퍼즐 지연의 마찰 감점 0.0"],
+             ["peek_live_equals_committed"]),
+        case("BN-157", WAVE_T, "읽던 기술 기사 위 전면 스크림 div · body 스크롤 잠금", ["W26"], ["P1", "P5"], ["PM-P2"],
+             {"L1": "기술 기사를 반쯤 읽는데 role=\"dialog\" 없는 전면 스크림 div + body { overflow: hidden } 스크롤 잠금",
+              "L2": "화면 읽기 가상 커서는 가려진 본문을 '읽고', 저시력 화면 · 실제 클릭은 모두 막힘 (상태 어긋남)",
+              "L3": "맨 위 Z 층의 시각 가림 > 70% 를 찾아 스크림 + '무료 계속 읽기(오른쪽 위 저대비 글)' 자리를 뽑음", "L4": "스크림 닫기", "L5": "끝까지 읽기"},
+             "기사를 들여다보고 돌아오는 정안인 독서 코스",
+             ["표준이 아닌 div 스크림을 모르고 갇히는 일 0", "저대비로 숨긴 닫기 · 계속 읽기 버튼 재현율 100%"],
+             ["min_obs_abstain"]),
+        case("BN-158", WAVE_T, "브라우저 탭 10개 · 뒤 탭 3개에 동시에 뜬 '세션 만료 60초 전'", ["W26"], ["P1"], ["PM-P3"],
+             {"L1": "브라우저 탭 10개, 활성 탭 #4 에서 양식 작성", "L2": "비활성 뒤 탭 3개가 동시에 '세션 만료 60초 전' 모달 (뒤 오디오 · 알림 간섭)",
+              "L3": "지금 OS · 브라우저 초점의 활성 탭 보기 영역 관측만 받고, 비활성 탭 변화는 줄을 세움", "L4": "활성 작업을 마친 뒤 탭을 바꿀 때만 만료 요약",
+              "L5": "작업 잃음 없음"},
+             "활성 탭의 양식(확정 제출) 코스",
+             ["활성 탭 작성 중 비활성 탭 때문에 코칭이 헷갈리거나 말이 잘리는 일 0", "작업 잃음 0건"],
+             ["peek_live_equals_committed"]),
+        case("BN-159", WAVE_T, "끌어다 놓기 전용 업로드 · 숨은 <input type=file>", ["W26"], ["P1", "P3"], ["PM-P5"],
+             {"L1": "클라우드 문서 제출 사이트", "L2": "점선 상자 '여기로 파일을 끌어다 놓으세요' 만 그려지고 실제 <input type=\"file\"> 은 숨김(display: none), Tab 으로 못 감",
+              "L3": "시각 끌어다 놓기 영역 패치를 알아보고 누를 수 있는 번호 배지(#3 파일 선택)로", "L4": "음성 번호 호출로 네이티브 파일 고르기 창",
+              "L5": "업로드 진행 완료 확인"},
+             "업로드 코스에서 끌어다 놓기 영역 하나가 병목",
+             ["끌어다 놓기 전용 업로드 영역의 키보드 · 음성 도달 100%"],
+             ["peek_live_equals_committed"]),
+        case("BN-160", WAVE_T, "개발 사이트 설치 명령 복사 · copy 처리기가 바꿔 넣은 클립보드 · 숨은 줄바꿈", ["W26"], ["P1"], ["PM-P5"],
+             {"L1": "개발 사이트의 터미널 설치 명령을 골라 Ctrl+C", "L2": "악성 JS copy 처리기가 클립보드를 다른 명령 + 보이지 않는 줄바꿈(자동 Enter 유인)으로 바꿈",
+              "L3": "화면 · DOM 에서 고른 글과 실제 클립보드 문자열의 어긋남을 바로 잡음", "L4": "붙이기 전 긴급 경고 '복사한 원문과 클립보드 내용 불일치(변조 의심)'",
+              "L5": "안전하게 버림"},
+             "설치 안내 코스에서 붙여 넣기 한 곳이 병목",
+             ["바뀐 클립보드 명령을 지키지 않고 실행하는 일 0", "숨은 줄바꿈 끼워 넣기 감지 100%"],
+             ["control_provenance_clean"]),
+    ]
+
+
 def blind_nav_v1():
-    cases = wave_a() + wave_p() + wave_q() + wave_r() + wave_s()
+    cases = wave_a() + wave_p() + wave_q() + wave_r() + wave_s() + wave_t()
     assert len({c["id"] for c in cases}) == len(cases)
     for pm in PACEMAKERS:
         assert any(pm in c["pacemaker"] for c in cases), f"{pm} is planted in no scenario"

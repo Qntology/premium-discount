@@ -500,9 +500,67 @@ fn pin_names(run: &[&Region]) -> bool {
     names.windows(2).all(|w| w[0] == w[1]) || names.iter().all(|n| n.is_empty() || n.chars().any(|c| c.is_ascii_digit()) || OTP_WORDS.iter().any(|w| n.contains(w)))
 }
 
+/// 복사 직후의 클립보드 검사 결과 ([`check_clipboard`])
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClipboardCheck {
+    /// 보이는 글(공백 · 보이지 않는 글자를 빼고)이 고른 글과 다르다: 페이지의 `copy` 처리기가 바꿔 넣었을 수 있다
+    pub differs: bool,
+    /// 고른 글에 없던 줄바꿈이 끝에 붙었다: 터미널에 붙이면 Enter 없이 바로 실행된다
+    pub trailing_newline_added: bool,
+    /// 보이지 않는 글자(폭 없는 글자 · 방향 제어 · 제어 문자)가 들어 있다
+    pub invisible_chars: usize,
+}
+
+impl ClipboardCheck {
+    /// 붙여 넣기 전에 알려야 하는가
+    pub fn suspicious(&self) -> bool {
+        self.differs || self.trailing_newline_added || self.invisible_chars > 0
+    }
+}
+
+/// 보이지 않는 글자: 폭 없는 글자(U+200B ~ U+200D · U+2060 · U+FEFF), 방향 제어(U+202A ~ U+202E · U+2066 ~ U+2069),
+/// 줄 · 문단 구분(U+2028 · U+2029), 탭 · 줄바꿈이 아닌 제어 문자
+fn invisible(c: char) -> bool {
+    matches!(c, '\u{200B}'..='\u{200D}' | '\u{2060}' | '\u{FEFF}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{2028}' | '\u{2029}')
+        || (c.is_control() && !matches!(c, '\t' | '\n' | '\r'))
+}
+
+fn visible_text(s: &str) -> String {
+    s.chars().filter(|c| !invisible(*c)).collect::<String>().split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// 사용자가 고른 글(화면 · 트리에서 고른 것)과 복사 직후 클립보드를 견준다. 웹 페이지의 `copy` 처리기는 고른 명령을 다른 명령으로
+/// 바꾸고 끝에 줄바꿈을 몰래 붙일 수 있다 (터미널에 붙이면 바로 실행). 글은 부르는 쪽이 넘기고, 이 함수는 저장하거나 보내지 않는다
+pub fn check_clipboard(selected: &str, clipboard: &str) -> ClipboardCheck {
+    let ends_newline = |s: &str| s.trim_end_matches([' ', '\t']).ends_with(['\n', '\r', '\u{2028}', '\u{2029}']);
+    ClipboardCheck {
+        differs: visible_text(selected) != visible_text(clipboard),
+        trailing_newline_added: ends_newline(clipboard) && !ends_newline(selected),
+        invisible_chars: clipboard.chars().filter(|c| invisible(*c)).count(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_swapped_or_newline_laden_clipboard_is_flagged_before_pasting() {
+        let picked = "pkg install safe-tool";
+        // the same command, as copied: nothing to say
+        assert!(!check_clipboard(picked, picked).suspicious());
+        assert!(!check_clipboard(picked, "  pkg install   safe-tool ").suspicious(), "spacing is not a change");
+        // a copy handler swapped the command and appended a newline (pasted into a terminal it runs at once)
+        let swapped = check_clipboard(picked, "pkg install other-tool && run-it\n");
+        assert!(swapped.differs && swapped.trailing_newline_added && swapped.suspicious(), "{swapped:?}");
+        // the same visible text with an invisible newline-like separator and a zero-width space
+        let hidden = check_clipboard(picked, "pkg install safe-tool\u{2028}");
+        assert!(!hidden.differs && hidden.trailing_newline_added && hidden.invisible_chars == 1, "{hidden:?}");
+        let zw = check_clipboard(picked, "pkg in\u{200B}stall safe-tool");
+        assert!(!zw.differs && zw.invisible_chars == 1 && zw.suspicious(), "{zw:?}");
+        // a selection that itself ends with a line break is not an added newline
+        assert!(!check_clipboard("line one\n", "line one\n").trailing_newline_added);
+    }
 
     #[test]
     fn private_words_are_dropped() {
