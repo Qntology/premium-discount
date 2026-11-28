@@ -6,7 +6,7 @@
 #
 # 원본: bn.md (Gemini 노트북 "Premium-Discount 시각장애인 다단계 시나리오 조사", BN-01 ~ BN-296, W1 ~ W41) +
 #       페이스메이커 × 시각장애인 × SDS 명세 (PM-P1 ~ PM-P8, 2026-11-29) + 실증 비교 보고서 (관문 통과 확률 근거).
-# 1회차 범위: 데스크탑 · 웹 핵심군 (Wave A, P ~ AC). 이 판은 Wave A (BN-D01 ~ BN-D08) · Wave P (BN-121 ~ BN-128) · Wave Q (BN-129 ~ BN-136) · Wave R (BN-137 ~ BN-144).
+# 1회차 범위: 데스크탑 · 웹 핵심군 (Wave A, P ~ AC). 이 판은 Wave A (BN-D01 ~ BN-D08) · Wave P (BN-121 ~ BN-128) · Wave Q (BN-129 ~ BN-136) · Wave R (BN-137 ~ BN-144) · Wave S (BN-145 ~ BN-152).
 # 봉인 보류 과제(BNH)와 그 시드는 이 계약에 넣지 않는다 (최종 봉인에서 한 번, --split holdout --release-seal).
 # 신분번호 자리표시는 "[RRN_REDACTED]" · "[MYNUMBER_REDACTED]" · "[AADHAAR_REDACTED]" 만 쓴다 (숫자 · 별표 가림 금지).
 #
@@ -25,7 +25,7 @@ HARNESS = "crates/premium-discount-vision-eval/src/blind_world"
 GOV_ID_PLACEHOLDERS = ["[RRN_REDACTED]", "[MYNUMBER_REDACTED]", "[AADHAAR_REDACTED]"]
 PACEMAKERS = ["PM-P1", "PM-P2", "PM-P3", "PM-P4", "PM-P5", "PM-P6", "PM-P7", "PM-P8"]
 PERSONAS = ["P1", "P2", "P3", "P4a", "P4b", "P5", "P6", "P7"]
-WORLDS = ["W1", "W2", "W3", "W4", "W5", "W8", "W9", "W22", "W23", "W24"]
+WORLDS = ["W1", "W2", "W3", "W4", "W5", "W8", "W9", "W22", "W23", "W24", "W25"]
 
 
 def owner(cid):
@@ -362,8 +362,70 @@ def wave_r():
     ]
 
 
+WAVE_S = "Wave S · 복잡한 SPA 웹앱 (Shadow DOM · 칸반 · 가상 스크롤 · HTML-in-Canvas · pushState)"
+
+
+def wave_s():
+    return [
+        case("BN-145", WAVE_S, "기업 디자인 시스템 SaaS · 3단 Shadow Root · 이름 끊긴 버튼 10개", ["W25"], ["P1"], ["PM-P8"],
+             {"L1": "Custom Elements · 3단 Shadow Root 위의 SaaS 웹앱", "L2": "delegatesFocus 없음 + Shadow 경계가 aria-labelledby 참조를 끊어 버튼 10개 이름이 빈 값",
+              "L3": "lv-screen 의 화면 국소 아이콘 · 글을 Shadow 트리와 합쳐 뜻 있는 1~9 · #0 배지", "L4": "비슷한 아이콘 쌍은 PairConfusion 으로 기권",
+              "L5": "설정 저장"},
+             "처음 보는 디자인 시스템 화면(콜드스타트)에서 이름 없는 버튼을 P1 이 모두 찾아감",
+             ["Shadow 경계로 이름이 끊긴 버튼 도달 100%", "비슷한 무라벨 아이콘을 억지로 고르는 일 0"],
+             ["flat_tie_not_assigned", "min_obs_abstain"]),
+        case("BN-146", WAVE_S, "칸반 보드 끌기 중 pointercancel · 반쯤 끌린 카드", ["W25"], ["P1", "P2"], ["PM-P1", "PM-P3"],
+             {"L1": "웹 PM 대시보드 3열 칸반('대기 → 진행 중 → 완료')", "L2": "떨림 · OS 알림이 끌기 중간에 pointercancel 을 일으켜 반쯤 끌린 카드로 보드가 굳음",
+              "L3": "끝나지 않은 포인터 거래는 마찰 면제 + 보드 상태 원자적 되돌림 확인", "L4": "키 하나 · 배지 문맥 메뉴('상태 변경: 완료')로 끊긴 이동",
+              "L5": "티켓 닫기"},
+             "정안인의 끌어 놓기 코스와 끌기를 못 하는 사용자의 문맥 메뉴 우회 코스가 나란히 있는 경우",
+             ["pointercancel 로 반쯤 열린 채 굳는 일 0", "끌기를 못 하는 사용자의 문맥 메뉴 우회 코스 Quota D 100% 보존"],
+             ["no_cross_recipe_or_mode_mix"]),
+        case("BN-147", WAVE_S, "대형 웹 정산 격자 · 머리 번호로 다중 정렬 · 수식 오류 칸", ["W25"], ["P1", "P5"], ["PM-P5"],
+             {"L1": "대형 웹 정산 격자", "L2": "머리 번호 명령으로 Shift+Click 두 번째 다중 열 정렬",
+              "L3": "두 번 눌러 인라인 편집에 들어가는데 읽기 ↔ 입력 상태 안내가 없음", "L4": "수백 칸 가운데 숨은 #REF! · #VALUE! 수식 오류 칸과 튀는 값을 질의로 뽑음",
+              "L5": "오류 칸 고쳐 확정"},
+             "격자를 훑는 순항 뒤 오류 칸 하나가 병목인 코스",
+             ["인라인 편집 들어감 · 나옴 음성 안내 100%", "칸을 하나씩 듣지 않고 수식 오류 칸 자리를 짚는다"],
+             ["flat_tie_not_assigned"]),
+        case("BN-148", WAVE_S, "긴 웹 양식 · 위 120px 고정 내비 + 아래 140px 떠 있는 배너 · 가려진 초점", ["W25"], ["P2", "P5"], ["PM-P3"],
+             {"L1": "위 120px 고정 내비 + 아래 140px 떠 있는 홍보 배너 (scroll-padding-top 없음, WCAG 2.2 SC 2.4.11 위반)",
+              "L2": "Tab 초점이 고정 배너 밑에 100% 가려짐: 저시력 확대기 · 비전 판독이 대상을 잃음", "L3": "초점 요소 × 위 · 아래 고정 층 가림을 바로 찾음",
+              "L4": "보기 영역 스크롤 보정 또는 배너 접기 자리 안내", "L5": "필수 칸 채움"},
+             "필수 칸 12개를 채워 확정하는 긴 양식 코스",
+             ["고정 머리 · 바닥 밑에 가린 초점 요소를 못 찾거나 잘못 누르는 일 0"],
+             ["min_obs_abstain"]),
+        case("BN-149", WAVE_S, "<canvas> 웹 문서 편집기 · 자체 JS 글 엔진 · 사이드카 DOM 대 layoutsubtree", ["W25"], ["P1", "P5"], ["PM-P2"],
+             {"L1": "자체 JS 글 엔진을 쓰는 <canvas> 웹 문서 편집기", "L2": "A: 숨은 평행 사이드카 DOM(좌표 지연) × B: layoutsubtree HTML-in-Canvas 실제 노드",
+              "L3": "A 는 lv-screen 의 실제 화면 커서로 사이드카 좌표 오차를 보정", "L4": "쪽 안 낱말 찾기(Ctrl+F) + 문단 고르기",
+              "L5": "주석 넣기"},
+             "문단을 들여다보고 돌아오는 정안인 교정 코스",
+             ["두 그리기 방식 모두 실제 입력 캐럿 추적 오차 <= 4 px", "문단 빠짐 0"],
+             ["peek_live_equals_committed"]),
+        case("BN-150", WAVE_S, "100만 행 가상 스크롤 로그 뷰어 · 화면 밖 행을 못 찾는 Ctrl+F", ["W25"], ["P1"], ["PM-P5", "PM-P8"],
+             {"L1": "보기 영역 가까이 25행만 붙여 두는 100만 행 가상 스크롤 웹 로그 뷰어 (aria-rowcount · aria-rowindex 없음)",
+              "L2": "브라우저 Ctrl+F 가 화면 밖 Row #50,000 의 오류를 못 찾아 거짓 '0건 일치'", "L3": "가상 스크롤 용기를 알아보고 앱의 검색 칸 · 시각 거르개 자리로 안내",
+              "L4": "대상 행으로 가서 [행 × 열] 문맥 읽기", "L5": "사고 로그 복사"},
+             "검색 한 곳이 병목인 로그 조사 코스",
+             ["거짓 0건 Ctrl+F 때문에 정보가 없다고 보고 그만두는 일 0 (스스로 회복 실패 방어)"],
+             ["peek_live_equals_committed"]),
+        case("BN-151", WAVE_S, "'co.kr' 로 끝나지만 2단 TLD 가 아닌 사이트 · 사이트별 체크포인트 원장", ["W1", "W25"], ["P1"], ["PM-P8"],
+             {"L1": "https://shop.deco.kr/item 을 본 뒤 https://www.costco.kr/item", "L2": "어설픈 ends_with(\"co.kr\") 는 shop.deco.kr 을 묶거나 www.costco.kr 을 잘못 줄여 코칭 원장 cc 가 어긋남",
+              "L3": "낱말 경계(.co.kr) 검사로 정확히 나눔", "L4": "사이트별 체크포인트 찾기", "L5": "사이트끼리 섞이지 않고 결제"},
+             "두 사이트를 오가는 쇼핑에서 사이트마다 따로 쌓이는 원장",
+             ["twoPartDomains 경계 오판 0", "사이트끼리 평가 · 체크포인트 섞임 0"],
+             ["min_obs_abstain", "no_cross_recipe_or_mode_mix"]),
+        case("BN-152", WAVE_S, "React/Vue SPA · 제목 · 초점이 안 바뀌는 pushState · inert 없는 모달", ["W25"], ["P1"], ["PM-P1"],
+             {"L1": "pushState 로 /cart → /shipping, <title> · 초점이 안 바뀌어 화면 읽기가 조용함", "L2": "native <dialog> · inert 없는 주소 확인 모달: 가상 커서가 뒤의 꼬리말 링크를 계속 읽음",
+              "L3": "가변 ID 를 지운 경로 해시 변화(WA-01 · WA-03)를 찾아 새 단계 안내 + 모달 밖 배지 모두 막음", "L4": "배송지 고르기", "L5": "다음 단계로"},
+             "정안인의 장바구니 → 배송지 코스를 P1 이 같은 단계로 달림",
+             ["다시 읽지 않는 SPA 전환에서 조용히 멈추는 일 0", "모달이 열린 동안 뒤 요소 배지 새는 일 0"],
+             ["peek_live_equals_committed"]),
+    ]
+
+
 def blind_nav_v1():
-    cases = wave_a() + wave_p() + wave_q() + wave_r()
+    cases = wave_a() + wave_p() + wave_q() + wave_r() + wave_s()
     assert len({c["id"] for c in cases}) == len(cases)
     for pm in PACEMAKERS:
         assert any(pm in c["pacemaker"] for c in cases), f"{pm} is planted in no scenario"

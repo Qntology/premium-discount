@@ -137,6 +137,70 @@ impl Rect {
     }
 }
 
+/// `target` 의 넓이 중 `covers`(고정 머리 · 바닥 띠, 떠 있는 배너) 아래 든 몫 (0 ~ 1). 덮개끼리 겹쳐도 한 번만 센다 (좌표 압축).
+/// WCAG 2.2 SC 2.4.11 (초점이 가려지지 않음): 초점 받은 영역이 1.0 이면 남김없이 가려졌다
+pub fn obscured_ratio(target: &Rect, covers: &[Rect]) -> f32 {
+    let area = target.area();
+    if area <= 0.0 {
+        return 0.0;
+    }
+    let clip = |c: &Rect| -> Option<(f32, f32, f32, f32)> {
+        let (x0, y0) = (c.x.max(target.x), c.y.max(target.y));
+        let (x1, y1) = ((c.x + c.w).min(target.x + target.w), (c.y + c.h).min(target.y + target.h));
+        (x1 > x0 && y1 > y0).then_some((x0, y0, x1, y1))
+    };
+    let clipped: Vec<(f32, f32, f32, f32)> = covers.iter().filter_map(clip).collect();
+    if clipped.is_empty() {
+        return 0.0;
+    }
+    let mut xs: Vec<f32> = clipped.iter().flat_map(|c| [c.0, c.2]).collect();
+    let mut ys: Vec<f32> = clipped.iter().flat_map(|c| [c.1, c.3]).collect();
+    xs.sort_by(f32::total_cmp);
+    xs.dedup();
+    ys.sort_by(f32::total_cmp);
+    ys.dedup();
+    let mut covered = 0.0f32;
+    for x in xs.windows(2) {
+        for y in ys.windows(2) {
+            let (mx, my) = ((x[0] + x[1]) / 2.0, (y[0] + y[1]) / 2.0);
+            if clipped.iter().any(|c| c.0 <= mx && mx <= c.2 && c.1 <= my && my <= c.3) {
+                covered += (x[1] - x[0]) * (y[1] - y[0]);
+            }
+        }
+    }
+    (covered / area).clamp(0.0, 1.0)
+}
+
+/// 가려진 `target` 이 덮개 사이로 보이게 할 세로 이동 (창 높이 비율). 내용을 내리면 +, 올리면 − 다: 위쪽 띠(가운데가 창 위 절반)
+/// 밑이면 그 띠의 아래 끝까지 내리고, 아래쪽 띠 밑이면 그 띠의 위 끝까지 올린다. 가리지 않았으면 `Some(0.0)`, 띠 사이 틈이
+/// `target` 보다 좁아 어느 쪽으로도 다 보이게 할 수 없으면 `None`
+pub fn unobscure_scroll(target: &Rect, covers: &[Rect]) -> Option<f32> {
+    let hit: Vec<&Rect> = covers.iter().filter(|c| c.overlap(target) > 0.0).collect();
+    if hit.is_empty() {
+        return Some(0.0);
+    }
+    let top_edge = covers.iter().filter(|c| c.center().1 < 0.5).map(|c| c.y + c.h).fold(0.0f32, f32::max);
+    let bottom_edge = covers.iter().filter(|c| c.center().1 >= 0.5).map(|c| c.y).fold(1.0f32, f32::min);
+    if bottom_edge - top_edge < target.h {
+        return None;
+    }
+    let (t0, t1) = (target.y, target.y + target.h);
+    Some(if t0 < top_edge {
+        top_edge - t0
+    } else if t1 > bottom_edge {
+        bottom_edge - t1
+    } else {
+        0.0
+    })
+}
+
+/// 열린 모달 밖의 후보를 뺀다. `inert` · native `<dialog>` 없이 뜬 모달에서도 배지가 바닥 페이지(뒤의 꼬리말 링크 …)로 새지
+/// 않게, 넓이의 [`CONTAIN_ABSORB`] 이상이 모달 사각형 안에 든 후보만 남긴다. 모달이 어디인지(dialog 역할 · 스크림 · 비전)는 부르는
+/// 쪽이 정한다
+pub fn inside_modal(regions: Vec<Region>, modal: &Rect) -> Vec<Region> {
+    regions.into_iter().filter(|r| r.rect.containment(modal) >= CONTAIN_ABSORB).collect()
+}
+
 /// 후보 영역 하나
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Region {
@@ -326,6 +390,45 @@ mod tests {
         pw.sensitive = true;
         let ink = region("cell:5,5", Role::Text, "읽은 글자", (0.3, 0.4, 0.4, 0.05), Source::Vision);
         assert_eq!(merge(vec![pw, ink], MERGE_IOU)[0].name, "");
+    }
+
+    #[test]
+    fn a_focus_under_a_sticky_banner_is_measured_and_scrolled_clear() {
+        // a fixed 120 px top bar and a 140 px floating bottom banner on a 1,000 px tall window
+        let top = Rect::new(0.0, 0.0, 1.0, 0.12).unwrap();
+        let bottom = Rect::new(0.0, 0.86, 1.0, 0.14).unwrap();
+        let under_top = Rect::new(0.1, 0.04, 0.5, 0.05).unwrap();
+        let half_under_bottom = Rect::new(0.1, 0.84, 0.5, 0.04).unwrap();
+        let clear = Rect::new(0.1, 0.40, 0.5, 0.05).unwrap();
+        assert!((obscured_ratio(&under_top, &[top, bottom]) - 1.0).abs() < 1e-5);
+        assert!((obscured_ratio(&half_under_bottom, &[top, bottom]) - 0.5).abs() < 1e-5);
+        assert_eq!(obscured_ratio(&clear, &[top, bottom]), 0.0);
+        // overlapping covers count once
+        let banner = Rect::new(0.0, 0.0, 0.6, 0.12).unwrap();
+        assert!((obscured_ratio(&under_top, &[top, banner]) - 1.0).abs() < 1e-5);
+        // scroll: content down past the top bar, up past the bottom banner, nothing when clear
+        let down = unobscure_scroll(&under_top, &[top, bottom]).unwrap();
+        assert!((down - 0.08).abs() < 1e-5, "{down}");
+        let up = unobscure_scroll(&half_under_bottom, &[top, bottom]).unwrap();
+        assert!((up + 0.02).abs() < 1e-5, "{up}");
+        assert_eq!(unobscure_scroll(&clear, &[top, bottom]), Some(0.0));
+        // a target taller than the gap between the bars cannot be shown whole
+        let tall = Rect::new(0.1, 0.05, 0.5, 0.80).unwrap();
+        assert_eq!(unobscure_scroll(&tall, &[top, bottom]), None);
+    }
+
+    #[test]
+    fn only_the_open_modal_keeps_candidates() {
+        let modal = Rect::new(0.25, 0.20, 0.50, 0.50).unwrap();
+        let regions = vec![
+            region("dlg>addr1", Role::Button, "주소 1", (0.30, 0.30, 0.40, 0.05), Source::Tree),
+            region("dlg>ok", Role::Button, "확인", (0.55, 0.62, 0.15, 0.05), Source::Tree),
+            region("footer>terms", Role::Link, "이용약관", (0.05, 0.92, 0.10, 0.03), Source::Tree),
+            region("nav>home", Role::Link, "홈", (0.05, 0.02, 0.10, 0.03), Source::Tree),
+            region("edge", Role::Button, "반쯤 걸친 것", (0.70, 0.40, 0.20, 0.05), Source::Tree),
+        ];
+        let kept = inside_modal(regions, &modal);
+        assert_eq!(kept.iter().map(|r| r.anchor.as_str()).collect::<Vec<_>>(), ["dlg>addr1", "dlg>ok"]);
     }
 
     #[test]

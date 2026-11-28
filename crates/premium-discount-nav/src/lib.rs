@@ -67,7 +67,9 @@ pub use privacy::{
     evaluate_privacy, evaluate_privacy_inline, privacy_triggers, scrub_anchor, scrub_name, split_pin_fields, virtual_keypad, InlineRedactionZone, PrivacyProbeInput, PrivacyShield,
     PrivacyTrigger, RedactionKind, NAME_MAX_CHARS,
 };
-pub use region::{merge, merge_absorbing, sensitive_screen, Rect, Region, Role, Source, CONTAIN_ABSORB, MERGE_IOU};
+pub use region::{
+    inside_modal, merge, merge_absorbing, obscured_ratio, sensitive_screen, unobscure_scroll, Rect, Region, Role, Source, CONTAIN_ABSORB, MERGE_IOU,
+};
 pub use resume::{
     frozen_overlap_ms, merge_frozen_spans, payment_route, receipt_finish_page, receipt_route, PrivacyPhase, PrivacyStateMachine, PrivacyTransitionCue, ResumeStepOutcome, StepContext,
     SurfaceSignature, ZeroPixelProbe, BRIDGE_TTL_MS, GRACE_MS, GRACE_TICKS, POST_PAYMENT_ARM_MS,
