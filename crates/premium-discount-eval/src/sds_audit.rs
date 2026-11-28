@@ -182,7 +182,9 @@ pub fn verify_sds_trace_stream(lines: &[SdsTraceLineV1]) -> SdsInvariantReport {
         }
         // 7. control paths see no ground truth / reference, and every axis write is catalogued
         let tainted = l.provenance_in_control.as_deref().is_some_and(|p| p.eq_ignore_ascii_case("truth") || p.eq_ignore_ascii_case("reference"));
-        if (l.dialect == SdsDialect::SandboxFacetedV2 && tainted) || l.uncatalogued_axis_writes > 0 {
+        // every dialect: an evaluation answer key steering the runtime is a leak whether it is the sandbox's ground truth,
+        // a document suite's reference or a browsing suite's expected checkpoint
+        if tainted || l.uncatalogued_axis_writes > 0 {
             r.flag(6, l.seq);
         }
         // 8. the statistic comes from the dialect's own recipe and from a scope of the input's mode
@@ -209,7 +211,7 @@ pub struct UnifiedSdsAuditSummary {
     pub flat_tie_abstentions: u64,
     pub confusion_tie_breaks: u64,
     pub active_drift_shifts: u64,
-    /// SandboxFacetedV2 only: ground truth / reference read on the control path (pass line == 0)
+    /// Ground truth / reference read on a control path, any dialect (pass line == 0)
     pub provenance_control_breaches: u64,
     /// Uncatalogued axis writes (pass line == 0)
     pub uncatalogued_axis_writes: u64,
@@ -229,7 +231,6 @@ pub fn summarize_sds_trace(lines: &[SdsTraceLineV1]) -> UnifiedSdsAuditSummary {
         active_drift_shifts: lines.iter().filter(|l| l.drift_z.is_finite() && l.drift_z.abs() >= DRIFT_Z_TRIGGER).count() as u64,
         provenance_control_breaches: lines
             .iter()
-            .filter(|l| l.dialect == SdsDialect::SandboxFacetedV2)
             .filter(|l| l.provenance_in_control.as_deref().is_some_and(|p| p.eq_ignore_ascii_case("truth") || p.eq_ignore_ascii_case("reference")))
             .count() as u64,
         uncatalogued_axis_writes: lines.iter().map(|l| l.uncatalogued_axis_writes).sum(),
@@ -319,10 +320,16 @@ mod tests {
             SdsTraceLineV1 { drift_z: 9.0, effective_half_life_ms: Some(MIN_DRIFT_HALF_LIFE_MS), ..base() },
             SdsTraceLineV1 { open_cell_ratio: Some(0.72), budget_fallback_full: true, ..base() },
             SdsTraceLineV1 { scope_key: "a|b|c+perf".into(), input_mode: Some(PERFORATED_SUFFIX.into()), ..base() },
-            SdsTraceLineV1 { provenance_in_control: Some("truth".into()), ..line(7, SdsDialect::ZenaSdsV1) },
+            SdsTraceLineV1 { provenance_in_control: Some("experience".into()), ..line(7, SdsDialect::ZenaSdsV1) },
         ];
         let r = verify_sds_trace_stream(&ok);
         assert!(r.clean(), "{r:?}");
+        // an answer key on a control path is a leak in every dialect (not only the sandbox's)
+        for d in [SdsDialect::ZenaSdsV1, SdsDialect::LogisSdsV3, SdsDialect::LvSdsAudit] {
+            let tainted = SdsTraceLineV1 { provenance_in_control: Some("reference".into()), ..line(7, d) };
+            assert_eq!(verify_sds_trace_stream(std::slice::from_ref(&tainted)).violations[6], 1, "{d:?}");
+            assert_eq!(summarize_sds_trace(&[tainted]).provenance_control_breaches, 1, "{d:?}");
+        }
         // a recipe that is not the dialect's own
         let mixed = SdsTraceLineV1 { recipe: "sds-v3".into(), ..line(1, SdsDialect::ZenaSdsV1) };
         assert_eq!(verify_sds_trace_stream(&[mixed]).violations[7], 1);

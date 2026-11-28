@@ -55,7 +55,10 @@ pub use mark::{
     CANONICAL_SPACES, HASH_NGRAM_SPACE, LABEL_SPACE, MARK_SCHEMA, VISION_SPACE_RAON_VE, VISION_SPACE_SIGLIP2_HF,
 };
 pub use navmap::{MapRegion, NavMap, NAVMAP_SCHEMA};
-pub use order::{grid_subrect, number, FrameContext, Numbered, SlotOrigin, StickyConfig, StickyNumberer, MAX_NUMBERED};
+pub use order::{
+    grid_subrect, hold_confirm_after_shift, number, snap_move, FrameContext, Numbered, SlotOrigin, StickyConfig, StickyNumberer,
+    MAX_NUMBERED, SNAP_MOVE_HOLD,
+};
 pub use portfolio::{
     is_course_superseded_preserving_traits, scrub_workspace_identity, select_stratified_portfolio, PaceScale, PortfolioCourse, BRANCH_TOKEN, PATH_TOKEN, PER_GOAL_CAP,
     PROTECTED_ACCESSIBLE_TRAITS, QUOTA_ACCESSIBLE, QUOTA_ELITE, QUOTA_ENTRY, QUOTA_POPULAR, TIME_TOKEN, VERSION_TOKEN,

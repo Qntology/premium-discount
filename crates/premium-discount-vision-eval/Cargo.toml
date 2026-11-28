@@ -23,6 +23,9 @@ sha2.workspace = true
 premium-discount-eval = { workspace = true, features = ["hygiene"] }
 premium-discount-sds.workspace = true
 premium-discount-nav.workspace = true
+# blind_world (contracts/blind_nav_v1.json): reduces, ghosts, portfolios, half-lives, table cells
+premium-discount-verdict.workspace = true
+premium-discount-nms.workspace = true
 lv-core.workspace = true
 lv-screen.workspace = true
 lv-doc.workspace = true

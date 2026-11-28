@@ -520,6 +520,22 @@ fn main() -> Result<()> {
         std::process::exit(GateExit::AuditError.code());
     }
 
+    // `--suite blind-nav`: the blind headless-browsing harness (contracts/blind_nav_v1.json). Diag only: the sealed
+    // holdout of this suite runs once, at the final seal, through its own path.
+    if flag_val(&args, "--suite") == Some("blind-nav") {
+        if split != "diag" {
+            eprintln!("[PD-VISION-EVAL] ERROR: --suite blind-nav runs --split diag only (exit 2)");
+            std::process::exit(GateExit::AuditError.code());
+        }
+        let op_dir = flag_val(&args, "--op-dir").map(PathBuf::from);
+        let report = premium_discount_vision_eval::blind_world::run_blind_nav_suite(&split, op_dir.as_deref())?;
+        println!("{}", serde_json::to_string_pretty(&report)?);
+        if !report.passed {
+            std::process::exit(GateExit::Regressed.code());
+        }
+        return Ok(());
+    }
+
     let check_hygiene = args.iter().any(|a| a == "--check-cross-repo-hygiene");
     let selftest = args.iter().any(|a| a == "--selftest");
     let plan_path = flag_val(&args, "--plan").map(PathBuf::from);

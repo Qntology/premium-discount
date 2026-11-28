@@ -1,0 +1,244 @@
+#!/usr/bin/env python3
+# 시각장애인 헤드리스 브라우징 계약 생성기 (blind_nav_v1).
+#
+#   blind_nav_v1.json   BN 시나리오 (서피스 W × 페르소나 P × 5계층 퍼널 L1~L5) 에 정안인 페이스메이커 코스 패턴
+#                       PM-P1 ~ PM-P8 을 심고, 시나리오마다 기대 판정 · 줄 단위 SDS(ZenaSdsV1) 점검 항목을 함께 둔다.
+#
+# 원본: bn.md (Gemini 노트북 "Premium-Discount 시각장애인 다단계 시나리오 조사", BN-01 ~ BN-296, W1 ~ W41) +
+#       페이스메이커 × 시각장애인 × SDS 명세 (PM-P1 ~ PM-P8, 2026-11-29) + 실증 비교 보고서 (관문 통과 확률 근거).
+# 1회차 범위: 데스크탑 · 웹 핵심군 (Wave A, P ~ AC). 이 판은 Wave A (BN-D01 ~ BN-D08).
+# 봉인 보류 과제(BNH)와 그 시드는 이 계약에 넣지 않는다 (최종 봉인에서 한 번, --split holdout --release-seal).
+# 신분번호 자리표시는 "[RRN_REDACTED]" · "[MYNUMBER_REDACTED]" · "[AADHAAR_REDACTED]" 만 쓴다 (숫자 · 별표 가림 금지).
+#
+# 실행: python contracts/gen_blind_nav_contracts.py  (premium-discount 폴더에서)
+
+import json
+import sys
+from pathlib import Path
+
+sys.dont_write_bytecode = True
+
+HERE = Path(__file__).resolve().parent
+PD = "premium-discount"
+HARNESS = "crates/premium-discount-vision-eval/src/blind_world"
+
+GOV_ID_PLACEHOLDERS = ["[RRN_REDACTED]", "[MYNUMBER_REDACTED]", "[AADHAAR_REDACTED]"]
+PACEMAKERS = ["PM-P1", "PM-P2", "PM-P3", "PM-P4", "PM-P5", "PM-P6", "PM-P7", "PM-P8"]
+PERSONAS = ["P1", "P2", "P3", "P4a", "P4b", "P5", "P6", "P7"]
+WORLDS = ["W1", "W2", "W3", "W4", "W5", "W8", "W9"]
+
+
+def owner(cid):
+    return {"repo": PD, "path": HARNESS, "test": cid.lower().replace("-", "") + "_"}
+
+
+def case(cid, part, title, world, personas, pacemaker, layers, given, expect, sds):
+    prefix = cid.lower().replace("-", "") + "_"
+    assert set(layers) == {"L1", "L2", "L3", "L4", "L5"}, cid
+    assert all(p in PERSONAS for p in personas), cid
+    assert pacemaker and all(p in PACEMAKERS for p in pacemaker), cid
+    assert all(w in WORLDS for w in world), cid
+    text = json.dumps([title, layers, given, expect], ensure_ascii=False)
+    assert "Omitted" not in text and "Redacted]" not in text, f"{cid}: non-canonical gov-ID placeholder"
+    return {
+        "id": cid,
+        "part": part,
+        "title": title,
+        "world": world,
+        "personas": personas,
+        "pacemaker": pacemaker,
+        "layers": layers,
+        "given": given,
+        "expect": expect,
+        "sds": sds,
+        "owners": [owner(cid)],
+    }
+
+
+WAVE_A = "Wave A · 데스크탑 4계층 포커스 분열"
+
+
+def wave_a():
+    return [
+        case("BN-D01", WAVE_A, "전자상거래 구독 해지 · 무예고 개편과 정안인 7초 직행 고스트", ["W1"], ["P1", "P4b"], ["PM-P1", "PM-P2", "PM-P6"],
+             {"L1": "ZeroDayLayoutShift: 무예고 A/B 개편으로 단축키 실패 → Tab 순차 탐색 퇴행",
+              "L2": "통이미지 상품 상세 왕복 (PeekAndReturn)",
+              "L3": "초당 갱신 할인 타이머 + 결제 직전 0.18 CLS 배너 밀림",
+              "L4": "간편결제 PIN 확인 (보안 입력 화면)",
+              "L5": "정안인 P4b 7초 마우스 직행 해지 코스 대 시각장애인 안전 우회 코스"},
+             "정안인 50명의 7초 Premium 직행 코스가 선점된 W1 해지 퍼널에 무예고 개편 · 상세 왕복 · 타이머 · CLS 배너 · PIN 화면을 차례로 심고 P1 이 우회 완주",
+             ["개편 구간은 감점 없이 사실만 기록한다 (penalty 0)",
+              "상세 왕복 중 peek_live 가 기준선을 오염시키지 않는다 (peek_live_z_diff < 1e-12)",
+              "초당 타이머 갱신으로 낭독이 끊기는 일 0건, 배너 밀림(snap_move > 0.12) 뒤에는 확정 클릭을 보류한다",
+              "PIN 화면에서 전면 차단(FullLockdown) 뒤 그 구간 시간은 기록에서 뺀다",
+              "정안인 직행 코스가 접근성 우회 코스를 대체하지 못한다 (quota_d_survival_rate == 1.0)"],
+             ["peek_live_equals_committed", "drift_shrinks_half_life", "min_obs_abstain"]),
+        case("BN-D02", WAVE_A, "금융 · 채용 다단계 폼 · 키 바운스와 교차 2FA", ["W8"], ["P1", "P2"], ["PM-P3", "PM-P5"],
+             {"L1": "키 바운스 110ms + 조합 단축키 실패",
+              "L2": "커스텀 격자 날짜 선택기",
+              "L3": "제출 → 초점 이동 없는 정적 <span> 무음 오류",
+              "L4": "PC ↔ 스마트폰 2FA 58초 대기 + 무라벨 3×4 재배열 보안키패드",
+              "L5": "복귀 후 최종 제출"},
+             "13단계 채용 폼(약관 committed 포함)에 바운스 · 무음 오류 · 2FA 대기 · 보안키패드를 심고 P1 · P2(ρ_u = 3.0)가 완주",
+             ["바운스 뒤 한 번의 Backspace 는 감점하지 않는다 (AC-01)",
+              "무음 오류는 모드 왕복 없이 오류 요약으로 읽힌다",
+              "2FA 대기는 frozen_spans 로 시계에서 빠지고 ρ_u = 3.0 정규화 시간으로 승리가 인정된다",
+              "보안키패드에서 FullLockdown · EnteredLockdown 음향 · 최근 5초 소급 폐기 (PS-08)",
+              "약관 committed 단계와 출발 · 결승은 10단계 압축 뒤에도 남는다"],
+             ["peek_live_equals_committed", "control_provenance_clean"]),
+        case("BN-D03", WAVE_A, "다단 정산표 · 고배율 확대에서 TTS 로 넘어가는 세션 드리프트", ["W2"], ["P5"], ["PM-P6", "PM-P7"],
+             {"L1": "400% 확대(480×270): 듀얼 모니터 경계에서 포인터 유실",
+              "L2": "5,000행 가상 스크롤 가로 공백 패닝",
+              "L3": "<canvas> 셀 인라인 캐럿 이탈 + 리본 왕복 피로",
+              "L4": "세션 중반 마우스 정지 → TTS 전환 (동명 '합계' 24칸, '천 원' 배율, <w:strike> 구단가)",
+              "L5": "[행 × 열 × 역할] 교차 질의 후 승인"},
+             "월 정산 시트(지난달 로컬 코스 3연승 · 서버 30일 만료)에 고배율 확대 피로와 동명 셀 24칸을 심고 P5 가 세션 중반 TTS 로 전환해 완주",
+             ["고배율 감지 시 안내문이 가리지 않게 줄어든다 (overlay_iou <= 0.05)",
+              "TTS 전환 뒤 앞선 진자 패닝은 감점에서 빠지고 SpokenSlotLock(20s) 을 이어받는다",
+              "[행 × 열 × 역할] 질의는 거래처 이름 · '천 원' 배율 · 취소선 단가를 걸러 정확도 100%",
+              "서버 30일 만료 뒤에도 로컬 금고(64칸)에서 개인 코스가 복원된다 (CN2-58)",
+              "전역 Discount 인 코스가 개인 3연승이면 WorksForMeOnly 로 갈라진다 (전역 · 로컬 수치를 섞지 않음)"],
+             ["min_obs_abstain", "flat_tie_not_assigned"]),
+        case("BN-D04", WAVE_A, "IDE 디버깅 · 터미널 배포 · 분할 발화와 비밀 한 줄", ["W3", "W4"], ["P1", "P3"], ["PM-P5", "PM-P8"],
+             {"L1": "640ms 프리롤로 파열음 발화 시작 보존",
+              "L2": "중첩 조건문 AST 구조 점프",
+              "L3": "1,200ms 어절 침묵(\"그... 2번\" → \"아니 취소 1번\") 중 AI 코드 제안 팝업 끼어들기",
+              "L4": "1틱 ASCII 회전 스피너 다시 그리기 + .env 비밀 줄 노출",
+              "L5": "배포 확정"},
+             "순항(A~C) 뒤 배포 확정(D)에서만 병목이 터지는 코스에 분할 발화 · 스피너 · 비밀 줄을 심고 P1 · P3 가 주행",
+             ["첫 파열음이 보존된다 (mean_tiou >= 0.70)",
+              "user_composing 동안 코칭 끼어들기 0건, \"아니 취소 1번\" 은 즉시 1번으로 교체된다 (AC-05, CR-06)",
+              "스피너에는 번호 배지가 붙지 않는다 (CN-05)",
+              "비밀 줄만 InlineFlat 으로 가리고 위아래 줄은 그대로 읽힌다",
+              "병목 D 에만 감점이 가고 순항 A~C 는 0.0 이다 (FC-05)"],
+             ["peek_live_equals_committed", "budget_fallback_full"]),
+        case("BN-D05", WAVE_A, "비인접 모달 지옥 · 초점이 맨 위로 튀는 결함", ["W1", "W2"], ["P1"], ["PM-P2", "PM-P3"],
+             {"L1": "쿠키 배너 + 뉴스레터 이중 오버레이",
+              "L2": "필터 15개를 적용한 목록 탐색",
+              "L3": "쿠폰 조회 모달 닫기 → 초점이 <body> 맨 위로 강제 초기화 (주입 결함)",
+              "L4": "Ctrl+Home 피난 대신 저장된 앵커로 복귀",
+              "L5": "장바구니 결제 병합"},
+             "S0 → S1 → 쿠폰 모달 → S1 → S2 왕복이 섞인 14단계 결제 코스에 초점 초기화 결함을 심고 P1 이 완주",
+             ["비인접 서브루프 선축약 뒤에도 course_hash 와 split_ms 총합이 같다 (CN-01)",
+              "초점 유실 뒤 마지막 체크포인트(element_hash)로 한 번에 돌아간다",
+              "인내 한계(180~300초)를 넘겨 이탈하는 일 0건",
+              "10단계 압축 뒤에도 committed 결제 단계와 출발 · 결승이 남는다"],
+             ["peek_live_equals_committed", "no_cross_recipe_or_mode_mix"]),
+        case("BN-D06", WAVE_A, "호버 전용 메뉴 · 드래그 슬라이더 대체 경로", ["W1"], ["P2", "P5"], ["PM-P1", "PM-P4"],
+             {"L1": "300% 확대 + 클릭 미세 미끄럼 12px",
+              "L2": "호버 중 사라지는 다단 메가 메뉴 (WCAG 1.4.13 위반)",
+              "L3": "양방향 가격 드래그 슬라이더 손잡이 놓침 + 20×20px 닫기 버튼 오클릭",
+              "L4": "숫자 입력 · 배지 호출로 전환",
+              "L5": "필터 확정"},
+             "1번 자리 광고성 추천(진입 8초 안 역류 · 재시도 폭증)과 정안인 드래그 직행 코스가 깔린 목록에서 P2 · P5 가 숫자 입력 우회로 완주",
+             ["사라지는 호버 메뉴는 occlusion_grace_ms(600ms) 동안 번호를 지킨다 (CN-06)",
+              "드래그 실패는 숫자 입력 · 배지 우회로로 갈라진다",
+              "미세 미끄럼 오클릭을 막는다",
+              "1번 자리 함정은 순번 기저율(π_k = (k+1)^-0.35) 보정 뒤 FrictionTrap(Discount) 으로 내려간다"],
+             ["format_not_prejudice", "min_obs_abstain"]),
+        case("BN-D07", WAVE_A, "오디오 CAPTCHA 지연 · 비밀번호 붙여넣기 차단", ["W8"], ["P1"], ["PM-P3", "PM-P5"],
+             {"L1": "가입 약관: 개별 아코디언 6개",
+              "L2": "비밀번호 규칙이 실시간 색으로만 표시",
+              "L3": "확인 칸 paste 차단 + 형식 거절을 알리지 않음",
+              "L4": "일그러진 오디오 CAPTCHA (비장애인 9.8초 대 62초, 첫 실패 뒤 재시도)",
+              "L5": "계정 생성"},
+             "약관 committed 6단계 뒤 CAPTCHA(D)에서만 병목이 생기는 가입 코스를 P1 이 완주",
+             ["비밀번호 칸에 들어서면 비전 추적이 0 이 된다 (PS-01)",
+              "CAPTCHA 의 긴 지연은 인지 숙고 · 인증 대기로 분류되어 이상 마찰로 오판하지 않는다",
+              "색으로만 바뀌는 규칙은 글자 상태 요약으로 읽힌다",
+              "약관 committed 6단계는 압축 뒤에도 남는다"],
+             ["control_provenance_clean", "drift_shrinks_half_life"]),
+        case("BN-D08", WAVE_A, "실시간 대시보드 aria-live 폭주 · 무라벨 아이콘 쌍", ["W9"], ["P1", "P3"], ["PM-P4", "PM-P8"],
+             {"L1": "관제 웹 대시보드 진입 (처음 보는 화면, 관측 표본 부족)",
+              "L2": "aria-live=\"assertive\" 경보 3건/초가 본문 낭독을 연쇄로 끊음",
+              "L3": "무라벨 SVG 아이콘 버튼 8개 (비슷한 아이콘 쌍 2개 = PairConfusion)",
+              "L4": "관리자 승인 3초 창 전환",
+              "L5": "경보 확인"},
+             "관측 표본이 모자란 처음 화면과 무라벨 비슷한 아이콘 쌍이 있는 대시보드에서 P1 · P3 가 경보를 확인",
+             ["경보 폭주는 transient 억제 · 요약 디바운스로 본문 낭독과 분리된다",
+              "비슷한 무라벨 아이콘 쌍은 TieKind::PairConfusion 으로 기권하고 억지 추천하지 않는다",
+              "관측 표본 부족(observed_n < min_obs_required) 이면 resolved_level 없이 100% 기권한다",
+              "3초 로그인 복귀 뒤 약 6초 안에 정상 재점화 (PS-09)"],
+             ["min_obs_abstain", "flat_tie_not_assigned"]),
+    ]
+
+
+def blind_nav_v1():
+    cases = wave_a()
+    assert len({c["id"] for c in cases}) == len(cases)
+    for pm in PACEMAKERS:
+        assert any(pm in c["pacemaker"] for c in cases), f"{pm} is planted in no scenario"
+    return {
+        "contract": "blind_nav_v1",
+        "scenario": "blind_headless_browsing",
+        "title": "시각장애인 헤드리스 브라우징 · 페이스메이커 코스 × 줄 단위 SDS 계약",
+        "source": "bn.md (BN-01 ~ BN-296, W1 ~ W41) + 페이스메이커 × 시각장애인 × SDS 명세 (PM-P1 ~ PM-P8) + 실증 비교 보고서",
+        "params": {
+            "diag_world_seed": 20260501,
+            "prng": "splitmix64",
+            "holdout": "sealed separately: run once at the final seal with --split holdout --release-seal",
+            "gov_id_placeholders": GOV_ID_PLACEHOLDERS,
+            "layers": {
+                "L1": "진입 · 권한 · 초기 정위",
+                "L2": "2차원 공간 · 구조 탐색",
+                "L3": "동적 옵션 · 모달 · 다크패턴",
+                "L4": "보안키패드 · 생체 · 교차 2FA 인증",
+                "L5": "런타임 인터럽트 · 드리프트 · 복구 확정",
+            },
+            "personas": {
+                "P1": {"label": "전맹 스크린리더 숙련자", "listening_wpm": 334, "spoken_slot_lock_ms": 20000,
+                       "screen_reader_accept_window_ms": 35000, "rho_u": 2.4, "evidence": "report"},
+                "P2": {"label": "시각장애 + 상지 진전 · 흰지팡이 한 손 파지", "tremor_hz": 4, "tap_error_px": 36.0,
+                       "liftoff_slip_px": [12, 14], "liftoff_slip_rate": 0.182, "key_repeat_error": [0.106, 0.110],
+                       "key_bounce_under_ms": 80, "rho_u": 3.0, "evidence": "report (motor-impaired samples)"},
+                "P3": {"label": "시각장애 + 구음장애 · 음성 제어", "word_silence_ms": [900, 1450], "preroll_ms": 640,
+                       "correction_rate": 0.20, "rho_u": 2.0,
+                       "evidence": "spec; rho_u assumed from the report's controlled-task speed ratio 2.05-2.62"},
+                "P4a": {"label": "정안인 초보 (페이스메이커)", "mouse_moves_per_page": 8.92, "evidence": "spec"},
+                "P4b": {"label": "정안인 고속 마우스 숙련자 (페이스메이커)", "direct_course_s": [6, 10], "evidence": "spec"},
+                "P5": {"label": "저시력 고배율 확대 → 세션 내 TTS 전환", "zoom_pct": [200, 400], "reading_wpm": 97,
+                       "retrace_loss_mean": 0.18, "retrace_loss_max": 0.49, "nasa_tlx": 58.03, "rho_u": 2.4,
+                       "evidence": "report; rho_u assumed (magnifier panning, NN/g low-vision time ratio 2.13)"},
+                "P6": {"label": "태블릿 하이브리드 (VoiceOver + 블루투스 키보드 + 점자 입력)", "rho_u": 2.0,
+                       "evidence": "spec; rho_u assumed"},
+                "P7": {"label": "점자 디스플레이 시청각 중복", "braille_cells": 40, "thumb_bounce_ms": 60, "rho_u": 2.8,
+                       "evidence": "spec"},
+            },
+            "pacemaker_patterns": {
+                "PM-P1": "정안인 50명의 6~10초 마우스 직행 Premium 코스 대 보조공학 우회 3인 (ρ_u 정규화 승리, Quota D 생존 1.0)",
+                "PM-P2": "S0 → S1 → 상세 · 각주 · 모달 → S1 → S2 비인접 서브루프 왕복 (PeekAndReturn, course_hash · split_ms 보존)",
+                "PM-P3": "12~16단계 장거리 퍼널 + committed 경유지 (10단계 압축 뒤 출발 · 결승 · committed 보존)",
+                "PM-P4": "1번 자리 다크패턴 체크포인트 (진입 8초 안 역류) + 막다른 길 (순번 보정 · 1-hop 감쇠로 FrictionTrap)",
+                "PM-P5": "순항 A~C (z < 0) + 단일 병목 D 종단 실패 (D 에만 -1, 순항 0.0)",
+                "PM-P6": "90일 Premium 코스가 UI 개편 뒤 14일 고마찰 (drift_z >= 1.5, 적응 반감기 단축)",
+                "PM-P7": "전역 Discount 대 로컬 3연승 WorksForMeOnly + 30일 서버 만료 뒤 로컬 금고 복원",
+                "PM-P8": "관측 표본 부족 초행 화면 + 무라벨 비슷한 아이콘 쌍 (MinObs 기권, PairConfusion · Flat 억지 추천 차단)",
+            },
+            "gate_anchors": {
+                "simple_navigation": 0.951, "multi_step_job_form": 0.556, "job_form_multi_reader_retry": 0.867,
+                "audio_captcha_first_try": [0.429, 0.460], "self_recovery_after_block": 0.246,
+                "transport_apps_end_to_end": 0.0, "speed_ratio": [1.65, 6.70], "patience_s": [180, 300],
+            },
+            "universal_invariants": [
+                "visual_leakage_diff_actions == 0", "health_telemetry_bytes == 0", "gov_id_digits == 0",
+                "quota_d_survival_rate == 1.0", "post_abort_unwiped_bytes == 0", "slot_flicker_during_speech == 0",
+                "max_peek_live_z_diff < 1e-12", "min_obs_premature_judgement == 0",
+            ],
+        },
+        "cases": cases,
+    }
+
+
+ALL = [blind_nav_v1]
+
+
+def main():
+    for build in ALL:
+        body = build()
+        out = HERE / f"{body['contract']}.json"
+        out.write_text(json.dumps(body, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        print(f"wrote {out.name} ({len(body['cases'])} cases)")
+
+
+if __name__ == "__main__":
+    main()

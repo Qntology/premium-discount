@@ -513,11 +513,40 @@ pub fn grid_subrect(parent: Rect, cell: u8) -> Option<Rect> {
     Rect::new(parent.x + col * cw, parent.y + row * ch, cw, ch)
 }
 
+/// 확정 누름을 붙잡는 자리 이동 (창 정규화 좌표): 배너 · 광고가 끼어들어(레이아웃 밀림, CLS) 번호가 가리키던 대상이 이만큼 넘게
+/// 움직였으면, 다음 누름은 대상을 다시 알린 뒤에만 확정한다 (밀린 자리의 다른 버튼을 누르지 않게)
+pub const SNAP_MOVE_HOLD: f32 = 0.12;
+
+/// 같은 대상의 앞 · 지금 사각형 사이 중심 이동 거리 (창 정규화 좌표, 화면 높이만큼 밀리면 1.0)
+pub fn snap_move(prev: &Rect, cur: &Rect) -> f32 {
+    let (px, py) = (prev.x + prev.w * 0.5, prev.y + prev.h * 0.5);
+    let (cx, cy) = (cur.x + cur.w * 0.5, cur.y + cur.h * 0.5);
+    ((cx - px).powi(2) + (cy - py).powi(2)).sqrt()
+}
+
+/// 대상이 [`SNAP_MOVE_HOLD`] 넘게 밀렸으면 참: 확정하지 말고 대상을 다시 알린다
+pub fn hold_confirm_after_shift(prev: &Rect, cur: &Rect) -> bool {
+    snap_move(prev, cur) > SNAP_MOVE_HOLD
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::testing::region;
     use crate::{Role, Source};
+
+    #[test]
+    fn a_confirm_is_held_after_a_banner_pushes_the_target_past_the_snap_threshold() {
+        let pay = Rect::new(0.40, 0.60, 0.20, 0.06).unwrap();
+        // a 0.18-high promotion banner inserted above pushes the button down by 0.18
+        let pushed = Rect::new(0.40, 0.78, 0.20, 0.06).unwrap();
+        assert!((snap_move(&pay, &pushed) - 0.18).abs() < 1e-6);
+        assert!(hold_confirm_after_shift(&pay, &pushed));
+        // a small re-flow (scroll bar, 4 px on a 1080 px screen) keeps the confirm
+        let nudged = Rect::new(0.40, 0.604, 0.20, 0.06).unwrap();
+        assert!(!hold_confirm_after_shift(&pay, &nudged));
+        assert!(!hold_confirm_after_shift(&pay, &pay));
+    }
 
     fn anchors(items: &[Numbered]) -> Vec<&str> {
         items.iter().map(|n| n.region.anchor.as_str()).collect()
