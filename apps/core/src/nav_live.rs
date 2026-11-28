@@ -192,7 +192,8 @@ impl LiveNavFrameRouter {
                     self.max_patches,
                     &Preprocess::RAON_VE,
                 );
-                shield.redact(all_candidates)
+                // the numbers of the candidates under the toast wait for it to go (no newcomer takes them)
+                self.numberer.redact_holding(&shield, all_candidates, ctx)
             }
             PrivacyShield::Clear => all_candidates,
         };

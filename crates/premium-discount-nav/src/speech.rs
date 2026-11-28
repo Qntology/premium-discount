@@ -32,6 +32,11 @@ pub enum CoalesceOutcome {
     CancelledAndReplaced(String),
 }
 
+/// 폭 없는 글자 (공백으로 치지 않아 `trim` 이 남긴다)
+fn zero_width(c: char) -> bool {
+    matches!(c, '\u{200B}'..='\u{200D}' | '\u{2060}' | '\u{FEFF}')
+}
+
 fn collapse_ws(s: &str) -> String {
     s.split_whitespace().collect::<Vec<_>>().join(" ")
 }
@@ -92,9 +97,12 @@ impl SpeechCoalescer {
         parts.join(" ")
     }
 
-    /// 조각 하나를 넣는다
+    /// 조각 하나를 넣는다. 폭 없는 글자(U+200B ~ U+200D · U+2060 · U+FEFF, 음성 인식이 침묵 자리에 내기도 한다)는 먼저 지운다.
+    /// 글자 · 숫자가 없는 조각(문장부호 · 말줄임 · 간투사뿐: "?", "...")은 아직 말하는 중으로 보고 창만 늘린다. 모으지도, 문장을
+    /// 끝맺지도 않는다 (빈 발화 0, 끊어 말하는 중의 "?" 로 명령이 일찍 잘리지 않는다)
     pub fn push(&mut self, fragment: &str, now_ms: u64) -> CoalesceOutcome {
-        let raw = fragment.trim();
+        let visible: String = fragment.chars().filter(|c| !zero_width(*c)).collect();
+        let raw = visible.trim();
         if raw.is_empty() {
             return CoalesceOutcome::Buffering;
         }
@@ -109,10 +117,12 @@ impl SpeechCoalescer {
             }
         }
         let cleaned = Self::clean_fragment(raw);
-        if !cleaned.is_empty() {
-            self.fragments.push(cleaned);
-        }
         self.last_at_ms = Some(now_ms);
+        if !cleaned.chars().any(char::is_alphanumeric) {
+            // 문장부호 · 말줄임 · 간투사뿐: 아직 말하는 중이다. 창만 늘리고, 모으지도 끝맺지도 않는다
+            return CoalesceOutcome::Buffering;
+        }
+        self.fragments.push(cleaned);
         if Self::is_incomplete_fragment(raw) {
             CoalesceOutcome::Buffering
         } else {
@@ -172,5 +182,32 @@ mod tests {
         // 창이 지난 뒤의 낼 것
         assert_eq!(coal.push("음,", 10_000), CoalesceOutcome::Buffering);
         assert_eq!(coal.flush_if_due(10_000 + SPEECH_COALESCE_WINDOW_MS), None, "a filler alone leaves nothing to emit");
+    }
+
+    #[test]
+    fn zero_width_and_punctuation_only_fragments_never_become_an_utterance() {
+        let mut coal = SpeechCoalescer::new();
+        // a recognizer can put a zero-width space or a BOM where it heard silence
+        for (i, blank) in ["", "   ", "\u{200B}", "\u{FEFF}", " \u{200B}\u{2060} "].iter().enumerate() {
+            assert_eq!(coal.push(blank, 1_000 + i as u64 * 100), CoalesceOutcome::Buffering, "{blank:?}");
+        }
+        assert!(!coal.in_flight(1_600));
+        assert_eq!(coal.flush_if_due(1_000 + 10 * SPEECH_COALESCE_WINDOW_MS), None);
+        // a sentence end with nothing gathered emits nothing
+        assert_eq!(coal.push("?", 20_000), CoalesceOutcome::Buffering);
+        assert_eq!(coal.push("!", 20_400), CoalesceOutcome::Buffering);
+        assert_eq!(coal.flush_if_due(30_000), None);
+        // a stray "?" between split words does not cut the command short
+        assert_eq!(coal.push("3번", 31_000), CoalesceOutcome::Buffering);
+        assert_eq!(coal.push("?", 31_300), CoalesceOutcome::Buffering);
+        assert_eq!(coal.push("눌러 줘", 32_400), CoalesceOutcome::Ready("3번 눌러 줘".to_string()));
+        // an ellipsis keeps the window open while the speaker is still going, and adds nothing
+        assert_eq!(coal.push("2번", 40_000), CoalesceOutcome::Buffering);
+        assert_eq!(coal.push("...", 42_000), CoalesceOutcome::Buffering);
+        assert!(coal.in_flight(42_000 + SPEECH_COALESCE_WINDOW_MS - 1));
+        assert_eq!(coal.push("\u{FEFF}눌러줘", 44_000), CoalesceOutcome::Ready("2번 눌러줘".to_string()));
+        // a correction hidden behind a zero-width space still cancels
+        assert_eq!(coal.push("3번", 50_000), CoalesceOutcome::Buffering);
+        assert_eq!(coal.push("\u{200B}취소 1번", 50_900), CoalesceOutcome::CancelledAndReplaced("취소 1번".to_string()));
     }
 }

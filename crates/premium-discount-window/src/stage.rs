@@ -276,7 +276,7 @@ pub fn grows_to(from: Stage, to: Stage) -> bool {
 }
 
 /// JS `Math.round`: 가장 가까운 정수, 반은 +무한대 쪽 (`-2.5` → `-2`). Rust 의 `round` 는 반을 0 에서 먼 쪽으로 보낸다.
-fn js_round(v: f64) -> f64 {
+pub(crate) fn js_round(v: f64) -> f64 {
     let f = v.floor();
     if v - f >= 0.5 {
         f + 1.0
@@ -290,7 +290,7 @@ fn clamp(v: i64, lo: i64, hi: i64) -> i64 {
     lo.max(v.min(lo.max(hi)))
 }
 
-fn saturate(v: i64) -> i32 {
+pub(crate) fn saturate(v: i64) -> i32 {
     v.clamp(i32::MIN as i64, i32::MAX as i64) as i32
 }
 

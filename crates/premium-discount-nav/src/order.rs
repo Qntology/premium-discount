@@ -10,6 +10,7 @@ use premium_discount_sds::matrix::{exclusive_assign_by_score, ABSENT};
 use premium_discount_verdict::Tier;
 use serde::{Deserialize, Serialize};
 
+use crate::privacy::PrivacyShield;
 use crate::region::{merge_absorbing, sensitive_screen, Rect, Region, Role, Source, CONTAIN_ABSORB};
 
 /// 번호를 받는 영역 수 (키보드 1 ~ 9). 나머지는 번호 없이 목록 뒤에 남고, 목록 끝은 늘 "직접 입력"이다
@@ -169,6 +170,25 @@ impl StickyNumberer {
         self.active_screen = None;
         self.slots = Default::default();
         self.tracks.clear();
+    }
+
+    /// 개인 화면 판정으로 후보를 거른다 ([`PrivacyShield::redact`] 와 같은 결과). 화면 일부만 가린 판정(알림 토스트,
+    /// [`PrivacyShield::PartialRedaction`])이면 가린 자리에 든 후보가 들고 있던 번호를 토스트가 떠 있는 동안 비워 둔 채 기다린다:
+    /// [`StickyConfig::occlusion_grace_ms`] 를 넘겨도 거두지 않으므로 그 사이 새로 나온 영역이 그 번호를 가져가지 않고, 토스트가 걷히면
+    /// 같은 번호로 돌아온다. 같은 화면이고 스크롤하지 않았을 때만 기다린다. 걸러 낸 후보를 [`StickyNumberer::update`] 에 넘긴다
+    pub fn redact_holding(&mut self, shield: &PrivacyShield, candidates: Vec<Region>, cx: &FrameContext) -> Vec<Region> {
+        if !matches!(shield, PrivacyShield::PartialRedaction { .. }) {
+            return shield.redact(candidates);
+        }
+        let kept = shield.redact(candidates.clone());
+        let same_screen = cx.screen_key.is_none() || cx.screen_key == self.active_screen;
+        if same_screen && !cx.scrolled {
+            let hidden: Vec<&str> = candidates.iter().filter(|c| !kept.iter().any(|k| k.anchor == c.anchor)).map(|c| c.anchor.as_str()).collect();
+            for lease in self.slots.iter_mut().flatten().filter(|s| hidden.contains(&s.key.as_str())) {
+                lease.last_seen_ms = lease.last_seen_ms.max(cx.now_ms);
+            }
+        }
+        kept
     }
 
     /// 후보를 합치고 번호를 매긴다. 번호가 있는 영역이 번호 순으로 앞에 오고, 나머지는 읽는 순서로 뒤에 온다.
@@ -546,6 +566,44 @@ mod tests {
         let nudged = Rect::new(0.40, 0.604, 0.20, 0.06).unwrap();
         assert!(!hold_confirm_after_shift(&pay, &nudged));
         assert!(!hold_confirm_after_shift(&pay, &pay));
+    }
+
+    #[test]
+    fn a_control_under_a_lingering_toast_keeps_its_number_from_a_newcomer() {
+        let screen = |extra: bool| {
+            let mut r = vec![
+                region("search", Role::Input, "검색", (0.02, 0.02, 0.24, 0.05), Source::Tree),
+                region("input", Role::Input, "입력", (0.30, 0.90, 0.55, 0.07), Source::Tree),
+                region("send", Role::Button, "보내기", (0.87, 0.90, 0.10, 0.07), Source::Tree),
+                region("list", Role::Menu, "목록", (0.0, 0.08, 0.28, 0.84), Source::Tree),
+            ];
+            if extra {
+                r.push(region("new", Role::Text, "새 글", (0.30, 0.60, 0.30, 0.06), Source::Tree));
+            }
+            r
+        };
+        let toast = PrivacyShield::PartialRedaction { zones: vec![Rect::new(0.80, 0.85, 0.19, 0.12).unwrap()] };
+        let cx = |now_ms: i64| FrameContext { screen_key: Some("chat".into()), now_ms, ..FrameContext::default() };
+        let num = |v: &[Numbered], k: &str| v.iter().find(|n| n.region.anchor == k).and_then(|n| n.number);
+        let tiers = HashMap::new();
+        for holding in [false, true] {
+            let mut s = StickyNumberer::new(StickyConfig::default());
+            let (before, _) = s.update(screen(false), &tiers, 0.4, &cx(0));
+            // the toast covers the send button (and the end of the input) for 5 s, a new line arrives meanwhile
+            for (t, extra) in [(1_000, false), (2_000, false), (2_600, true), (4_000, true)] {
+                let kept = if holding { s.redact_holding(&toast, screen(extra), &cx(t)) } else { toast.redact(screen(extra)) };
+                assert!(kept.iter().all(|r| r.anchor != "send" && r.anchor != "input"));
+                s.update(kept, &tiers, 0.4, &cx(t));
+            }
+            let (after, _) = s.update(screen(true), &tiers, 0.4, &cx(6_000));
+            let same = ["search", "input", "send", "list"].iter().all(|k| num(&before, k) == num(&after, k));
+            assert_eq!(same, holding, "holding {holding}: {:?} -> {:?}", anchors(&before), anchors(&after));
+        }
+        // other shields behave like redact
+        let lock = PrivacyShield::FullLockdown(crate::PrivacyTrigger::DisplayAffinityProtected);
+        let mut s = StickyNumberer::new(StickyConfig::default());
+        assert_eq!(s.redact_holding(&lock, screen(false), &cx(0)), lock.redact(screen(false)));
+        assert_eq!(s.redact_holding(&PrivacyShield::Clear, screen(true), &cx(0)).len(), 5);
     }
 
     fn anchors(items: &[Numbered]) -> Vec<&str> {

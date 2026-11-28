@@ -26,6 +26,9 @@ premium-discount-nav.workspace = true
 # blind_world (contracts/blind_nav_v1.json): reduces, ghosts, portfolios, half-lives, table cells
 premium-discount-verdict.workspace = true
 premium-discount-nms.workspace = true
+# Wave P (desktop programs): cc folding, OS surfaces, click coordinates, overlay placement, focus theft
+premium-discount-schema.workspace = true
+premium-discount-window.workspace = true
 lv-core.workspace = true
 lv-screen.workspace = true
 lv-doc.workspace = true

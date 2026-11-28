@@ -5,16 +5,37 @@
 //! 이 크레이트는 평가 전용이라 배포 앱(premium-discount-app) 크기는 늘지 않는다. 진단 분할(`diag`, 시드 20260501)만 돈다.
 
 pub mod course;
+pub mod kit;
 pub mod observe;
 pub mod persona;
 pub mod rng;
 pub mod suite;
 pub mod trace;
 pub mod wave_a;
+pub mod wave_p;
 
 pub use suite::{contract, run_cases, BlindNavReport, CaseOutcome, Check};
 
-/// 지금 있는 모든 묶음을 돌린다 (`segment` 마다 `*_plan` · `*_results` · `*_sds_trace.jsonl`)
+/// 묶음 (구간 이름, 사례 실행기). 구간마다 `*_plan` · `*_results` · `*_sds_trace.jsonl` 을 쓴다
+pub const WAVES: &[(&str, &[(&str, suite::Runner)])] = &[("blind_nav_wave_a", wave_a::RUNNERS), ("blind_nav_wave_p", wave_p::RUNNERS)];
+
+/// 지금 있는 모든 묶음을 돌려 하나의 보고로 합친다 (원장 줄 수 · 위반 수는 묶음마다 더한다)
 pub fn run_blind_nav_suite(split: &str, out_dir: Option<&std::path::Path>) -> anyhow::Result<BlindNavReport> {
-    run_cases(split, wave_a::RUNNERS, out_dir, "blind_nav_wave_a")
+    let mut all: Option<BlindNavReport> = None;
+    for (segment, runners) in WAVES {
+        let rep = run_cases(split, runners, out_dir, segment)?;
+        all = Some(match all {
+            None => rep,
+            Some(mut acc) => {
+                acc.passed &= rep.passed;
+                acc.sds_lines += rep.sds_lines;
+                for (name, v) in rep.sds_violations {
+                    *acc.sds_violations.entry(name).or_default() += v;
+                }
+                acc.cases.extend(rep.cases);
+                acc
+            }
+        });
+    }
+    all.ok_or_else(|| anyhow::anyhow!("no blind_nav wave"))
 }

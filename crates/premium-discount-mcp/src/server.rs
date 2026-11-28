@@ -472,7 +472,8 @@ impl<B: Backend> PdSyncServer<B> {
             state.numberer.reset();
         }
         state.locked = lockdown;
-        let regions = input.shield.redact(input.regions);
+        // a toast only hides the candidates under it: their numbers wait under the toast instead of going to a newcomer
+        let regions = state.numberer.redact_holding(&input.shield, input.regions, &cx);
         let (numbered, sensitive) = state.numberer.update(regions, &input.tiers, input.iou, &cx);
         let mut out = nav_output(numbered, sensitive || lockdown, input.dropped, &input.shield);
         out["session"] = json!(session);

@@ -468,6 +468,309 @@
           "test": "bnd08_"
         }
       ]
+    },
+    {
+      "id": "BN-121",
+      "part": "Wave P · 네이티브 데스크탑 프로그램 (Win32 · WPF · Qt · 한글 .exe) · OS 4계층 포커스",
+      "title": "메신저 .exe 장면 전환 · 연속 메시지 토스트",
+      "world": [
+        "W22"
+      ],
+      "personas": [
+        "P1"
+      ],
+      "pacemaker": [
+        "PM-P1",
+        "PM-P8"
+      ],
+      "layers": {
+        "L1": "app://카카오톡.exe/chat 진입",
+        "L2": "/settings 장면 전환 (같은 프로그램 도메인 쪼개짐 위험)",
+        "L3": "오른쪽 아래 연속 메시지 토스트 (사생활 글 + 초점 탈취)",
+        "L4": "토스트 자동 가림, 본문 번호 유지",
+        "L5": "대상 대화방에 메시지 보내기"
+      },
+      "given": "정안인이 마우스로 바로 대화방을 여는 고스트 위에서, 처음 보는 설정 장면과 토스트가 끼어든 P1 주행",
+      "expect": [
+        "비 ASCII 실행 파일명이 하나의 cc (x + 8 hex + .exe)로 결정적으로 접히고 장면만 갈라진다 (도메인 쪼개짐 0)",
+        "토스트 자리 후보는 가리고 본문 번호는 그대로다",
+        "토스트의 초점 탈취 0"
+      ],
+      "sds": [
+        "min_obs_abstain"
+      ],
+      "owners": [
+        {
+          "repo": "premium-discount",
+          "path": "crates/premium-discount-vision-eval/src/blind_world",
+          "test": "bn121_"
+        }
+      ]
+    },
+    {
+      "id": "BN-122",
+      "part": "Wave P · 네이티브 데스크탑 프로그램 (Win32 · WPF · Qt · 한글 .exe) · OS 4계층 포커스",
+      "title": "스프레드시트 400% 확대 · 수식 입력 중 캐럿 이탈",
+      "world": [
+        "W22"
+      ],
+      "personas": [
+        "P5"
+      ],
+      "pacemaker": [
+        "PM-P6"
+      ],
+      "layers": {
+        "L1": "app://excel.exe/ledger 400% 확대 (뷰포트 480×270)",
+        "L2": "B52 셀 ↔ 리본 진자 패닝 (높은 NASA-TLX)",
+        "L3": "인라인 수식 입력 중 확대기가 마우스만 따라가 실제 캐럿이 뷰포트를 벗어남",
+        "L4": "가리지 않는 모서리 도킹 + 세션 중반 TTS 전환",
+        "L5": "합계 수식 확정"
+      },
+      "given": "개편 뒤 리본 경로가 바뀐 시트에서 P5 가 확대 → TTS 로 넘어가며 수식을 확정",
+      "expect": [
+        "고배율에서 안내가 가리지 않는다 (overlay_iou <= 0.05)",
+        "TTS 전환 뒤 앞선 패닝 감점 면제 + SpokenSlotLock(20s) 승계",
+        "확대 독해는 글자 수만큼 읽기 유예를 받는다 (120 ms / 자)"
+      ],
+      "sds": [
+        "drift_shrinks_half_life"
+      ],
+      "owners": [
+        {
+          "repo": "premium-discount",
+          "path": "crates/premium-discount-vision-eval/src/blind_world",
+          "test": "bn122_"
+        }
+      ]
+    },
+    {
+      "id": "BN-123",
+      "part": "Wave P · 네이티브 데스크탑 프로그램 (Win32 · WPF · Qt · 한글 .exe) · OS 4계층 포커스",
+      "title": "사내 Win32 · MFC 설비관리 프로그램 · 이름 없는 owner-drawn 트리",
+      "world": [
+        "W22"
+      ],
+      "personas": [
+        "P1"
+      ],
+      "pacemaker": [
+        "PM-P3",
+        "PM-P8"
+      ],
+      "layers": {
+        "L1": "레거시 설비관리 .exe 진입",
+        "L2": "owner-drawn 트리 (UIA Name 이 비어 '항목 1, 항목 2' 만 읽힘)",
+        "L3": "화면 국소 판독으로 노드 글 · 펼침 상태를 읽고 1~9 배지로 묶음",
+        "L4": "오른쪽 상세 폼의 탭 순서가 뒤엉킴 → 화면 위치로 다시 정렬",
+        "L5": "점검 값 저장"
+      },
+      "given": "정안인이 트리를 클릭으로 바로 여는 12단계 점검 코스에서, 이름 없는 노드와 뒤엉킨 탭 순서를 P1 이 통과",
+      "expect": [
+        "이름 없는 노드는 화면 위치 순서로 번호가 붙는다 (탭 순서가 뒤엉켜도)",
+        "점검 값 저장(committed)은 압축 뒤에도 남는다",
+        "owner-drawn 노드 글 복원 100%"
+      ],
+      "sds": [
+        "min_obs_abstain"
+      ],
+      "owners": [
+        {
+          "repo": "premium-discount",
+          "path": "crates/premium-discount-vision-eval/src/blind_world",
+          "test": "bn123_"
+        }
+      ]
+    },
+    {
+      "id": "BN-124",
+      "part": "Wave P · 네이티브 데스크탑 프로그램 (Win32 · WPF · Qt · 한글 .exe) · OS 4계층 포커스",
+      "title": "설치 마법사 · 끼워 팔기 체크 · UAC 보안 데스크톱",
+      "world": [
+        "W22"
+      ],
+      "personas": [
+        "P1"
+      ],
+      "pacemaker": [
+        "PM-P4",
+        "PM-P5"
+      ],
+      "layers": {
+        "L1": "setup.exe 다단계 마법사",
+        "L2": "약관 중간에 미리 체크된 제휴 툴바 · 시작 페이지 체크박스 2개",
+        "L3": "[설치] → Windows UAC 보안 데스크톱, 캡처 완전 차단",
+        "L4": "EnteredLockdown 음향 + 시계 동결 (frozen_spans)",
+        "L5": "일반 데스크톱으로 돌아와 [완료]"
+      },
+      "given": "끼워 팔기 체크(1번 자리 함정)와 UAC 단일 병목이 있는 설치 코스를 P1 이 완주",
+      "expect": [
+        "UAC 보안 데스크톱은 전면 차단(FullLockdown)이고 그 시간은 기록에서 빠진다 (충돌 · 마찰로 오판 0)",
+        "끼워 팔기는 사실로만 미리 알린다",
+        "복귀 직후 첫 프레임의 잔여 사건 0"
+      ],
+      "sds": [
+        "peek_live_equals_committed",
+        "control_provenance_clean"
+      ],
+      "owners": [
+        {
+          "repo": "premium-discount",
+          "path": "crates/premium-discount-vision-eval/src/blind_world",
+          "test": "bn124_"
+        }
+      ]
+    },
+    {
+      "id": "BN-125",
+      "part": "Wave P · 네이티브 데스크탑 프로그램 (Win32 · WPF · Qt · 한글 .exe) · OS 4계층 포커스",
+      "title": "단축키 밀집 IDE · 사이드카 단축키 경합 · 분할 발화 명령",
+      "world": [
+        "W22"
+      ],
+      "personas": [
+        "P1",
+        "P3"
+      ],
+      "pacemaker": [
+        "PM-P1"
+      ],
+      "layers": {
+        "L1": "단축키가 빽빽한 데스크탑 IDE · 그래픽 도구와 사이드카 동시 실행",
+        "L2": "RegisterHotKey(Ctrl+Shift+{Q,H,L,T,D}) 대 호스트 앱 단축키 경합",
+        "L3": "오버레이는 호스트 키보드 초점을 뺏지 않고 비파괴 음성 갱신만",
+        "L4": "구음장애 분할 발화 명령 수신",
+        "L5": "호스트 초점을 잃지 않고 도구 실행"
+      },
+      "given": "정안인의 단축키 직행 코스 옆에서 P3 가 끊어 말한 명령이 한 의도로 합쳐져 실행",
+      "expect": [
+        "호스트 활성 창 초점 탈취 0",
+        "빈 · 공백 발화 0",
+        "분할 발화가 한 의도로 합쳐진다 100%"
+      ],
+      "sds": [
+        "peek_live_equals_committed"
+      ],
+      "owners": [
+        {
+          "repo": "premium-discount",
+          "path": "crates/premium-discount-vision-eval/src/blind_world",
+          "test": "bn125_"
+        }
+      ]
+    },
+    {
+      "id": "BN-126",
+      "part": "Wave P · 네이티브 데스크탑 프로그램 (Win32 · WPF · Qt · 한글 .exe) · OS 4계층 포커스",
+      "title": "주 모니터 왼쪽 음수 좌표 · 혼합 DPI 경계 클릭",
+      "world": [
+        "W22"
+      ],
+      "personas": [
+        "P2",
+        "P5"
+      ],
+      "pacemaker": [
+        "PM-P1"
+      ],
+      "layers": {
+        "L1": "주 모니터 (0,0, 150%) + 왼쪽 보조 모니터 (-2560,0, 250%)",
+        "L2": "프로그램 창을 음수 좌표 모니터에 반쯤 걸침",
+        "L3": "OS 논리 좌표 대 물리 캡처 픽셀 배율 어긋남: 배지 클릭이 허공을 누를 위험",
+        "L4": "물리 픽셀 하나로 두고 절대 입력 좌표로 한 번만 변환",
+        "L5": "보조 모니터의 대상 버튼 정확히 클릭"
+      },
+      "given": "정안인 마우스 직행과 같은 버튼을 P2 · P5 가 배지로 누름 (음수 좌표 · 혼합 DPI)",
+      "expect": [
+        "음수 좌표 혼합 DPI 경계에서 클릭 중심 오차 <= 2 px",
+        "오버레이가 화면 밖으로 사라지는 일 0"
+      ],
+      "sds": [
+        "min_obs_abstain"
+      ],
+      "owners": [
+        {
+          "repo": "premium-discount",
+          "path": "crates/premium-discount-vision-eval/src/blind_world",
+          "test": "bn126_"
+        }
+      ]
+    },
+    {
+      "id": "BN-127",
+      "part": "Wave P · 네이티브 데스크탑 프로그램 (Win32 · WPF · Qt · 한글 .exe) · OS 4계층 포커스",
+      "title": "파일 열기 대화상자 · 형식 필터 때문에 보이지 않는 파일",
+      "world": [
+        "W22"
+      ],
+      "personas": [
+        "P1"
+      ],
+      "pacemaker": [
+        "PM-P2",
+        "PM-P3"
+      ],
+      "layers": {
+        "L1": "Ctrl+O 파일 열기 모달",
+        "L2": "즐겨찾기 트리와 파일 목록 사이 초점 순환",
+        "L3": "형식 드롭다운이 *.xlsx 고정, 원하는 *.csv 가 조용히 안 보임",
+        "L4": "'지금 *.xlsx 만 표시 중' 사실 안내 → '모든 파일(*.*)' 배지 전환",
+        "L5": "대상 파일 열기"
+      },
+      "given": "형식 필터 왕복(모달 서브루프)이 낀 파일 열기 코스를 P1 이 인내 한계 안에 완주",
+      "expect": [
+        "필터 때문에 파일이 없다고 오판해 이탈하는 일 0 (인내 한계 180초 안)",
+        "모달 뒤 초점이 본 창 편집 영역으로 정확히 돌아온다",
+        "모달 왕복을 접어도 코스 해시 · 구간 시간 총합이 같다"
+      ],
+      "sds": [
+        "peek_live_equals_committed"
+      ],
+      "owners": [
+        {
+          "repo": "premium-discount",
+          "path": "crates/premium-discount-vision-eval/src/blind_world",
+          "test": "bn127_"
+        }
+      ]
+    },
+    {
+      "id": "BN-128",
+      "part": "Wave P · 네이티브 데스크탑 프로그램 (Win32 · WPF · Qt · 한글 .exe) · OS 4계층 포커스",
+      "title": "긴 보고서 입력 중 최상위 팝업의 초점 탈취",
+      "world": [
+        "W22"
+      ],
+      "personas": [
+        "P1",
+        "P2"
+      ],
+      "pacemaker": [
+        "PM-P5"
+      ],
+      "layers": {
+        "L1": "워드프로세서에서 긴 보고서 빠르게 입력",
+        "L2": "백그라운드 메신저 · 백신 업데이터가 HWND_TOPMOST 로 떠 OS 초점을 가져감",
+        "L3": "모르고 Space · Enter → '지금 재부팅 · 업데이트' 위험",
+        "L4": "초점 점프 감지 → 입력 붙잡기 + '외부 팝업이 초점을 가져감' 경고",
+        "L5": "팝업 닫고 원래 캐럿 복원"
+      },
+      "given": "순항하던 입력(A~C) 끝에서 팝업 하나가 병목(D)이 되는 코스를 P1 · P2 가 통과",
+      "expect": [
+        "비활성 초점 탈취로 인한 오클릭 0",
+        "원래 문서 줄 · 칸 복원 100%",
+        "병목 D 에만 감점, 순항 0.0"
+      ],
+      "sds": [
+        "peek_live_equals_committed"
+      ],
+      "owners": [
+        {
+          "repo": "premium-discount",
+          "path": "crates/premium-discount-vision-eval/src/blind_world",
+          "test": "bn128_"
+        }
+      ]
     }
   ]
 }

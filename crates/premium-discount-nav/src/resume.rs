@@ -188,6 +188,8 @@ pub struct PrivacyStateMachine {
     receipt_memory: Option<(SurfaceSignature, String)>,
     /// 잠금 전 체크포인트의 (`cc`, 잠근 시각)
     bridge: Option<(String, i64)>,
+    /// 마지막으로 캡처한(Normal) 확인의 `cc`: 잠금 전 체크포인트를 낸 앱 · 사이트
+    last_capture_cc: Option<String>,
     frozen_spans: Vec<(i64, i64)>,
     frozen_since: Option<i64>,
     /// 이번 확인에 쓰는 다리 유지 시간 (`bridge_ttl_ms` × 개인 속도)
@@ -208,6 +210,7 @@ impl Default for PrivacyStateMachine {
             finish_emitted: false,
             receipt_memory: None,
             bridge: None,
+            last_capture_cc: None,
             frozen_spans: Vec::new(),
             frozen_since: None,
             active_ttl_ms: BRIDGE_TTL_MS,
@@ -375,7 +378,10 @@ impl PrivacyStateMachine {
         let now = probe.now_ms;
         if let Some(trigger) = probe.unoccluded_trigger {
             self.finish_emitted = false;
-            self.bridge = Some((probe.active_cc.clone(), now));
+            // 다리는 잠금 전 체크포인트를 낸 앱 · 사이트에 건다: 잠금을 건 확인의 앞 창은 그 앱이 띄운 확인 창(사용자 계정 컨트롤 ·
+            // 자격 증명 · 결제 오버레이)일 수 있다. 그 앱으로 돌아와 풀리면 잇는다. 앞서 캡처한 확인이 없으면 이 확인의 `cc`
+            let cc = self.last_capture_cc.take().filter(|c| !c.is_empty()).unwrap_or_else(|| probe.active_cc.clone());
+            self.bridge = Some((cc, now));
             return PrivacyPhase::Locked {
                 since_ms: now,
                 trigger,
@@ -398,6 +404,7 @@ impl PrivacyStateMachine {
             // 그 창이 다른 페이지로 옮겼다: 영수증을 떠났다
             self.receipt_memory = None;
         }
+        self.last_capture_cc = Some(probe.active_cc.clone());
         PrivacyPhase::Normal
     }
 
@@ -744,6 +751,34 @@ mod tests {
         assert!(!m.step(&probe(BRIDGE_TTL_MS, login, Some(PrivacyTrigger::TreeSensitiveField))).bridge_broken);
         assert!(m.step(&probe(BRIDGE_TTL_MS + 500, login, Some(PrivacyTrigger::TreeSensitiveField))).bridge_broken);
         assert!(!resume(&mut m, BRIDGE_TTL_MS + 1_000, "shop.example"), "한 번만 알린다");
+    }
+
+    #[test]
+    fn a_prompt_the_app_raised_does_not_take_the_bridge_away_from_that_app() {
+        let (setup, prompt) = (SurfaceSignature::new(0x0A, "setup"), SurfaceSignature::new(0x0B, "prompt"));
+        let at = |t: i64, cc: &str, s: SurfaceSignature, trig: Option<PrivacyTrigger>| ZeroPixelProbe { active_cc: cc.into(), ..probe(t, s, trig) };
+        let mut m = PrivacyStateMachine::new();
+        let mut broken = false;
+        for t in (0..=2_000).step_by(500) {
+            broken |= m.step(&at(t, "setup.exe", setup, None)).bridge_broken;
+        }
+        // the elevation prompt is the foreground window when the lock starts, and for the 9 s it is up
+        for t in (2_500..=11_000).step_by(500) {
+            broken |= m.step(&at(t, "consent.exe", prompt, Some(PrivacyTrigger::OverlayPaymentWindow))).bridge_broken;
+        }
+        let mut resumed = false;
+        for t in (11_500..=16_000).step_by(500) {
+            let out = m.step(&at(t, "setup.exe", setup, None));
+            broken |= out.bridge_broken;
+            resumed |= out.trigger_sensor_reprime;
+        }
+        assert!(resumed && !broken, "back in the installer: its checkpoints carry on");
+        // a lock that starts in another app still breaks the bridge when the user carries on there
+        let mut m = PrivacyStateMachine::new();
+        m.step(&at(0, "shop.example", setup, None));
+        m.step(&at(500, "bank.example", prompt, Some(PrivacyTrigger::TreeSensitiveField)));
+        let broke = (1_000..=5_000).step_by(500).any(|t| m.step(&at(t, "bank.example", prompt, None)).bridge_broken);
+        assert!(broke);
     }
 
     #[test]

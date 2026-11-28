@@ -97,6 +97,62 @@ impl PxRect {
     }
 }
 
+impl PxRect {
+    /// `self`(창 · 프레임, 물리 픽셀) 기준 0..1 정규화 점 → 물리 픽셀 점 (반올림). [`PxRect::normalized_in`] 의 역방향: 번호 배지의
+    /// 중심을 누를 자리다. 주 모니터의 왼쪽 · 위 모니터(음수 좌표)에서도 같고, 0..1 밖은 프레임 가장자리로 자른다
+    pub fn point_at(self, nx: f32, ny: f32) -> (i32, i32) {
+        let x = self.left as f64 + f64::from(nx.clamp(0.0, 1.0)) * self.width() as f64;
+        let y = self.top as f64 + f64::from(ny.clamp(0.0, 1.0)) * self.height() as f64;
+        (x.round() as i32, y.round() as i32)
+    }
+}
+
+/// 물리 픽셀 점 → `SendInput` 절대 좌표 (`MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK`: 가상 데스크톱 전체가 0..=65535).
+/// 캡처 · 배지 · 클릭을 모두 물리 픽셀 하나로 두고 이 한 번만 바꾸므로, 모니터마다 배율이 달라도(150 % 옆 250 %) 배율을 두 번
+/// 곱하거나 빼먹지 않는다
+pub fn absolute_input_coords(point: (i32, i32), virtual_desktop: PxRect) -> (i32, i32) {
+    let w = (virtual_desktop.width() - 1).max(1) as f64;
+    let h = (virtual_desktop.height() - 1).max(1) as f64;
+    let ax = ((point.0 as i64 - virtual_desktop.left as i64) as f64 * 65_535.0 / w).round();
+    let ay = ((point.1 as i64 - virtual_desktop.top as i64) as f64 * 65_535.0 / h).round();
+    (ax.clamp(0.0, 65_535.0) as i32, ay.clamp(0.0, 65_535.0) as i32)
+}
+
+/// [`absolute_input_coords`] 의 역방향 (OS 가 절대 좌표를 떨어뜨릴 물리 픽셀)
+pub fn from_absolute_input(abs: (i32, i32), virtual_desktop: PxRect) -> (i32, i32) {
+    let w = (virtual_desktop.width() - 1).max(1) as f64;
+    let h = (virtual_desktop.height() - 1).max(1) as f64;
+    let x = virtual_desktop.left as f64 + f64::from(abs.0) * w / 65_535.0;
+    let y = virtual_desktop.top as f64 + f64::from(abs.1) * h / 65_535.0;
+    (x.round() as i32, y.round() as i32)
+}
+
+/// 앞 창이 바뀌기 전 사용자의 마지막 입력 종류 (호스트가 저수준 입력 훅에서 가린다)
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum LastInput {
+    /// 편집 칸에 글자 · 공백 · 지움 · 줄바꿈을 쳤다. 다른 프로그램을 앞으로 부르지 않는다
+    Typing,
+    /// 단추 · 링크를 눌렀다 (Enter · Space · 클릭). 다른 프로그램을 띄울 수 있다
+    Activation,
+    /// Alt+Tab · Win · 작업 표시줄 · 다른 창 클릭: 사용자가 초점을 옮겼다
+    FocusGesture,
+}
+
+/// 사용자의 누름 · 초점 옮김 뒤 이 안에 앞 창이 바뀌면 사용자가 바꾼 것으로 본다
+pub const FOCUS_THEFT_GUARD_MS: i64 = 1_500;
+
+/// 입력하던 창의 초점을 다른 프로세스 창이 빼앗았는가 (메신저 · 백신 업데이트 팝업). 앞 창이 다른 프로세스로 바뀌었고, 그
+/// 직전 [`FOCUS_THEFT_GUARD_MS`] 안에 사용자가 누르거나 초점을 옮기지 않았으면 빼앗긴 것이다. 타자 중이었든 멈춰 읽던
+/// 중이었든 같다 (멈춘 뒤 뜬 팝업도 다음 Space · Enter 를 받는다). 최상위 창인지는 보지 않는다. 참이면 호스트는 들어오는
+/// 키를 붙잡고 알린다
+pub fn focus_stolen(prev_pid: u32, cur_pid: u32, last: Option<LastInput>, ms_since_last_input: i64) -> bool {
+    if prev_pid == cur_pid {
+        return false;
+    }
+    let user_moved = matches!(last, Some(LastInput::Activation | LastInput::FocusGesture)) && (0..=FOCUS_THEFT_GUARD_MS).contains(&ms_since_last_input);
+    !user_moved
+}
+
 impl From<(i32, i32, i32, i32)> for PxRect {
     /// `(left, top, right, bottom)`
     fn from((left, top, right, bottom): (i32, i32, i32, i32)) -> PxRect {
@@ -376,6 +432,38 @@ mod tests {
     use std::path::PathBuf;
 
     const MONITOR: PxRect = PxRect::new(0, 0, 1920, 1080);
+
+    #[test]
+    fn a_badge_on_a_negative_mixed_dpi_monitor_is_clicked_within_two_pixels() {
+        // secondary 2560 x 1440 at 250 % left of the primary 1920 x 1080 at 150 %: one physical virtual desktop
+        let desktop = PxRect::new(-2560, 0, 1920, 1440);
+        // a window dragged half onto the secondary
+        let frame = PxRect::new(-1200, 200, 800, 1000);
+        for (nx, ny) in [(0.30f32, 0.525f32), (0.02, 0.98), (0.75, 0.10), (0.5, 0.5)] {
+            let (px, py) = frame.point_at(nx, ny);
+            let want = (frame.left as f64 + f64::from(nx) * 2000.0, frame.top as f64 + f64::from(ny) * 800.0);
+            assert!((f64::from(px) - want.0).abs() <= 0.5 && (f64::from(py) - want.1).abs() <= 0.5);
+            let back = from_absolute_input(absolute_input_coords((px, py), desktop), desktop);
+            assert!((back.0 - px).abs() <= 2 && (back.1 - py).abs() <= 2, "{nx},{ny}: {back:?} vs {px},{py}");
+        }
+        // normalized_in and point_at are inverse on the frame
+        let badge = PxRect::new(-700, 600, -500, 640);
+        let (x, y, w, h) = badge.normalized_in(frame).unwrap();
+        assert_eq!(frame.point_at(x + w / 2.0, y + h / 2.0), (-600, 620));
+        // outside the frame clamps to its edge
+        assert_eq!(frame.point_at(1.4, -0.2), (800, 200));
+    }
+
+    #[test]
+    fn a_popup_of_another_process_steals_focus_unless_the_user_moved_it() {
+        assert!(focus_stolen(10, 77, Some(LastInput::Typing), 300), "while typing");
+        assert!(focus_stolen(10, 77, Some(LastInput::Typing), 4_000), "after a pause to read back");
+        assert!(focus_stolen(10, 77, None, 0), "nothing pressed yet");
+        assert!(!focus_stolen(10, 10, Some(LastInput::Typing), 300), "the same program");
+        assert!(!focus_stolen(10, 77, Some(LastInput::FocusGesture), 300), "Alt+Tab");
+        assert!(!focus_stolen(10, 77, Some(LastInput::Activation), 900), "a link that opened another program");
+        assert!(focus_stolen(10, 77, Some(LastInput::Activation), 6_000), "a press long before the popup");
+    }
 
     fn win(pid: u32, exe: &str, title: &str, rect: PxRect) -> VisibleWindowEntry {
         VisibleWindowEntry {

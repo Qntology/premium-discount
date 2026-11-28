@@ -7,6 +7,7 @@
 //! * [`layer`] – 확장 창 스타일(`WS_EX_*`) 비트, 불투명도(알파), 프레임 간격. raon-zena `zena-core::window` 에서 가져왔고,
 //!   그쪽 타입(`WindowLayerMode` · `ReactionLevel`) 대신 [`LayerFlags`] · [`Activity`] 를 받는다.
 //! * [`dock`] – 끌어 둔 창이 제자리(작업 영역 오른쪽 아래)로 돌아가는 0.45초 움직임 (cubic ease-out).
+//!   제자리가 캐럿 · 확대 중인 곳을 가리면 비켜 선 모서리 ([`dock_clear_of`]).
 //! * [`identify`] – 점 아래 창([`window_at`])과 앞 창([`foreground_window`])의 프로세스 · 실행 파일 · 제목, 그리고
 //!   캡처 모니터와 겹치는 보이는 창 모두([`visible_windows_intersecting`], Z 순서 위부터).
 //!   Windows 에서 `win32` 기능(기본으로 켜짐)일 때만 실제로 찾고, 그 밖에는 늘 `None` · 빈 목록이다.
@@ -34,7 +35,7 @@ pub mod layer;
 pub mod stage;
 pub mod surface;
 
-pub use dock::{dock_step, ease_out_cubic, DOCK_DURATION};
+pub use dock::{dock_clear_of, dock_step, ease_out_cubic, DOCK_DURATION};
 pub use identify::{
     exclude_self, foreground_window, visible_windows_intersecting, window_at, VisibleWindowEntry,
     WindowInfo,
@@ -50,6 +51,6 @@ pub use stage::{
     WorkArea, DOCK_MARGIN, DRAG_THRESHOLD, STAGE_SIZE,
 };
 pub use surface::{
-    assess_surfaces, classify_window, covered_by, sensitive_title, OsSurfaceVerdict, PxRect,
-    SurfaceHit, SurfaceSignal, WDA_EXCLUDEFROMCAPTURE, WDA_MONITOR, WDA_NONE,
+    absolute_input_coords, assess_surfaces, classify_window, covered_by, focus_stolen, from_absolute_input, sensitive_title,
+    LastInput, OsSurfaceVerdict, PxRect, SurfaceHit, SurfaceSignal, FOCUS_THEFT_GUARD_MS, WDA_EXCLUDEFROMCAPTURE, WDA_MONITOR, WDA_NONE,
 };

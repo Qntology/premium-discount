@@ -223,9 +223,19 @@ fn merge_with(candidates: Vec<Region>, iou: f32, contain: Option<f32>) -> Vec<Re
     });
     let mut kept: Vec<usize> = Vec::new();
     let mut changed = vec![false; candidates.len()];
+    // 이름 없는 트리 영역이 물려받은 비전 후보 (owner-drawn 트리 · 직접 그린 목록: UIA 가 역할만 주고 이름은 비운다)
+    let mut named_by: Vec<Option<usize>> = vec![None; candidates.len()];
     for i in order {
         let c = &candidates[i];
         let overlap: Vec<usize> = kept.iter().copied().filter(|&k| candidates[k].rect.iou(&c.rect) >= iou).collect();
+        // 같은 자리를 비전이 읽은 이름이 있으면, 이름 없는 트리 영역이 그 이름을 받는다 (비전은 점수 높은 것부터 온다)
+        if c.source == Source::Vision && !c.name.trim().is_empty() {
+            for &k in &overlap {
+                if candidates[k].source == Source::Tree && candidates[k].name.trim().is_empty() && named_by[k].is_none() {
+                    named_by[k] = Some(i);
+                }
+            }
+        }
         // 이벤트는 트리 · 비전 다음에 오므로 이때 남은 영역은 모두 정해져 있다
         let parent = contain.filter(|_| overlap.is_empty() && c.source == Source::Event).and_then(|contain| {
             kept.iter()
@@ -249,6 +259,9 @@ fn merge_with(candidates: Vec<Region>, iou: f32, contain: Option<f32>) -> Vec<Re
         .map(|i| {
             let mut r = candidates[i].clone();
             r.changed = changed[i];
+            if let Some(v) = named_by[i] {
+                r.name = candidates[v].name.clone();
+            }
             if r.source == Source::Event {
                 r.role = Role::Other;
             }
@@ -291,6 +304,28 @@ mod tests {
         assert_eq!(out[1].anchor, lone_vision.anchor);
         assert!(!out[1].changed);
         assert_eq!((out[2].anchor.as_str(), out[2].role, out[2].changed), ("roi:1", Role::Other, true));
+    }
+
+    #[test]
+    fn a_nameless_tree_item_takes_the_name_vision_read_at_the_same_place() {
+        // owner-drawn tree: UIA gives the item and its role, but no Name
+        let item = region("tree>item[3]", Role::Menu, " ", (0.02, 0.30, 0.25, 0.04), Source::Tree);
+        let mut read = region("cell:2,9", Role::Text, "▶ 둘째 묶음 (접힘)", (0.03, 0.30, 0.24, 0.04), Source::Vision);
+        read.score = 0.7;
+        let mut weaker = region("cell:2,10", Role::Text, "둘째 묶", (0.02, 0.30, 0.24, 0.04), Source::Vision);
+        weaker.score = 0.3;
+        let named = region("tree>item[4]", Role::Menu, "셋째 묶음", (0.02, 0.36, 0.25, 0.04), Source::Tree);
+        let over_named = region("cell:2,11", Role::Text, "셋째 묶음 (펼침)", (0.02, 0.36, 0.25, 0.04), Source::Vision);
+        let out = merge(vec![weaker, item, read, named, over_named], MERGE_IOU);
+        assert_eq!(out.len(), 2, "{out:#?}");
+        assert_eq!((out[0].anchor.as_str(), out[0].role, out[0].source), ("tree>item[3]", Role::Menu, Source::Tree));
+        assert_eq!(out[0].name, "▶ 둘째 묶음 (접힘)", "the surer reading");
+        assert_eq!(out[1].name, "셋째 묶음", "a name the tree gave stays");
+        // on a privacy screen vision is dropped first: nothing to take
+        let mut pw = region("form>input#pw", Role::Input, "", (0.3, 0.4, 0.4, 0.05), Source::Tree);
+        pw.sensitive = true;
+        let ink = region("cell:5,5", Role::Text, "읽은 글자", (0.3, 0.4, 0.4, 0.05), Source::Vision);
+        assert_eq!(merge(vec![pw, ink], MERGE_IOU)[0].name, "");
     }
 
     #[test]
