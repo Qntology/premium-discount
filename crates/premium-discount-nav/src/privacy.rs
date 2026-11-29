@@ -24,13 +24,16 @@ const PRIVATE_DIGITS: usize = 4;
 /// 이 말 바로 앞뒤의 2 ~ 3자리 숫자는 보안코드로 본다
 const SECURITY_CODE_WORDS: [&str; 5] = ["cvc", "cvv", "otp", "인증번호", "보안코드"];
 
-/// 이름에서 개인정보로 보이는 낱말을 뺀다: 이메일, 숫자가 네 개 이상 든 낱말, 보안코드 말(CVC · CVV · OTP · 인증번호 ·
+/// 이름에서 보이지 않는 글자(양방향 제어 · 폭 없는 글자 · 제어 문자)와 개인정보로 보이는 낱말을 뺀다: 이메일, 숫자가 네 개 이상 든 낱말, 보안코드 말(CVC · CVV · OTP · 인증번호 ·
 /// 보안코드) 바로 앞뒤 · 거기 붙은 2 ~ 3자리 숫자, 시드 구문(BIP-39 단어표 낱말 12개 이상, premium-discount-identity).
 /// 숫자 사이 `/` 앞뒤의 공백은 먼저 붙인다: 띄어 쓴 카드 유효기간(`12 / 25`)도 숫자 네 개짜리 낱말이 되어 빠진다.
 /// 남은 낱말을 공백 하나로 잇고 [`NAME_MAX_CHARS`] 글자에서 자른다. 연도 · 가격처럼 숫자가 긴 낱말도 함께 빠진다
 /// (거르는 쪽으로 기운다).
 pub fn scrub_name(name: &str) -> String {
-    let mut text = join_digit_slashes(name);
+    // 양방향 제어(U+202A ~ U+202E · U+2066 ~ U+2069) · 폭 없는 글자 · 제어 문자는 먼저 뺀다: 낭독 · 점자 · 배지 목록의 이름이
+    // 뒤집히거나("U+202E" 로 거꾸로 보이게 쓴 시청자 이름) 보이지 않는 글자로 다른 이름을 흉내 내지 않게
+    let visible: String = name.chars().map(|c| if c == '\t' || c == '\n' || c == '\r' { ' ' } else { c }).filter(|c| !invisible(*c)).collect();
+    let mut text = join_digit_slashes(&visible);
     redact_seed_phrases(&mut text, " ");
     let words: Vec<&str> = text.split_whitespace().collect();
     let kept: Vec<&str> = words.iter().enumerate().filter(|(i, w)| !looks_private(w) && !near_security_code(&words, *i)).map(|(_, w)| *w).collect();
@@ -698,6 +701,15 @@ pub fn secret_zones(regions: &[Region]) -> Vec<InlineRedactionZone> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn names_lose_bidi_controls_and_zero_width_characters() {
+        // a viewer name written backwards with U+202E, and a look-alike with a zero-width joiner, read as plain text
+        assert_eq!(scrub_name("\u{202E}nimda\u{202C} 님의 후원"), "nimda 님의 후원");
+        assert_eq!(scrub_name("관\u{200D}리자"), "관리자");
+        assert_eq!(scrub_name("방송\t종료"), "방송 종료");
+        assert!(!scrub_name("\u{2066}채팅\u{2069} 차단").chars().any(|c| ('\u{2066}'..='\u{2069}').contains(&c)));
+    }
 
     #[test]
     fn a_credential_line_is_masked_inline_and_a_credential_table_locks_the_screen() {

@@ -26,6 +26,7 @@ pub mod matrix;
 pub mod moments;
 pub mod perforate;
 pub mod scope;
+pub mod signal;
 pub mod stats;
 pub mod temporal;
 

@@ -70,7 +70,7 @@ pub use privacy::{
     PrivacyTrigger, RedactionKind, NAME_MAX_CHARS,
 };
 pub use region::{
-    above_layer, indent_tree, inside_modal, merge, tree_pixel_divergence, Divergence, merge_absorbing, obscured_ratio, sensitive_screen, unobscure_scroll, unobscure_scroll_x, IndentNode, Rect, Region,
+    above_layer, indent_tree, inside_modal, lit_states, merge, tree_pixel_divergence, Divergence, LIT_ALL_OFF, LIT_ALL_ON, LIT_GAP, merge_absorbing, obscured_ratio, sensitive_screen, unobscure_scroll, unobscure_scroll_x, IndentNode, Rect, Region,
     Role, Source, CONTAIN_ABSORB, LAYER_BLOCKS, MERGE_IOU,
 };
 pub use resume::{

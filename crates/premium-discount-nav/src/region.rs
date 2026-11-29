@@ -473,6 +473,42 @@ fn merge_with(candidates: Vec<Region>, iou: f32, contain: Option<f32>) -> Vec<Re
         .collect()
 }
 
+/// 색 틈이 이만큼 이상 벌어지면 켜짐 · 꺼짐 두 무리로 나눈다 ([`lit_states`])
+pub const LIT_GAP: f32 = 0.12;
+/// 틈이 없을 때 점수가 모두 이 아래면 모두 꺼짐, [`LIT_ALL_ON`] 위면 모두 켜짐
+pub const LIT_ALL_OFF: f32 = 0.25;
+pub const LIT_ALL_ON: f32 = 0.55;
+
+/// 켜짐을 색으로만 보이는 토글(가상 오디오 믹서의 버스 A1 · A2 · B1, 커스텀 스킨의 점등 버튼)의 상태. 버튼마다 비전이 고른 평균색을
+/// 넘긴다. 점수는 밝기 × (1 + 채도) / 2 (HSV) 이고, 같은 무리 안에서 가장 크게 벌어진 틈이 [`LIT_GAP`] 이상이면 그 틈 위가 켜짐이다.
+/// 틈이 없으면 모두 같은 상태로 보되, 점수가 [`LIT_ALL_OFF`] · [`LIT_ALL_ON`] 사이면 판정하지 않는다(None: 되묻는다)
+pub fn lit_states(colors: &[[u8; 3]]) -> Option<Vec<bool>> {
+    let score = |c: &[u8; 3]| {
+        let mx = f32::from(*c.iter().max().unwrap_or(&0));
+        let mn = f32::from(*c.iter().min().unwrap_or(&0));
+        let sat = if mx > 0.0 { (mx - mn) / mx } else { 0.0 };
+        mx / 255.0 * (1.0 + sat) / 2.0
+    };
+    let s: Vec<f32> = colors.iter().map(score).collect();
+    let mut sorted = s.clone();
+    sorted.sort_by(f32::total_cmp);
+    let (Some(&lo), Some(&hi)) = (sorted.first(), sorted.last()) else {
+        return Some(Vec::new());
+    };
+    let (gap, at) = sorted.windows(2).map(|w| w[1] - w[0]).enumerate().fold((0.0f32, 0usize), |(g, a), (i, d)| if d > g { (d, i) } else { (g, a) });
+    if gap >= LIT_GAP {
+        let cut = (sorted[at] + sorted[at + 1]) / 2.0;
+        return Some(s.iter().map(|v| *v > cut).collect());
+    }
+    if hi < LIT_ALL_OFF {
+        Some(vec![false; s.len()])
+    } else if lo > LIT_ALL_ON {
+        Some(vec![true; s.len()])
+    } else {
+        None
+    }
+}
+
 /// 트리와 화면 픽셀이 어긋난 후보 ([`tree_pixel_divergence`], 후보 목록의 번호)
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Divergence {
@@ -519,6 +555,21 @@ pub fn tree_pixel_divergence(regions: &[Region], scanned: &Rect, iou: f32) -> Di
 mod tests {
     use super::*;
     use crate::testing::region;
+
+    #[test]
+    fn colour_only_toggles_are_read_per_skin() {
+        // three skins: green on dark gray, orange on dull orange, white on dark gray (no saturation at all)
+        let skins: [([u8; 3], [u8; 3]); 3] = [([60, 200, 90], [60, 60, 64]), ([230, 140, 30], [90, 70, 50]), ([240, 240, 240], [70, 70, 70])];
+        let states = [true, false, true, false, false, true, true, false, true];
+        for (on, off) in skins {
+            let colors: Vec<[u8; 3]> = states.iter().map(|&s| if s { on } else { off }).collect();
+            assert_eq!(lit_states(&colors), Some(states.to_vec()), "{on:?} / {off:?}");
+        }
+        // one state only: all dark is all off, all bright is all on, a muddle in between is not judged
+        assert_eq!(lit_states(&[[50, 50, 55]; 3]), Some(vec![false; 3]));
+        assert_eq!(lit_states(&[[60, 210, 90]; 3]), Some(vec![true; 3]));
+        assert_eq!(lit_states(&[[110, 100, 90], [120, 110, 100], [115, 105, 95]]), None);
+    }
 
     #[test]
     fn a_nested_frame_maps_out_and_tree_pixel_divergence_finds_ghosts_and_silent_overlays() {

@@ -275,6 +275,9 @@ pub const MESSENGER_PROCESSES: &[&str] = &[
     "teams.exe",
     "whatsapp.exe",
     "signal.exe",
+    "kakaowork.exe",
+    "nateon.exe",
+    "lineworks.exe",
 ];
 
 /// 창 제목에 [`SENSITIVE_TITLE_WORDS`] 의 낱말이 있는가
@@ -446,10 +449,81 @@ pub fn assess_surfaces(windows: &[VisibleWindowEntry], capture: PxRect) -> OsSur
     verdict
 }
 
+
+/// 송출(방송 · 화면 공유)할 화면에서 남에게 보이면 안 되는 창의 종류 ([`broadcast_exposure`])
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ExposureKind {
+    /// 로컬 안내에서도 화면을 잠그는 표면 신호 (캡처 금지 · 결제 · 인증 · 민감 제목)
+    Locked(SurfaceSignal),
+    /// 메신저 창: 크기 · 자리와 상관없이 대화가 그대로 나간다 (로컬 안내는 구석의 미리보기만 가린다)
+    Messenger,
+    /// 은행 · 증권 · 카드 같은 금융 화면 ([`FINANCIAL_TITLE_WORDS`]). 로컬 안내에서는 잠그지 않는다: 잔액을 읽어 주는 것은 돕는 일이다
+    Financial,
+    /// 알림 토스트
+    Toast,
+}
+
+/// 송출 전 점검에 걸린 창 하나 (창 제목은 담지 않는다)
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Exposure {
+    pub hwnd: isize,
+    pub pid: u32,
+    pub kind: ExposureKind,
+}
+
+/// 창 제목(소문자)에 이 말이 있으면 금융 화면이다. 송출 전 점검만 본다
+pub const FINANCIAL_TITLE_WORDS: &[&str] = &["인터넷뱅킹", "뱅킹", "계좌 조회", "계좌이체", "증권", "카드 이용내역", "online banking", "banking", "brokerage"];
+
+/// 송출할 화면 `capture`(물리 픽셀)에 보이는 창 가운데 남에게 보이면 안 되는 것 (Z 순서 위부터). 로컬 안내의 판정
+/// ([`classify_window`])에 더해, 송출에서는 메신저 창 전체와 금융 화면도 노출이다. 비어 있으면 그 화면을 내보내도 된다
+pub fn broadcast_exposure(windows: &[VisibleWindowEntry], capture: PxRect) -> Vec<Exposure> {
+    windows
+        .iter()
+        .filter(|w| w.rect.intersects(capture))
+        .filter_map(|w| {
+            let exe = w.info.exe_name.as_deref().unwrap_or("").to_ascii_lowercase();
+            let title = w.info.title.to_lowercase();
+            let kind = match classify_window(w, capture) {
+                Some(SurfaceSignal::NotificationToast) => Some(ExposureKind::Toast),
+                Some(signal) => Some(ExposureKind::Locked(signal)),
+                None if MESSENGER_PROCESSES.contains(&exe.as_str()) => Some(ExposureKind::Messenger),
+                None if FINANCIAL_TITLE_WORDS.iter().any(|t| title.contains(t)) => Some(ExposureKind::Financial),
+                None => None,
+            };
+            kind.map(|kind| Exposure { hwnd: w.info.hwnd, pid: w.info.pid, kind })
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::identify::WindowInfo;
+
+    #[test]
+    fn a_broadcast_probe_flags_messenger_and_banking_windows_on_the_chosen_display() {
+        let win = |hwnd: isize, exe: &str, title: &str, rect: PxRect, ex_style: u32| VisibleWindowEntry {
+            info: WindowInfo { hwnd, pid: hwnd as u32, exe_path: None, exe_name: Some(exe.into()), title: title.into() },
+            class_name: "Chrome_WidgetWin_1".into(),
+            rect,
+            ex_style,
+            display_affinity: WDA_NONE,
+        };
+        let (display1, display2) = (PxRect::new(0, 0, 2560, 1440), PxRect::new(2560, 0, 4480, 1080));
+        let windows = vec![
+            win(1, "chrome.exe", "발표 슬라이드 - Chrome", PxRect::new(0, 0, 2560, 1392), 0),
+            win(2, "chrome.exe", "KB국민은행 인터넷뱅킹 - Chrome", PxRect::new(2560, 0, 3800, 1040), 0),
+            win(3, "slack.exe", "사내 공지 | Slack", PxRect::new(3200, 100, 4480, 1000), 0),
+            win(4, "chrome.exe", "로그인 - 비밀번호 재설정 - Chrome", PxRect::new(2600, 600, 3400, 1000), 0),
+        ];
+        let kinds: Vec<(isize, ExposureKind)> = broadcast_exposure(&windows, display2).into_iter().map(|e| (e.hwnd, e.kind)).collect();
+        assert_eq!(kinds, vec![(2, ExposureKind::Financial), (3, ExposureKind::Messenger), (4, ExposureKind::Locked(SurfaceSignal::SensitiveTitle))]);
+        // the presentation display, and a capture of the presentation window alone, expose nothing
+        assert!(broadcast_exposure(&windows[..1], display1).is_empty());
+        assert!(broadcast_exposure(&windows, PxRect::new(0, 0, 2560, 1392)).is_empty());
+        // local assistance does not lock the banking or the messenger window (it only reads the screen to its user)
+        assert!(classify_window(&windows[1], display2).is_none() && classify_window(&windows[2], display2).is_none());
+    }
     use crate::layer::{WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT};
     use std::path::PathBuf;
 
