@@ -64,19 +64,20 @@ pub use portfolio::{
     PROTECTED_ACCESSIBLE_TRAITS, QUOTA_ACCESSIBLE, QUOTA_ELITE, QUOTA_ENTRY, QUOTA_POPULAR, TIME_TOKEN, VERSION_TOKEN,
 };
 pub use privacy::{
-    check_clipboard, evaluate_privacy, evaluate_privacy_inline, privacy_triggers, scrub_anchor, scrub_name, split_pin_fields, virtual_keypad, ClipboardCheck, InlineRedactionZone,
+    check_clipboard, evaluate_privacy, evaluate_privacy_inline, privacy_triggers, scrub_anchor, scrub_name, secret_spans, secret_zones, split_pin_fields, virtual_keypad, ClipboardCheck,
+    InlineRedactionZone, CREDENTIAL_TABLE_MIN,
     PrivacyProbeInput, PrivacyShield,
     PrivacyTrigger, RedactionKind, NAME_MAX_CHARS,
 };
 pub use region::{
-    above_layer, indent_tree, inside_modal, merge, merge_absorbing, obscured_ratio, sensitive_screen, unobscure_scroll, unobscure_scroll_x, IndentNode, Rect, Region,
+    above_layer, indent_tree, inside_modal, merge, tree_pixel_divergence, Divergence, merge_absorbing, obscured_ratio, sensitive_screen, unobscure_scroll, unobscure_scroll_x, IndentNode, Rect, Region,
     Role, Source, CONTAIN_ABSORB, LAYER_BLOCKS, MERGE_IOU,
 };
 pub use resume::{
     frozen_overlap_ms, merge_frozen_spans, payment_route, receipt_finish_page, receipt_route, PrivacyPhase, PrivacyStateMachine, PrivacyTransitionCue, ResumeStepOutcome, StepContext,
     SurfaceSignature, ZeroPixelProbe, BRIDGE_TTL_MS, GRACE_MS, GRACE_TICKS, POST_PAYMENT_ARM_MS,
 };
-pub use speech::{CoalesceOutcome, SpeechChunkMerger, SpeechCoalescer, SPEECH_COALESCE_WINDOW_MS};
+pub use speech::{group_repeats, repeat_template, CoalesceOutcome, RepeatGroup, SpeechChunkMerger, SpeechCoalescer, SPEECH_COALESCE_WINDOW_MS};
 pub use trial::{
     checkpoint_id, compute_interaction_traits, contextual_ghost_utility, course_chain, course_hash, dead_end_mark_if_eligible, ghost_utility, ghost_utility_v3, is_course_superseded,
     reduce_course_points, route_marks, route_marks_v2, selection_gesture, shortcut_wins, shortcut_wins_v2, tier, AbandonContext, AccessibilityRoutePrefs, Added, Checkpoint, CheckpointTally,

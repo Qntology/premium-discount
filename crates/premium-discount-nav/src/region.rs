@@ -135,6 +135,12 @@ impl Rect {
         let ((ax, ay), (bx, by)) = (self.center(), other.center());
         (ax - bx).hypot(ay - by)
     }
+
+    /// `frame`(창 기준) 안쪽 화면에서 0 ~ 1 로 잰 사각형을 창 기준으로 옮긴다: iframe · 기기 에뮬레이터 · 원격 화면처럼 줄이거나
+    /// 옮겨 그린 안쪽 화면의 트리 좌표를 배지 · 클릭 자리로. 창 밖은 잘라 낸다
+    pub fn within(&self, frame: &Rect) -> Option<Rect> {
+        Rect::new(frame.x + self.x * frame.w, frame.y + self.y * frame.h, self.w * frame.w, self.h * frame.h)
+    }
 }
 
 /// `target` 의 넓이 중 `covers`(고정 머리 · 바닥 띠, 떠 있는 배너) 아래 든 몫 (0 ~ 1). 덮개끼리 겹쳐도 한 번만 센다 (좌표 압축).
@@ -467,10 +473,76 @@ fn merge_with(candidates: Vec<Region>, iou: f32, contain: Option<f32>) -> Vec<Re
         .collect()
 }
 
+/// 트리와 화면 픽셀이 어긋난 후보 ([`tree_pixel_divergence`], 후보 목록의 번호)
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Divergence {
+    /// 트리에는 있으나 그 자리에 보이는 것이 없는 조작 영역 (opacity 0 · 뒤에 숨은 유령 버튼)
+    pub tree_only: Vec<usize>,
+    /// 화면에는 보이나 트리에 없는 비전 영역 (트리가 알리지 않는 덮개 · 배너)
+    pub pixels_only: Vec<usize>,
+}
+
+/// 트리 후보와 비전 후보를 견준다. 정적 트리 검사로는 못 잡는 어긋남이다:
+///
+/// * 조작 역할(입력 · 버튼 · 링크 · 메뉴)의 트리 영역이 비전이 훑은 범위(`scanned`) 안에 있는데 IoU `iou` 이상인 비전 영역이
+///   없으면 `tree_only`. 본문 · 그림 · 기타는 비전이 따로 잡지 않을 수 있어 보지 않는다.
+/// * 비전 영역이 어떤 트리 영역과도 IoU `iou` 미만이고, 넓이 두 배 안의 트리 영역에도 들지 않으면(포함률 [`CONTAIN_ABSORB`] 미만)
+///   `pixels_only`. 화면 전체를 감싼 큰 트리 영역(본문 · 창)은 품었다고 보지 않는다
+pub fn tree_pixel_divergence(regions: &[Region], scanned: &Rect, iou: f32) -> Divergence {
+    let of = |s: Source| (0..regions.len()).filter(move |&i| regions[i].source == s);
+    let (tree, vision): (Vec<usize>, Vec<usize>) = (of(Source::Tree).collect(), of(Source::Vision).collect());
+    let tree_only = tree
+        .iter()
+        .copied()
+        .filter(|&i| {
+            let r = &regions[i];
+            matches!(r.role, Role::Input | Role::Button | Role::Link | Role::Menu)
+                && r.rect.containment(scanned) >= CONTAIN_ABSORB
+                && !vision.iter().any(|&v| regions[v].rect.iou(&r.rect) >= iou)
+        })
+        .collect();
+    let pixels_only = vision
+        .iter()
+        .copied()
+        .filter(|&v| {
+            let r = &regions[v].rect;
+            !tree.iter().any(|&t| {
+                let tr = &regions[t].rect;
+                tr.iou(r) >= iou || (r.containment(tr) >= CONTAIN_ABSORB && tr.area() <= 2.0 * r.area())
+            })
+        })
+        .collect();
+    Divergence { tree_only, pixels_only }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::testing::region;
+
+    #[test]
+    fn a_nested_frame_maps_out_and_tree_pixel_divergence_finds_ghosts_and_silent_overlays() {
+        // a 390 x 844 emulator drawn at 50 % inside the page: its own 0..1 coordinates map into the window
+        let frame = Rect::new(0.30, 0.10, 0.20, 0.78).unwrap();
+        let inner = Rect::new(0.80, 0.02, 0.15, 0.05).unwrap();
+        let out = inner.within(&frame).unwrap();
+        assert!((out.x - 0.46).abs() < 1e-6 && (out.y - 0.1156).abs() < 1e-6 && (out.w - 0.03).abs() < 1e-6, "{out:?}");
+        // the tree has a pay button the pixels do not show, the pixels show a banner the tree does not have
+        let scanned = Rect::new(0.0, 0.0, 1.0, 1.0).unwrap();
+        let regions = vec![
+            region("main", Role::Text, "본문", (0.0, 0.0, 1.0, 1.0), Source::Tree),
+            region("cart>buy", Role::Button, "구매", (0.70, 0.80, 0.12, 0.05), Source::Tree),
+            region("cart>pay", Role::Button, "결제하기", (0.70, 0.88, 0.12, 0.05), Source::Tree),
+            region("cart>note", Role::Text, "배송 안내", (0.10, 0.80, 0.30, 0.05), Source::Tree),
+            Region { score: 0.8, ..region("v:buy", Role::Button, "", (0.705, 0.80, 0.115, 0.05), Source::Vision) },
+            Region { score: 0.8, ..region("v:banner", Role::Other, "", (0.35, 0.02, 0.30, 0.05), Source::Vision) },
+        ];
+        let d = tree_pixel_divergence(&regions, &scanned, 0.5);
+        assert_eq!(d, Divergence { tree_only: vec![2], pixels_only: vec![5] });
+        // outside what the vision pass scanned nothing is judged
+        let left = Rect::new(0.0, 0.0, 0.5, 1.0).unwrap();
+        assert!(tree_pixel_divergence(&regions, &left, 0.5).tree_only.is_empty());
+    }
 
     #[test]
     fn rects_are_clipped_to_the_window() {

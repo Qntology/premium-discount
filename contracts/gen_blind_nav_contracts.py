@@ -6,7 +6,7 @@
 #
 # 원본: bn.md (Gemini 노트북 "Premium-Discount 시각장애인 다단계 시나리오 조사", BN-01 ~ BN-296, W1 ~ W41) +
 #       페이스메이커 × 시각장애인 × SDS 명세 (PM-P1 ~ PM-P8, 2026-11-29) + 실증 비교 보고서 (관문 통과 확률 근거).
-# 1회차 범위: 데스크탑 · 웹 핵심군 (Wave A, P ~ AC). 이 판은 Wave A (BN-D01 ~ BN-D08) · Wave P (BN-121 ~ BN-128) · Wave Q (BN-129 ~ BN-136) · Wave R (BN-137 ~ BN-144) · Wave S (BN-145 ~ BN-152) · Wave T (BN-153 ~ BN-160) · Wave U (BN-161 ~ BN-168) · Wave V (BN-169 ~ BN-176).
+# 1회차 범위: 데스크탑 · 웹 핵심군 (Wave A, P ~ AC). 이 판은 Wave A (BN-D01 ~ BN-D08) · Wave P (BN-121 ~ BN-128) · Wave Q (BN-129 ~ BN-136) · Wave R (BN-137 ~ BN-144) · Wave S (BN-145 ~ BN-152) · Wave T (BN-153 ~ BN-160) · Wave U (BN-161 ~ BN-168) · Wave V (BN-169 ~ BN-176) · Wave W (BN-177 ~ BN-184).
 # 봉인 보류 과제(BNH)와 그 시드는 이 계약에 넣지 않는다 (최종 봉인에서 한 번, --split holdout --release-seal).
 # 신분번호 자리표시는 "[RRN_REDACTED]" · "[MYNUMBER_REDACTED]" · "[AADHAAR_REDACTED]" 만 쓴다 (숫자 · 별표 가림 금지).
 #
@@ -25,7 +25,7 @@ HARNESS = "crates/premium-discount-vision-eval/src/blind_world"
 GOV_ID_PLACEHOLDERS = ["[RRN_REDACTED]", "[MYNUMBER_REDACTED]", "[AADHAAR_REDACTED]"]
 PACEMAKERS = ["PM-P1", "PM-P2", "PM-P3", "PM-P4", "PM-P5", "PM-P6", "PM-P7", "PM-P8"]
 PERSONAS = ["P1", "P2", "P3", "P4a", "P4b", "P5", "P6", "P7"]
-WORLDS = ["W1", "W2", "W3", "W4", "W5", "W8", "W9", "W22", "W23", "W24", "W25", "W26", "W27"]
+WORLDS = ["W1", "W2", "W3", "W4", "W5", "W8", "W9", "W22", "W23", "W21", "W24", "W25", "W26", "W27", "W28"]
 
 
 def owner(cid):
@@ -617,8 +617,80 @@ def wave_v():
     ]
 
 
+WAVE_W = "Wave W · 브라우저 DevTools · 네트워크 프로파일러 · 접근성 인스펙터 퍼널"
+
+
+def wave_w():
+    return [
+        case("BN-177", WAVE_W, "F12 DevTools 도킹 창 초점 고립 · 40단 DOM 브레드크럼 역추적 · 실시간 변이 번호 고정", ["W28"], ["P1"], ["PM-P2"],
+             {"L1": "웹앱 디버깅을 위해 F12 로 오른쪽 도킹 DevTools 를 연다", "L2": "호스트 웹페이지 가상 커서와 DevTools 탭바 사이에서 Tab 순환이 갇힌다",
+              "L3": "40단 중첩 DOM 트리에서 레이아웃이 깨진 부모 컨테이너를 하단 브레드크럼으로 2홉 거슬러 오른다",
+              "L4": "MutationObserver 실시간 변이로 트리가 접히며 초점이 튀어도 SpokenSlotLock(20s) 으로 말한 번호를 지킨다",
+              "L5": "스타일 속성을 고친 뒤 본 웹페이지로 돌아온다"},
+             "페이지 ↔ DevTools 를 오가며 DOM 을 고치는 왕복",
+             ["호스트 뷰포트 ↔ DevTools 패널 전환 때 번호(초점) 증발 0", "DOM 실시간 변이 중 발화 슬롯 플리커 0"],
+             ["peek_live_equals_committed"]),
+        case("BN-178", WAVE_W, "네트워크 워터폴 <canvas> 타임라인 · CORS 사전 요청 · 인증 토큰 국소 차폐", ["W28"], ["P1", "P3"], ["PM-P5"],
+             {"L1": "Network 탭에서 120개 비동기 API 요청 목록을 훑는다", "L2": "오른쪽 워터폴 지연 막대가 하위 노드 0개인 <canvas> 로만 그려진다",
+              "L3": "OPTIONS /evaluations 사전 요청의 Allow-Origin(tauri://localhost 허용 · https://evil.example 미부여)을 견주는데 요청 머리글에 x-oauth-token 실토큰이 보인다",
+              "L4": "토큰 값 자리만 MarginPolicy::InlineFlat 으로 지우고 405 · 204 상태 코드와 TTFB 병목 요약은 그대로 코칭한다",
+              "L5": "CORS 오설정 원인을 짚는다"},
+             "요청 목록 → 사전 요청 → 원인 정리 코스에서 사전 요청 단계가 단일 병목인 경우",
+             ["인라인 인증 토큰 픽셀 잔존 0 B", "DevTools 창 전체 잠금 없이 주변 머리글 · 상태 코드 판독 100%"],
+             ["peek_live_equals_committed"]),
+        case("BN-179", WAVE_W, "성능 프로파일러 CPU 플레임 차트 <canvas> 병목 함수 추출", ["W28"], ["P1", "P5"], ["PM-P1"],
+             {"L1": "300% 확대와 TTS 를 함께 쓰는 P5 가 Performance 프로파일을 녹화한다",
+              "L2": "수천 개 색띠로 그려진 <canvas> 플레임 차트는 마우스를 올려야 함수명이 보인다",
+              "L3": "확대 패닝 피로로 TTS 전환 드리프트(set_screen_reader_mode(true))가 일어난다",
+              "L4": "자기 시간 비중 상위 병목 다섯을 [깊이 × 점유율 × 함수명] 슬롯으로 답한다", "L5": "병목 소스 줄로 바로 간다"},
+             "마우스로 막대를 하나씩 가리키는 정안인 코스",
+             ["드리프트 전환 때 진자 패닝 마찰 감점 0", "무노드 플레임 차트 상위 병목 함수 특정 100%"],
+             ["peek_live_equals_committed"]),
+        case("BN-180", WAVE_W, "콘솔 초당 50줄 오류 폭주 묶기 · 객체 트리 펼치기", ["W28"], ["P1"], ["PM-P2"],
+             {"L1": "무한 재시도 버그로 콘솔에 초당 50건의 적색 오류가 쏟아져 aria-live 낭독이 마비된다",
+              "L2": "같은 스택 트레이스 반복을 '동일 에러 142회 묶음' 처럼 묶어 진정시킨다",
+              "L3": "중첩 JS 객체(▶ Object)를 펼칠 때 포커스가 맨 아래 프롬프트 줄로 미끄러지는 함정",
+              "L4": "PeekAndReturn 으로 스택을 확인한 뒤 입력 줄로 들어간다", "L5": "디버그 표현식을 실행한다"},
+             "스택을 잠깐 보고 돌아오는 왕복",
+             ["콘솔 폭주로 낭독이 끊기는 일 0", "왕복 기준선 z 오염 0 (peek_live_z_diff < 1e-12)"],
+             ["peek_live_equals_committed"]),
+        case("BN-181", WAVE_W, "디버거 브레이크포인트 정지의 무음 덮개 감지 · 바운스 연타 면책", ["W28"], ["P1", "P2"], ["PM-P5"],
+             {"L1": "웹앱 버튼을 누른 직후 조건부 브레이크포인트에 걸려 화면이 반투명 회색(Paused in debugger)으로 멈췄으나 스크린리더는 말이 없다",
+              "L2": "먹통으로 오인한 손떨림 연타(65 ms 바운스 3회)",
+              "L3": "바운스 연타를 RageClick 에서 면책(AC-01)하고 위쪽 디버거 정지 배너를 감지해 '42번 줄 브레이크포인트에서 대기 중' 을 알린다",
+              "L4": "오른쪽 Scope 변수 값을 묻는다", "L5": "F8 Resume 배지로 이어 간다"},
+             "버튼 → 정지 → 재개 코스에서 정지 구간이 단일 병목인 경우",
+             ["무음 디버거 정지를 먹통으로 오인한 이탈 0", "경직 바운스 감점 0"],
+             ["peek_live_equals_committed"]),
+        case("BN-182", WAVE_W, "Application 저장소 표의 HttpOnly 세션 · JWT 쿠키 노출 자동 잠금", ["W28"], ["P1"], ["PM-P3"],
+             {"L1": "로컬 저장소 캐시 키를 지우러 Application 탭에 들어간다",
+              "L2": "왼쪽 나무에서 Cookies 를 스치자 오른쪽 표에 실서비스 세션 쿠키 · 개인 식별 토큰 평문이 쏟아진다",
+              "L3": "자격 증명 표를 감지해 PrivacyShield::FullLockdown(캡처 중단 + 최근 5초 소급 제로화 + EnteredLockdown 비콘)",
+              "L4": "민감하지 않은 Cache Storage 탭으로 옮긴다", "L5": "3초 + 3클린틱 확인 뒤 코칭을 안전하게 다시 연다"},
+             "캐시 키를 지우는 확정 단계가 있는 코스",
+             ["세션 쿠키 비영 픽셀 잔존 0", "돌아온 첫 프레임 거짓 사건 0 (REPRIME_THRESHOLD_MILLI)"],
+             ["peek_live_equals_committed"]),
+        case("BN-183", WAVE_W, "DevTools 접근성 트리 대 실화면 시각 불일치 교차 감사", ["W21", "W28"], ["P1", "P7"], ["PM-P4"],
+             {"L1": "점자 사용자(P7, 40셀)가 자사 웹페이지 접근성을 감사한다",
+              "L2": "접근성 트리에는 button '결제하기' 가 있으나 CSS opacity: 0 · z-index: -1 로 숨은 유령 노드다",
+              "L3": "트리 정보와 실픽셀 가시성을 견주어 '트리에는 있으나 시각적으로 가려진 불일치 요소' 를 점자 · 음성으로 알린다",
+              "L4": "커서 라우팅 키로 해당 CSS 규칙으로 간다", "L5": "결함을 고친다"},
+             "유령 버튼이 막다른 길로 놓인 결제 코스",
+             ["정적 트리 검사로 못 잡는 시각-트리 괴리 검출 100%", "점자 셀 플리커 0"],
+             ["min_obs_abstain"]),
+        case("BN-184", WAVE_W, "모바일 기기 에뮬레이션(Device Toolbar) 회전 · 스로틀링 좌표 재정합", ["W28"], ["P1"], ["PM-P8"],
+             {"L1": "데스크탑 브라우저 안에서 390×844 모바일 뷰포트 에뮬레이터를 50% 로 줄여 켠다",
+              "L2": "바깥 브라우저 창 좌표와 안쪽 축소 에뮬레이터 좌표가 어긋나고 Slow 3G 지연이 들어온다",
+              "L3": "안쪽 에뮬레이터 틀 기준으로 배지 중심을 되돌려 놓는다", "L4": "가로 모드 회전 버튼을 누르고 다시 그린 배치를 따라간다",
+              "L5": "모바일 햄버거 메뉴 시험을 마친다"},
+             "처음 써 보는 에뮬레이터(콜드스타트)",
+             ["축소 에뮬레이션 뷰포트 안 배지 클릭 오차 <= 2 px", "저속 로딩 스피너 배지 미배정"],
+             ["min_obs_abstain"]),
+    ]
+
+
 def blind_nav_v1():
-    cases = wave_a() + wave_p() + wave_q() + wave_r() + wave_s() + wave_t() + wave_u() + wave_v()
+    cases = wave_a() + wave_p() + wave_q() + wave_r() + wave_s() + wave_t() + wave_u() + wave_v() + wave_w()
     assert len({c["id"] for c in cases}) == len(cases)
     for pm in PACEMAKERS:
         assert any(pm in c["pacemaker"] for c in cases), f"{pm} is planted in no scenario"

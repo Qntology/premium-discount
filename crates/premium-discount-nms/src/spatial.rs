@@ -328,10 +328,80 @@ fn assign_table_cells_inner(
     (out, diags)
 }
 
+
+/// 플레임 차트의 막대 하나 (깊이 0 이 뿌리, 가로 구간 `[start, end)`: 창 기준이든 픽셀이든 한 단위면 된다)
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FlameBar {
+    pub depth: u16,
+    pub start: f32,
+    pub end: f32,
+}
+
+/// 막대마다 자기 시간(Self Time) 폭: 제 폭에서, 바로 아래 깊이의 막대들이 제 구간 안에서 덮은 길이(겹침은 한 번)를 뺀 것.
+/// 접근성 노드가 없는 `<canvas>` 플레임 차트를 비전이 막대로 읽었을 때, 막대마다 마우스를 올려 보지 않고 병목을 고르는 데 쓴다
+pub fn flame_self_widths(bars: &[FlameBar]) -> Vec<f32> {
+    let mut by_depth: std::collections::BTreeMap<u16, Vec<(f32, f32)>> = std::collections::BTreeMap::new();
+    for b in bars.iter().filter(|b| b.end > b.start) {
+        by_depth.entry(b.depth).or_default().push((b.start, b.end));
+    }
+    for v in by_depth.values_mut() {
+        v.sort_by(|a, b| a.0.total_cmp(&b.0));
+    }
+    bars.iter()
+        .map(|b| {
+            let width = (b.end - b.start).max(0.0);
+            let Some(children) = b.depth.checked_add(1).and_then(|d| by_depth.get(&d)) else {
+                return width;
+            };
+            let upto = children.partition_point(|c| c.0 < b.end);
+            let (mut covered, mut cur): (f32, Option<(f32, f32)>) = (0.0, None);
+            for &(s, e) in &children[..upto] {
+                let (s, e) = (s.max(b.start), e.min(b.end));
+                if e <= s {
+                    continue;
+                }
+                cur = match cur {
+                    Some((cs, ce)) if s <= ce => Some((cs, ce.max(e))),
+                    Some((cs, ce)) => {
+                        covered += ce - cs;
+                        Some((s, e))
+                    }
+                    None => Some((s, e)),
+                };
+            }
+            if let Some((cs, ce)) = cur {
+                covered += ce - cs;
+            }
+            (width - covered).max(0.0)
+        })
+        .collect()
+}
+
+/// 자기 시간 폭이 큰 막대 `k` 개: (막대 번호, 자기 폭 / 뿌리 막대 폭의 합). 큰 순, 같으면 번호 순
+pub fn top_self_time(bars: &[FlameBar], k: usize) -> Vec<(usize, f32)> {
+    let own = flame_self_widths(bars);
+    let root: f32 = bars.iter().filter(|b| b.depth == 0).map(|b| (b.end - b.start).max(0.0)).sum();
+    let mut order: Vec<usize> = (0..bars.len()).collect();
+    order.sort_by(|&a, &b| own[b].total_cmp(&own[a]).then(a.cmp(&b)));
+    order.into_iter().take(k).map(|i| (i, if root > 0.0 { own[i] / root } else { 0.0 })).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::embed::{HashedNgramEmbedder, TextEmbedder};
+
+    #[test]
+    fn flame_self_time_subtracts_the_children_once() {
+        let bar = |depth: u16, start: f32, end: f32| FlameBar { depth, start, end };
+        // main [0, 100) -> a [0, 60) -> a1 [0, 20) and a2 [10, 30) overlapping; b [60, 90)
+        let bars = [bar(0, 0.0, 100.0), bar(1, 0.0, 60.0), bar(2, 0.0, 20.0), bar(2, 10.0, 30.0), bar(1, 60.0, 90.0)];
+        let own = flame_self_widths(&bars);
+        assert_eq!(own, vec![10.0, 30.0, 20.0, 20.0, 30.0], "{own:?}");
+        let top = top_self_time(&bars, 2);
+        assert_eq!(top, vec![(1, 0.30), (4, 0.30)]);
+        assert!(flame_self_widths(&[]).is_empty() && top_self_time(&[bar(0, 5.0, 5.0)], 1) == vec![(0, 0.0)]);
+    }
 
     fn cand(e: &HashedNgramEmbedder, label: &str, b: (f32, f32, f32, f32), theta: f32) -> BoxCand {
         BoxCand {

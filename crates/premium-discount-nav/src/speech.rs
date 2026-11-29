@@ -162,9 +162,85 @@ impl SpeechCoalescer {
     }
 }
 
+/// 같은 말 틀로 묶은 알림 ([`group_repeats`])
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RepeatGroup {
+    /// 처음 온 알림의 글
+    pub text: String,
+    /// 묶인 수
+    pub count: usize,
+    pub first_ms: i64,
+    pub last_ms: i64,
+}
+
+/// 숫자 묶음을 `#` 하나로 바꾸고 빈칸을 줄인 말 틀: 재시도 번호 · 시각 · 줄 번호만 다른 같은 오류는 틀이 같다
+pub fn repeat_template(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let (mut digits, mut space) = (false, false);
+    for c in text.trim().chars() {
+        if c.is_ascii_digit() {
+            if !digits {
+                out.push('#');
+            }
+            (digits, space) = (true, false);
+        } else if c.is_whitespace() {
+            if !space {
+                out.push(' ');
+            }
+            (digits, space) = (false, true);
+        } else {
+            out.push(c);
+            (digits, space) = (false, false);
+        }
+    }
+    out
+}
+
+/// 실시간 영역(`aria-live` 콘솔 · 로그)에 쏟아진 알림을 말 틀이 같은 것끼리 묶는다 (처음 온 차례). 같은 틀이 그 묶음의 마지막
+/// 알림에서 `gap_ms` 안에 다시 오면 더하고, 더 늦으면 새 묶음이다. 하나씩 읽으면 새 알림이 앞 알림의 낭독을 끊으므로, 묶음마다
+/// "같은 오류 n번" 으로 한 번 읽는다
+pub fn group_repeats(messages: &[(i64, &str)], gap_ms: i64) -> Vec<RepeatGroup> {
+    let mut groups: Vec<(String, RepeatGroup)> = Vec::new();
+    for &(t, text) in messages {
+        let key = repeat_template(text);
+        match groups.iter_mut().rev().find(|(k, g)| *k == key && t - g.last_ms <= gap_ms) {
+            Some((_, g)) => {
+                g.count += 1;
+                g.last_ms = g.last_ms.max(t);
+            }
+            None => groups.push((key, RepeatGroup { text: text.to_string(), count: 1, first_ms: t, last_ms: t })),
+        }
+    }
+    groups.into_iter().map(|(_, g)| g).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_flood_of_the_same_errors_folds_into_one_group_per_template() {
+        // 3 s at 50 errors a second, two kinds alternating, the retry counter and the column changing every time
+        let msgs: Vec<(i64, String)> = (0..150)
+            .map(|i| {
+                let t = i as i64 * 20;
+                let text = if i % 2 == 0 {
+                    format!("GET https://api.example.com/v1/sync?attempt={i} net::ERR_CONNECTION_REFUSED")
+                } else {
+                    format!("Uncaught (in promise) TypeError: Failed to fetch at retry.js:42:{}", 10 + i % 7)
+                };
+                (t, text)
+            })
+            .collect();
+        let refs: Vec<(i64, &str)> = msgs.iter().map(|(t, s)| (*t, s.as_str())).collect();
+        let groups = group_repeats(&refs, 1_000);
+        assert_eq!(groups.iter().map(|g| g.count).collect::<Vec<_>>(), vec![75, 75], "{groups:?}");
+        assert_eq!(repeat_template("retry.js:42:13  x"), "retry.js:#:# x");
+        // the same error long after the burst starts a new group; a different one is its own group
+        let later = [(0, "boom 1"), (500, "boom 2"), (9_000, "boom 3"), (9_100, "other")];
+        let g = group_repeats(&later, 1_000);
+        assert_eq!(g.iter().map(|g| (g.count, g.first_ms)).collect::<Vec<_>>(), vec![(2, 0), (1, 9_000), (1, 9_100)]);
+    }
 
     #[test]
     fn stuttered_fragments_merge_and_a_correction_replaces_them() {

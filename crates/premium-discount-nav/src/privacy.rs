@@ -136,6 +136,9 @@ pub enum PrivacyTrigger {
     VirtualSecurityKeypad,
     /// BIP-39 시드 구문 (premium-discount-identity 가 감지)
     SeedPhraseExposure,
+    /// 후보 라벨에 자격 증명 값(인증 머리글 값 · JWT · 불투명 토큰)이 [`CREDENTIAL_TABLE_MIN`] 개 이상: 쿠키 · 저장소 · 환경 변수 표.
+    /// 하나 둘이면 그 값 자리만 가린다 ([`secret_zones`])
+    CredentialExposure,
     /// 비전이 개인정보 화면으로 보았다 (VisionKind::Privacy)
     VisionPrivacyDomain,
 }
@@ -216,6 +219,7 @@ pub fn privacy_triggers(input: &PrivacyProbeInput<'_>) -> Vec<PrivacyTrigger> {
         (sensitive_screen(regions), PrivacyTrigger::TreeSensitiveField),
         (virtual_keypad(regions, input.auth_or_payment_context) || split_pin_fields(regions), PrivacyTrigger::VirtualSecurityKeypad),
         (input.seed_phrase_detected || seed_phrase_in_labels(regions), PrivacyTrigger::SeedPhraseExposure),
+        (credential_table(regions), PrivacyTrigger::CredentialExposure),
         (input.vision_privacy_hit, PrivacyTrigger::VisionPrivacyDomain),
     ]
     .into_iter()
@@ -540,9 +544,214 @@ pub fn check_clipboard(selected: &str, clipboard: &str) -> ClipboardCheck {
     }
 }
 
+/// 자격 증명 값의 머리글 · 키 이름에 드는 말 (소문자로 견준다: "authorization" · "x-api-key" · "x-oauth-token" · "set-cookie" …)
+const SECRET_NAME_PARTS: [&str; 11] = ["auth", "token", "api-key", "apikey", "api_key", "secret", "session", "cookie", "password", "passwd", "credential"];
+/// 값 앞에 오는 인증 방식 낱말 ("Bearer …")
+const AUTH_SCHEMES: [&str; 3] = ["bearer", "basic", "token"];
+/// 불투명 토큰의 가장 짧은 길이와 서로 다른 글자 수
+const OPAQUE_TOKEN_MIN_LEN: usize = 24;
+const OPAQUE_TOKEN_MIN_DISTINCT: usize = 12;
+/// 자격 증명 값이 든 후보가 이만큼 이상이면 자격 증명 표(쿠키 · 저장소 표)로 보고 화면 전체를 잠근다 ([`PrivacyTrigger::CredentialExposure`])
+pub const CREDENTIAL_TABLE_MIN: usize = 3;
+
+fn secret_name(name: &str) -> bool {
+    let n = name.trim().trim_end_matches([':', '=']).to_ascii_lowercase();
+    !n.is_empty() && SECRET_NAME_PARTS.iter().any(|p| n.contains(p))
+}
+
+/// 값이 무엇이든 비밀인 이름 (인증 · 쿠키 · 비밀번호 머리글)
+fn always_secret_name(name: &str) -> bool {
+    let n = name.to_ascii_lowercase();
+    ["authorization", "cookie", "password", "passwd"].iter().any(|p| n.contains(p))
+}
+
+/// 자격 증명처럼 생긴 값: 8자 이상이고 숫자가 있거나, 대소문자가 섞였거나, `- _ . ~ + / = %` 가 있다 (주소는 아니다).
+/// "Session: 2 h" · "Basic plan" · "token expired" 의 값은 아니다
+fn credential_like(t: &str) -> bool {
+    let t = t.trim_matches(|c: char| "\"'`;,()[]{}<>".contains(c));
+    t.chars().count() >= 8
+        && !t.contains("://")
+        && (t.chars().any(|c| c.is_ascii_digit())
+            || (t.chars().any(|c| c.is_ascii_uppercase()) && t.chars().any(|c| c.is_ascii_lowercase()))
+            || t.chars().any(|c| "-_.~+/=%".contains(c)))
+}
+
+/// JWT: 점으로 나눈 base64url 마디 셋, 첫 마디가 `eyJ`(`{"` 의 base64)로 시작
+fn jwt(t: &str) -> bool {
+    let parts: Vec<&str> = t.split('.').collect();
+    parts.len() == 3 && parts[0].starts_with("eyJ") && parts.iter().all(|p| p.len() >= 4 && p.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'))
+}
+
+/// 8-4-4-4-12 의 16진 UUID (요청 번호 · 추적 번호): 식별자이지 비밀 값이 아니다
+fn uuid(t: &str) -> bool {
+    let parts: Vec<&str> = t.split('-').collect();
+    parts.len() == 5 && [8usize, 4, 4, 4, 12].iter().zip(&parts).all(|(n, p)| p.len() == *n && p.chars().all(|c| c.is_ascii_hexdigit()))
+}
+
+/// 24자 이상 불투명 토큰: 영문 · 숫자 · `-_.~+/%=:` 만, 영문과 숫자가 섞이고, 서로 다른 글자가 12개 이상이며, 대소문자가 섞였거나
+/// base64 · URL 인코딩 글자(`% + / =`)가 있다. 16진 해시(커밋 · ETag) · UUID · ISO 시각 · 주소 · 경로는 아니다
+fn opaque(t: &str) -> bool {
+    let chars: Vec<char> = t.chars().collect();
+    let distinct = chars.iter().collect::<std::collections::BTreeSet<_>>().len();
+    let iso_time = chars.len() >= 19 && chars[..4].iter().all(char::is_ascii_digit) && chars[4] == '-' && t.contains('T') && t.contains(':');
+    chars.len() >= OPAQUE_TOKEN_MIN_LEN
+        && chars.iter().all(|c| c.is_ascii_alphanumeric() || "-_.~+/%=:".contains(*c))
+        && chars.iter().any(char::is_ascii_alphabetic)
+        && chars.iter().any(char::is_ascii_digit)
+        && distinct >= OPAQUE_TOKEN_MIN_DISTINCT
+        && ((chars.iter().any(char::is_ascii_uppercase) && chars.iter().any(char::is_ascii_lowercase)) || chars.iter().any(|c| "%+/=".contains(*c)))
+        && !chars.iter().all(|c| c.is_ascii_hexdigit())
+        && !uuid(t)
+        && !iso_time
+        && !t.contains("://")
+        && !t.starts_with(['/', '.'])
+}
+
+/// 글 안의 자격 증명 값 구간 (바이트 범위, 앞에서부터, 겹치지 않게):
+///
+/// * `이름: 값` 에서 이름에 [`SECRET_NAME_PARTS`] 가 들고 값이 자격 증명처럼 생겼으면(인증 · 쿠키 · 비밀번호 머리글은 값과 상관없이)
+///   다음 낱말부터 줄 끝까지 ("x-oauth-token: …", "Cookie: sid=…")
+/// * `이름=값` 에서 이름이 그렇고 값이 자격 증명처럼 생겼거나, 값이 JWT · 불투명 토큰이면 그 값 ("api_key=…", "sid=s%3A…")
+/// * 인증 방식 낱말(Bearer · Basic · Token) 다음의 자격 증명처럼 생긴 낱말, 그리고 JWT · 불투명 토큰 낱말
+pub fn secret_spans(text: &str) -> Vec<(usize, usize)> {
+    let mut words: Vec<(usize, usize)> = Vec::new();
+    let mut start = None;
+    for (i, c) in text.char_indices() {
+        if c.is_whitespace() {
+            if let Some(s) = start.take() {
+                words.push((s, i));
+            }
+        } else if start.is_none() {
+            start = Some(i);
+        }
+    }
+    if let Some(s) = start {
+        words.push((s, text.len()));
+    }
+    let mut spans: Vec<(usize, usize)> = Vec::new();
+    for (k, &(s, e)) in words.iter().enumerate() {
+        let w = &text[s..e];
+        if w.ends_with(':') && secret_name(w) {
+            if let Some(&(vs, ve)) = words.get(k + 1) {
+                if always_secret_name(w) || credential_like(&text[vs..ve]) {
+                    spans.push((vs, text.len()));
+                }
+            }
+            continue;
+        }
+        if let Some(eq) = w.find('=') {
+            let value = w[eq + 1..].trim_end_matches([';', ',']);
+            if !value.is_empty() && ((secret_name(&w[..eq]) && credential_like(value)) || jwt(value) || opaque(value)) {
+                spans.push((s + eq + 1, s + eq + 1 + value.len()));
+                continue;
+            }
+        }
+        let bare = w.trim_matches(|c: char| "\"'`;,()[]{}<>".contains(c));
+        if bare.is_empty() {
+            continue;
+        }
+        let offset = w.find(bare).unwrap_or(0);
+        let after_scheme = k > 0 && {
+            let (ps, pe) = words[k - 1];
+            AUTH_SCHEMES.contains(&text[ps..pe].to_ascii_lowercase().as_str())
+        };
+        if (after_scheme && credential_like(bare)) || jwt(bare) || opaque(bare) {
+            spans.push((s + offset, s + offset + bare.len()));
+        }
+    }
+    spans.sort_unstable();
+    let mut merged: Vec<(usize, usize)> = Vec::new();
+    for (a, b) in spans {
+        match merged.last_mut() {
+            Some(last) if a <= last.1 => last.1 = last.1.max(b),
+            _ => merged.push((a, b)),
+        }
+    }
+    merged
+}
+
+fn credential_table(regions: &[Region]) -> bool {
+    regions.iter().filter(|r| !secret_spans(&r.name).is_empty()).count() >= CREDENTIAL_TABLE_MIN
+}
+
+/// 자격 증명 값이 든 후보마다 그 값 자리만 가리는 인라인 영역 ([`evaluate_privacy_inline`] 에 넘긴다): 값의 자리는 라벨 글자 비율로
+/// 어림하고, 앞으로 한 글자 넓혀 줄 끝까지 가린다(값은 머리글 · 칸의 끝에 온다). 그런 후보가 [`CREDENTIAL_TABLE_MIN`] 개 이상이면
+/// 빈 목록이다: 자격 증명 표는 칸마다 가리지 않고 화면 전체를 잠근다
+pub fn secret_zones(regions: &[Region]) -> Vec<InlineRedactionZone> {
+    let hits: Vec<(&Region, usize)> = regions
+        .iter()
+        .filter_map(|r| secret_spans(&r.name).first().map(|s| (r, s.0)))
+        .collect();
+    if hits.len() >= CREDENTIAL_TABLE_MIN {
+        return Vec::new();
+    }
+    hits.into_iter()
+        .filter_map(|(r, first)| {
+            let total = r.name.chars().count().max(1) as f32;
+            let before = r.name[..first].chars().count() as f32;
+            let x0 = r.rect.x + r.rect.w * ((before - 1.0).max(0.0) / total);
+            Rect::new(x0, r.rect.y, r.rect.x + r.rect.w - x0, r.rect.h).map(|rect| InlineRedactionZone { rect, kind: RedactionKind::InlineSecretLine })
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_credential_line_is_masked_inline_and_a_credential_table_locks_the_screen() {
+        let jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ1c2VyLTEyMyJ9.c2lnbmF0dXJlLXZhbHVl";
+        let line = format!("x-oauth-token: {jwt}");
+        let spans = secret_spans(&line);
+        assert_eq!(spans, vec![(15, line.len())], "{spans:?}");
+        assert_eq!(secret_spans("authorization: Bearer abc.def"), vec![(15, 29)]);
+        assert_eq!(secret_spans("Set-Cookie: sid=s%3AQm9iIHNlc3Npb24gMTIzNDU2Nzg5MA; HttpOnly").len(), 1);
+        // not secrets: an allowed origin, a request address, a commit hash, a UUID, an ISO time, a plain status
+        for plain in [
+            "access-control-allow-origin: tauri://localhost",
+            "Request URL https://api.example.com/v1/evaluations?page=2",
+            "9fceb02d0ae598e95dc970b74767f19372d61af8",
+            "x-request-id: 550e8400-e29b-41d4-a716-446655440000",
+            "2026-11-28T17:45:58.123Z",
+            "405 Method Not Allowed",
+            "Session: 2 h",
+            "Basic plan",
+            "token expired",
+        ] {
+            assert!(secret_spans(plain).is_empty(), "{plain}: {:?}", secret_spans(plain));
+        }
+        // a headers pane with one token line: only that value is masked, the status and the other headers stay
+        let pane = vec![
+            crate::testing::region("hdr>origin", Role::Text, "access-control-allow-origin: tauri://localhost", (0.62, 0.30, 0.36, 0.025), Source::Tree),
+            crate::testing::region("hdr>token", Role::Text, &line, (0.62, 0.33, 0.36, 0.025), Source::Tree),
+            crate::testing::region("hdr>status", Role::Text, "Status Code: 405 Method Not Allowed", (0.62, 0.36, 0.36, 0.025), Source::Tree),
+        ];
+        let zones = secret_zones(&pane);
+        assert_eq!(zones.len(), 1);
+        assert!(zones[0].rect.x > pane[1].rect.x + 0.05 && (zones[0].rect.x + zones[0].rect.w - (pane[1].rect.x + pane[1].rect.w)).abs() < 1e-5, "{zones:?}");
+        let probe = PrivacyProbeInput { regions: &pane, ..PrivacyProbeInput::default() };
+        let shield = evaluate_privacy_inline(&probe, &zones);
+        assert!(matches!(shield, PrivacyShield::PartialRedaction { .. }) && shield.record(), "{shield:?}");
+        let kept: Vec<String> = shield.redact(pane.clone()).into_iter().map(|r| r.anchor).collect();
+        assert_eq!(kept, vec!["hdr>origin", "hdr>status"]);
+        // a cookie table: three or more values lock the whole screen, no cell-by-cell masking
+        let mut table = pane[..1].to_vec();
+        for (i, v) in [jwt, "s%3AQm9iIHNlc3Npb24gMTIzNDU2Nzg5MA.xYz9", "dGhpcy1pcy1hLXNlY3JldC1zZXNzaW9uLTQy"].iter().enumerate() {
+            table.push(crate::testing::region(&format!("cookies>row{i}>value"), Role::Text, v, (0.70, 0.30 + i as f32 * 0.03, 0.20, 0.025), Source::Tree));
+        }
+        assert!(secret_zones(&table).is_empty());
+        let locked = evaluate_privacy(&PrivacyProbeInput { regions: &table, ..PrivacyProbeInput::default() });
+        assert_eq!(locked, PrivacyShield::FullLockdown(PrivacyTrigger::CredentialExposure));
+        assert!(!PrivacyTrigger::CredentialExposure.pixel_only());
+        // a commit list with three hashes is no credential table
+        let commits: Vec<Region> = ["9fceb02d0ae598e95dc970b74767f19372d61af8", "1b4b3ff8c2a1d0e9f7b6a5c4d3e2f1a0b9c8d7e6", "cc98e0f1a2b3c4d5e6f708192a3b4c5d6e7f8091"]
+            .iter()
+            .enumerate()
+            .map(|(i, h)| crate::testing::region(&format!("log>{i}"), Role::Text, h, (0.1, 0.1 + i as f32 * 0.03, 0.4, 0.025), Source::Tree))
+            .collect();
+        assert_eq!(evaluate_privacy(&PrivacyProbeInput { regions: &commits, ..PrivacyProbeInput::default() }), PrivacyShield::Clear);
+    }
 
     #[test]
     fn a_swapped_or_newline_laden_clipboard_is_flagged_before_pasting() {
