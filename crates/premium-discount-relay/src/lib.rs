@@ -2046,6 +2046,100 @@ pub fn merge3_paragraphs(base: &[&str], mine: &[&str], theirs: &[&str]) -> Optio
     Some(out)
 }
 
+/// Git 병합 충돌 표지(`<<<<<<<` · `|||||||` · `=======` · `>>>>>>>`)로 나뉜 덩어리 하나. `start` · `end` 는 표지 줄 번호(0부터)
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConflictBlock {
+    pub start: usize,
+    pub end: usize,
+    /// 지금 브랜치(HEAD) 쪽 줄
+    pub mine: Vec<String>,
+    /// 공통 조상 줄 (diff3 꼴일 때)
+    pub base: Option<Vec<String>>,
+    /// 들어오는 쪽 줄
+    pub theirs: Vec<String>,
+}
+
+/// 충돌 덩어리를 푸는 고름
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConflictPick {
+    Mine,
+    Theirs,
+    /// 내 쪽 다음에 들어오는 쪽
+    Both,
+}
+
+fn marker(line: &str, m: &str) -> bool {
+    let l = line.trim_end_matches('\r');
+    l.strip_prefix(m).is_some_and(|rest| rest.is_empty() || rest.starts_with(' '))
+}
+
+/// 글 안의 Git 병합 충돌 덩어리. 닫히지 않은 덩어리는 덩어리로 보지 않는다
+pub fn conflict_blocks(text: &str) -> Vec<ConflictBlock> {
+    let lines: Vec<&str> = text.split('\n').collect();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < lines.len() {
+        if !marker(lines[i], "<<<<<<<") {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        let (mut mine, mut base, mut theirs): (Vec<String>, Option<Vec<String>>, Vec<String>) = (Vec::new(), None, Vec::new());
+        let mut part = 0u8;
+        let mut j = i + 1;
+        let mut closed = false;
+        while j < lines.len() {
+            let l = lines[j];
+            if marker(l, "|||||||") && part == 0 {
+                base = Some(Vec::new());
+                part = 1;
+            } else if marker(l, "=======") && part < 2 {
+                part = 2;
+            } else if marker(l, ">>>>>>>") && part == 2 {
+                closed = true;
+                break;
+            } else {
+                let s = l.trim_end_matches('\r').to_string();
+                match part {
+                    0 => mine.push(s),
+                    1 => base.get_or_insert_with(Vec::new).push(s),
+                    _ => theirs.push(s),
+                }
+            }
+            j += 1;
+        }
+        if closed {
+            out.push(ConflictBlock { start, end: j, mine, base, theirs });
+            i = j + 1;
+        } else {
+            i += 1;
+        }
+    }
+    out
+}
+
+/// 충돌 덩어리를 고른 쪽으로 풀어 표지 없는 글을 낸다. 덩어리 수와 고름 수가 다르면 None
+pub fn resolve_conflicts(text: &str, picks: &[ConflictPick]) -> Option<String> {
+    let blocks = conflict_blocks(text);
+    if blocks.len() != picks.len() {
+        return None;
+    }
+    let lines: Vec<&str> = text.split('\n').collect();
+    let mut out: Vec<String> = Vec::new();
+    let mut i = 0;
+    for (b, pick) in blocks.iter().zip(picks) {
+        out.extend(lines[i..b.start].iter().map(|l| l.to_string()));
+        match pick {
+            ConflictPick::Mine => out.extend(b.mine.iter().cloned()),
+            ConflictPick::Theirs => out.extend(b.theirs.iter().cloned()),
+            ConflictPick::Both => out.extend(b.mine.iter().chain(&b.theirs).cloned()),
+        }
+        i = b.end + 1;
+    }
+    out.extend(lines[i.min(lines.len())..].iter().map(|l| l.to_string()));
+    Some(out.join("\n"))
+}
+
 /// 위첨자 숫자 → 보통 숫자 (지수 자리에서만 읽는다)
 fn superscript_digit(c: char) -> Option<char> {
     const MAP: [(char, char); 12] = [('⁰', '0'), ('¹', '1'), ('²', '2'), ('³', '3'), ('⁴', '4'), ('⁵', '5'), ('⁶', '6'), ('⁷', '7'), ('⁸', '8'), ('⁹', '9'), ('⁻', '-'), ('⁺', '+')];
@@ -3049,6 +3143,21 @@ mod tests {
         assert!(pins.contains(&3), "polarity/negation paragraph must be pinned: {pins:?}");
         assert!(!pins.contains(&1), "plain prose need not be pinned: {pins:?}");
         assert!(!pins.contains(&4), "plain prose need not be pinned: {pins:?}");
+    }
+
+    #[test]
+    fn merge_conflict_markers_are_read_and_resolved() {
+        let text = "use std::fmt;\n<<<<<<< HEAD\nconst LIMIT: u32 = 10;\n||||||| base\nconst LIMIT: u32 = 8;\n=======\nconst LIMIT: u32 = 12;\n>>>>>>> feature/limit\nfn main() {}\n<<<<<<< HEAD\n    log(\"mine\");\n=======\n    log(\"theirs\");\n>>>>>>> feature/limit\n}";
+        let blocks = conflict_blocks(text);
+        assert_eq!(blocks.len(), 2);
+        assert_eq!((blocks[0].mine.clone(), blocks[0].base.clone(), blocks[0].theirs.clone()), (vec!["const LIMIT: u32 = 10;".to_string()], Some(vec!["const LIMIT: u32 = 8;".to_string()]), vec!["const LIMIT: u32 = 12;".to_string()]));
+        assert_eq!(blocks[1].base, None);
+        let resolved = resolve_conflicts(text, &[ConflictPick::Theirs, ConflictPick::Both]).unwrap();
+        assert_eq!(resolved, "use std::fmt;\nconst LIMIT: u32 = 12;\nfn main() {}\n    log(\"mine\");\n    log(\"theirs\");\n}");
+        assert!(conflict_blocks(&resolved).is_empty() && !resolved.contains("<<<<<<<"));
+        assert!(resolve_conflicts(text, &[ConflictPick::Mine]).is_none());
+        // an unclosed block is not a block
+        assert!(conflict_blocks("<<<<<<< HEAD\na\n=======\nb\n").is_empty());
     }
 
     #[test]

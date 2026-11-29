@@ -19,7 +19,7 @@ pub use calib::{
 };
 pub use gate_ab::{compare_gate_arms, ArmRunSummary, DetectionCounters, GateAbVerdict};
 #[cfg(feature = "hygiene")]
-pub use hygiene::{contains_ident_bounded, scan_engine_tree, verify_contract_sha256, HygieneFinding};
+pub use hygiene::{cargo_tree_duplicates, contains_ident_bounded, scan_engine_tree, verify_contract_sha256, CrateCopy, DuplicateCrate, HygieneFinding};
 pub use ranking::{
     cer_char_level, check_e3_non_inferiority, check_e3_polarity_split, check_e3_slices, check_expansion_and_non_reversal,
     effective_ms_1, group_means, mrr, ndcg_at_k, paired_bootstrap_ci95, recall_at_k, E3Criteria, E3Outcome, EquivalenceTier,

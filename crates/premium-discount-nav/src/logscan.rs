@@ -1,6 +1,7 @@
 //! 빌드 · 컴파일 로그에서 멈추게 한 오류 찾기: 정보 · 경고 줄(패키지 정보, Overfull · Underfull, warning)은 건너뛰고, 오류 줄과 그
 //! 자리(줄 · 칸)를 낸다. 형식 규칙만 본다(모델 없음): TeX(`! …` + `l.<줄>`), gcc · clang(`파일:줄:칸: error:`), rustc(`error[E…]:` +
-//! `--> 파일:줄:칸`), Python(마지막 `File "…", line <줄>` + `…Error:`), 그 밖의 `error:` · `fatal:` 줄.
+//! `--> 파일:줄:칸`), Rust 시험 패닉(`thread '…' panicked at 파일:줄:칸:` + 다음 줄의 단언), Python(마지막 `File "…", line <줄>` +
+//! `…Error:`), 그 밖의 `error:` · `fatal:` 줄. CI 콘솔 로그의 ANSI 색 코드와 줄 앞 시각(`2026-11-29T03:13:01.1234567Z`)은 먼저 뺀다.
 
 /// 오류 하나
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -34,8 +35,64 @@ fn is_noise(line: &str) -> bool {
     l.starts_with("warning") || l.contains(" warning:") || l.contains("latex warning") || l.contains("package warning") || l.starts_with("overfull") || l.starts_with("underfull") || l.contains(" info:") || l.starts_with("note:")
 }
 
+/// ANSI 제어 순서(`ESC [ … 끝 글자`, `ESC ] … BEL`)를 뺀다
+fn strip_ansi(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c != '\u{1b}' {
+            out.push(c);
+            continue;
+        }
+        match chars.next() {
+            Some('[') => {
+                for d in chars.by_ref() {
+                    if ('@'..='~').contains(&d) {
+                        break;
+                    }
+                }
+            }
+            Some(']') => {
+                for d in chars.by_ref() {
+                    if d == '\u{7}' {
+                        break;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// CI 로그 줄: ANSI 색 코드와 줄 앞의 시각(RFC 3339, `Z` 로 끝나는 첫 낱말)을 뺀다
+fn clean_line(raw: &str) -> String {
+    let s = strip_ansi(raw);
+    let trimmed = s.trim_start();
+    let stamp = trimmed.split_whitespace().next().filter(|w| w.len() >= 20 && w.ends_with('Z') && w.as_bytes()[4] == b'-' && w.as_bytes()[10] == b'T');
+    match stamp {
+        Some(w) => trimmed[w.len()..].to_string(),
+        None => s,
+    }
+}
+
+/// Rust 패닉 줄: `thread '이름' panicked at 파일:줄:칸:` (1.73 부터, 메시지는 다음 줄) · `thread '이름' panicked at '메시지', 파일:줄:칸`
+fn rust_panic(t: &str, next: Option<&str>) -> Option<(Option<(u32, Option<u32>)>, String)> {
+    let rest = t.strip_prefix("thread '")?;
+    let (name, after) = rest.split_once("' panicked at ")?;
+    if let Some(quoted) = after.strip_prefix('\'') {
+        let (msg, loc) = quoted.rsplit_once("', ")?;
+        return Some((file_line_col(loc), format!("{name}: {msg}")));
+    }
+    let msg = next.map(str::trim).filter(|m| !m.is_empty()).unwrap_or("panicked");
+    Some((file_line_col(after.trim_end_matches(':')), format!("{name}: {msg}")))
+}
+
 /// 로그의 오류를 차례대로
 pub fn log_errors(lines: &[&str]) -> Vec<LogHit> {
+    let cleaned: Vec<String> = lines.iter().map(|l| clean_line(l)).collect();
+    let lines: Vec<&str> = cleaned.iter().map(String::as_str).collect();
+    let lines = lines.as_slice();
     let mut out = Vec::new();
     let mut i = 0;
     while i < lines.len() {
@@ -55,6 +112,12 @@ pub fn log_errors(lines: &[&str]) -> Vec<LogHit> {
                 Some((n, before.chars().count() as u32 + 1))
             });
             out.push(LogHit { index: i, line: loc.map(|l| l.0), column: loc.map(|l| l.1), message: msg.trim().to_string() });
+            i += 1;
+            continue;
+        }
+        // Rust test: "thread 'tests::x' panicked at src/lib.rs:42:9:" then the assertion on the next line
+        if let Some((loc, message)) = rust_panic(t, lines.get(i + 1).copied()) {
+            out.push(LogHit { index: i, line: loc.map(|l| l.0), column: loc.and_then(|l| l.1), message });
             i += 1;
             continue;
         }
@@ -120,5 +183,29 @@ mod tests {
         assert_eq!(first_error(&py).map(|h| h.line), Some(Some(4)));
         // warnings and info alone are no error
         assert!(first_error(&["warning: unused variable `y`", "Package hyperref Info: Option `colorlinks' set `true'."]).is_none());
+    }
+
+    #[test]
+    fn a_failed_rust_test_in_a_ci_console_log_is_found_with_its_place() {
+        let stamp = |s: &str| format!("2026-11-29T03:13:01.1234567Z {s}");
+        let log = [
+            stamp("\u{1b}[1m\u{1b}[32m   Compiling\u{1b}[0m demo v0.1.0"),
+            stamp("test math::tests::sum_works ... \u{1b}[31mFAILED\u{1b}[0m"),
+            stamp("---- math::tests::sum_works stdout ----"),
+            stamp("thread 'math::tests::sum_works' panicked at src/math.rs:42:9:"),
+            stamp("assertion `left == right` failed"),
+            stamp("  left: 3"),
+            stamp(" right: 4"),
+            stamp("note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace"),
+            stamp("test result: FAILED. 12 passed; 1 failed; 0 ignored"),
+            stamp("\u{1b}[31merror\u{1b}[0m: test failed, to rerun pass `-p demo --lib`"),
+        ];
+        let lines: Vec<&str> = log.iter().map(String::as_str).collect();
+        let hit = first_error(&lines).unwrap();
+        assert_eq!((hit.index, hit.line, hit.column, hit.message.as_str()), (3, Some(42), Some(9), "math::tests::sum_works: assertion `left == right` failed"));
+        assert_eq!(log_errors(&lines).len(), 2, "the panic and cargo's summary line");
+        // the older form keeps the message in quotes
+        let old = ["thread 'main' panicked at 'index out of bounds', src/main.rs:7:5"];
+        assert_eq!(first_error(&old).map(|h| (h.line, h.column, h.message)), Some((Some(7), Some(5), "main: index out of bounds".into())));
     }
 }

@@ -4025,6 +4025,297 @@
           "test": "bn216_"
         }
       ]
+    },
+    {
+      "id": "BN-217",
+      "part": "Wave AB · 데스크탑 Git 병합 GUI · 웹 PR 코드 리뷰 · CI/CD 배포 관제 퍼널",
+      "title": "웹 PR 2단(Side-by-Side) 차분의 색 전용 표시 해체 · 변경 덩어리 직행",
+      "world": [
+        "W21",
+        "W33"
+      ],
+      "personas": [
+        "P1",
+        "P7"
+      ],
+      "pacemaker": [
+        "PM-P1"
+      ],
+      "layers": {
+        "L1": "GitHub · GitLab 웹 PR 의 변경 파일 25개, 2단 차분 1,200줄 화면에 들어간다",
+        "L2": "지운 줄(연분홍)과 더한 줄(연녹색)이 기호 없이 바탕색으로만 표시되고 정렬용 빈 칸이 섞여, 차례 낭독 · 점자로는 옛 코드와 새 코드가 뒤엉킨다",
+        "L3": "바탕색 · 줄 번호 열로 극성 앞머리([-구버전 42행] · [+신버전 42행])와 변경 덩어리 목록을 만들고 8점 컴퓨터 점자를 지킨다",
+        "L4": "바뀌지 않은 문맥 줄은 건너뛰고 변경 덩어리만 돈다",
+        "L5": "정확한 줄에 인라인 리뷰를 단다"
+      },
+      "given": "정안인 50명의 스크롤 훑기 코스 대 점자 변경 덩어리 순회 우회 코스",
+      "expect": [
+        "삭제 줄 · 추가 줄 혼동 오독 0건",
+        "코드 기호 점자 왜곡 0건"
+      ],
+      "sds": [
+        "peek_live_equals_committed"
+      ],
+      "owners": [
+        {
+          "repo": "premium-discount",
+          "path": "crates/premium-discount-vision-eval/src/blind_world",
+          "test": "bn217_"
+        }
+      ]
+    },
+    {
+      "id": "BN-218",
+      "part": "Wave AB · 데스크탑 Git 병합 GUI · 웹 PR 코드 리뷰 · CI/CD 배포 관제 퍼널",
+      "title": "데스크탑 Git GUI(fork.exe · VS Code) 3-Way 병합 충돌(Mine / Base / Theirs) 해결",
+      "world": [
+        "W33"
+      ],
+      "personas": [
+        "P1",
+        "P3"
+      ],
+      "pacemaker": [
+        "PM-P3"
+      ],
+      "layers": {
+        "L1": "리베이스 도중 세 창(왼쪽 현재 브랜치 · 가운데 결과본 · 오른쪽 상대 브랜치)이 함께 뜨는 3-Way 병합 편집기에 들어간다",
+        "L2": "세 패널의 초점이 따로 움직이고, 고름은 코드 위 작은 렌즈 글씨(Accept Current · Accept Incoming · Accept Both)뿐이다",
+        "L3": "충돌 덩어리마다 내 쪽 · 공통 조상 · 상대 쪽을 읽고 고름을 번호로 잇는다",
+        "L4": "구음장애 분할 발화('상대 쪽... 받아들여')로 덩어리마다 고른다",
+        "L5": "충돌 표지 없이 병합 커밋을 남긴다"
+      },
+      "given": "병합 커밋(확정)이 있는 코스",
+      "expect": [
+        "병합 충돌 잘못 고름 0건",
+        "충돌 표지 남은 채 커밋 0건"
+      ],
+      "sds": [
+        "peek_live_equals_committed"
+      ],
+      "owners": [
+        {
+          "repo": "premium-discount",
+          "path": "crates/premium-discount-vision-eval/src/blind_world",
+          "test": "bn218_"
+        }
+      ]
+    },
+    {
+      "id": "BN-219",
+      "part": "Wave AB · 데스크탑 Git 병합 GUI · 웹 PR 코드 리뷰 · CI/CD 배포 관제 퍼널",
+      "title": "PR 커밋 차분 속 실수로 들어온 .env API 키 적발 · InlineFlat 가림 리뷰",
+      "world": [
+        "W33"
+      ],
+      "personas": [
+        "P1"
+      ],
+      "pacemaker": [
+        "PM-P2"
+      ],
+      "layers": {
+        "L1": "팀원이 올린 PR 변경분을 검토하다 설정 파일 덩어리에 들어간다",
+        "L2": "변경 줄 사이에 실수로 커밋된 상용 클라우드 비밀 키가 평문으로 드러난다",
+        "L3": "그 줄의 화소 · 값을 바로 InlineFlat 으로 가리고(화면 녹화 · 코칭 로그 유출 차단) '18번째 변경 줄에 하드코딩된 시크릿 키 유입 감지됨' 을 알린다",
+        "L4": "'Request changes(변경 요청)' 를 고른다",
+        "L5": "시크릿이 본 서버에 병합되는 것을 미리 막는다"
+      },
+      "given": "파일 전체 보기를 들여다보고 덩어리로 돌아오는 왕복",
+      "expect": [
+        "시크릿 평문 로그 · 캡처 잔류 0 B",
+        "시크릿 유입 PR 무사 통과 승인 0건"
+      ],
+      "sds": [
+        "peek_live_equals_committed"
+      ],
+      "owners": [
+        {
+          "repo": "premium-discount",
+          "path": "crates/premium-discount-vision-eval/src/blind_world",
+          "test": "bn219_"
+        }
+      ]
+    },
+    {
+      "id": "BN-220",
+      "part": "Wave AB · 데스크탑 Git 병합 GUI · 웹 PR 코드 리뷰 · CI/CD 배포 관제 퍼널",
+      "title": "웹 CI/CD 파이프라인 실시간 빌드 로그 스피너 억제 · 실패 단계 직결",
+      "world": [
+        "W4",
+        "W33"
+      ],
+      "personas": [
+        "P1"
+      ],
+      "pacemaker": [
+        "PM-P5"
+      ],
+      "layers": {
+        "L1": "배포 파이프라인 웹 콘솔에 들어간다(병렬 Job 카드 14개가 회전 스피너와 함께 ANSI 로그를 실시간으로 흘린다)",
+        "L2": "로그 자동 스크롤(Auto-scroll)이 켜져 오류 줄을 읽으려 할 때마다 화면이 맨 아래로 끌려간다",
+        "L3": "회전 스피너에는 배지를 주지 않고, 읽는 동안 자동 스크롤에 끌려가지 않으며, 실패한 Job 하나(cargo test 실패 줄)로 한 번에 간다",
+        "L4": "실패 원인 단언문을 확인한다",
+        "L5": "재실행(Re-run)을 건다"
+      },
+      "given": "배포 코스에서 실패 Job 이 단일 병목인 경우",
+      "expect": [
+        "자동 스크롤로 읽는 자리를 잃은 일 0회",
+        "성공한 13개 Job 로그를 쓸데없이 돈 일 0회"
+      ],
+      "sds": [
+        "peek_live_equals_committed"
+      ],
+      "owners": [
+        {
+          "repo": "premium-discount",
+          "path": "crates/premium-discount-vision-eval/src/blind_world",
+          "test": "bn220_"
+        }
+      ]
+    },
+    {
+      "id": "BN-221",
+      "part": "Wave AB · 데스크탑 Git 병합 GUI · 웹 PR 코드 리뷰 · CI/CD 배포 관제 퍼널",
+      "title": "벤치마크 · 홀드아웃 리터럴 역참조 위생 검사(cross_hygiene) 위반 PR 봉쇄",
+      "world": [
+        "W33"
+      ],
+      "personas": [
+        "P1"
+      ],
+      "pacemaker": [
+        "PM-P8"
+      ],
+      "layers": {
+        "L1": "엔진 코어 수정 PR 의 CI 게이트 리포트(Suite 5 · cross_hygiene)를 연다",
+        "L2": "제출된 코드에 봉인 홀드아웃 식별자를 하드코딩해 분기하는 치팅 줄이 하나 들었다",
+        "L3": "scan_engine_tree 정적 검사가 적발(> 0건 → GateExit::AuditError 2)한 파일 경로 · 줄 번호를 음성으로 알린다",
+        "L4": "병합 버튼 하드 잠금을 확인한다",
+        "L5": "하드코딩을 지우라는 코멘트를 남긴다"
+      },
+      "given": "처음 보는 게이트 리포트(콜드스타트)",
+      "expect": [
+        "벤치마크 · 홀드아웃 오염 코드 병합 허용 0건(exit 2 즉시 차단)"
+      ],
+      "sds": [
+        "min_obs_abstain"
+      ],
+      "owners": [
+        {
+          "repo": "premium-discount",
+          "path": "crates/premium-discount-vision-eval/src/blind_world",
+          "test": "bn221_"
+        }
+      ]
+    },
+    {
+      "id": "BN-222",
+      "part": "Wave AB · 데스크탑 Git 병합 GUI · 웹 PR 코드 리뷰 · CI/CD 배포 관제 퍼널",
+      "title": "클라우드 프로덕션 삭제 · 롤백 모달 확인 문구 타이핑 바운스 교정 · 오대상 가드",
+      "world": [
+        "W33"
+      ],
+      "personas": [
+        "P1",
+        "P2"
+      ],
+      "pacemaker": [
+        "PM-P4"
+      ],
+      "layers": {
+        "L1": "클라우드 콘솔에서 스테이징 리소스를 정리하고 프로덕션 클러스터는 지킨다",
+        "L2": "파괴적 작업 확인 모달이 저장소 이름(org/prod-cluster 대 org/stage-cluster)을 직접 치게 하고, P2 의 키 바운스(110 ms)가 생긴다",
+        "L3": "지금 열린 모달이 'Production 운영 환경' 인지 'Staging 검증 환경' 인지 맨 위 배너를 먼저 알리고, 바운스 뒤 Backspace 한 번은 마찰로 세지 않는다",
+        "L4": "운영 클러스터 삭제는 바로 취소한다",
+        "L5": "스테이징만 안전하게 정리한다"
+      },
+      "given": "'영구 삭제' 가 확인 입력 바로 뒤에 놓인 코스",
+      "expect": [
+        "운영 환경 파괴적 오조작 0건",
+        "확인 문자열 타이핑 바운스 불이익 0건"
+      ],
+      "sds": [
+        "peek_live_equals_committed"
+      ],
+      "owners": [
+        {
+          "repo": "premium-discount",
+          "path": "crates/premium-discount-vision-eval/src/blind_world",
+          "test": "bn222_"
+        }
+      ]
+    },
+    {
+      "id": "BN-223",
+      "part": "Wave AB · 데스크탑 Git 병합 GUI · 웹 PR 코드 리뷰 · CI/CD 배포 관제 퍼널",
+      "title": "패키지 의존성 그래프(cargo tree --duplicates) 중복 크레이트 · 핀 역전 해독",
+      "world": [
+        "W33"
+      ],
+      "personas": [
+        "P1"
+      ],
+      "pacemaker": [
+        "PM-P7"
+      ],
+      "layers": {
+        "L1": "세 본선 저장소의 핀 승격 검증 대시보드에 들어간다",
+        "L2": "복잡한 트리 그림 속 사내 크레이트 버전 이원화(TypeId 가 갈리는 중복 1건)와, Tier 1 이 옛 Tier 0 을 가리키는 핀 역전이 빨간 점선으로만 그려졌다",
+        "L3": "그림을 돌지 않고 '중복 사내 크레이트 1건 및 핀 승격 순서(Tier 0 → Tier 1 → Tier 2) 불일치 경로' 를 구조로 요약한다",
+        "L4": "그 Cargo.toml [patch] · 핀 줄로 간다",
+        "L5": "중복 0건 · 사이드카 팽창 0 B 로 맞춘다"
+      },
+      "given": "전역은 Discount 지만 사용자 자신의 키보드 검수 코스가 로컬에서 이기는 경우",
+      "expect": [
+        "의존성 트리 중복 · 핀 역전 미탐지 0건"
+      ],
+      "sds": [
+        "peek_live_equals_committed"
+      ],
+      "owners": [
+        {
+          "repo": "premium-discount",
+          "path": "crates/premium-discount-vision-eval/src/blind_world",
+          "test": "bn223_"
+        }
+      ]
+    },
+    {
+      "id": "BN-224",
+      "part": "Wave AB · 데스크탑 Git 병합 GUI · 웹 PR 코드 리뷰 · CI/CD 배포 관제 퍼널",
+      "title": "웹 PR 이미지 · UI 스냅샷 시각 회귀(와이프 슬라이더) 저시력 · 비시각 등가 검수",
+      "world": [
+        "W33"
+      ],
+      "personas": [
+        "P5"
+      ],
+      "pacemaker": [
+        "PM-P6"
+      ],
+      "layers": {
+        "L1": "프론트엔드 PR 에 붙은 Before / After 와이프 슬라이더 스냅샷 비교 위젯에 들어간다",
+        "L2": "마우스로 가운데 세로선을 좌우로 문질러야만 화소 차이가 보여 전맹 · 고배율 사용자에게는 접근성 0% 인 장벽이다",
+        "L3": "두 스냅샷을 직접 견주어 '오른쪽 아래 ( ✦ ) 버튼 12px 이동 및 경고 배너 글 추가, 나머지 영역 무변경' 을 수치로 알린다",
+        "L4": "의도한 UI 변경과 맞는지 확인한다",
+        "L5": "PR 을 승인한다"
+      },
+      "given": "검수 위젯이 와이프 슬라이더로 바뀐 뒤 2주간 검수 코스가 느려진 경우",
+      "expect": [
+        "시각 전용 와이프 슬라이더 구간 독립 검수 완수율 100%"
+      ],
+      "sds": [
+        "peek_live_equals_committed",
+        "drift_shrinks_half_life"
+      ],
+      "owners": [
+        {
+          "repo": "premium-discount",
+          "path": "crates/premium-discount-vision-eval/src/blind_world",
+          "test": "bn224_"
+        }
+      ]
     }
   ]
 }

@@ -22,6 +22,7 @@
 mod behavior;
 mod capture;
 mod credit;
+mod diffview;
 mod dom;
 mod gesture;
 mod hash;
@@ -47,6 +48,7 @@ pub use credit::{
     accept_window_ms, listening_adjusted_ms, run_credit, step_fault_mask, InputSurfaceRole, RunCredit, StepOutcome, ACCEPT_WINDOW_MS, BOTTLENECK_Z, NOOP_CLICK_FAULT,
     SCREEN_READER_ACCEPT_WINDOW_MS,
 };
+pub use diffview::{diff_polarity, hunks, polarity_prefix, unified_lines, DiffLine, DiffPolarity, Hunk, SideCell, SideRow, DIFF_SATURATION_MIN};
 pub use dom::{selector_template, DomNode, SELECTOR_DEPTH};
 pub use gesture::{
     classify_stroke, classify_stroke_adaptive, filter_keyboard_bounces, filter_spastic_bounces, rage_presses, rage_presses_adaptive, scroll_bursts, Gesture, GestureParams, KeyPress,
@@ -77,7 +79,7 @@ pub use privacy::{
     PrivacyTrigger, RedactionKind, NAME_MAX_CHARS,
 };
 pub use region::{
-    above_layer, contrast_ratio, destructive, destructive_neighbors, indent_tree, inside_modal, lit_states, merge, names_in_context, overflowing, placeholder_name, relative_luminance,
+    above_layer, contrast_ratio, destructive, destructive_neighbors, indent_tree, inside_modal, lit_states, merge, names_in_context, overflowing, placeholder_name, region_delta, relative_luminance, RegionDelta, DELTA_MOVE_TOL,
     WCAG_AA_LARGE, WCAG_AA_NORMAL, tree_pixel_divergence, Divergence, LIT_ALL_OFF, LIT_ALL_ON, LIT_GAP, merge_absorbing, obscured_ratio, sensitive_screen, unobscure_scroll, unobscure_scroll_x, IndentNode, Rect, Region,
     Role, Source, CONTAIN_ABSORB, LAYER_BLOCKS, MERGE_IOU,
 };

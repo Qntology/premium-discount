@@ -566,6 +566,80 @@ pub fn overflowing(boxes: &[Rect], frames: &[Rect], tolerance: f32) -> Vec<(usiz
         .collect()
 }
 
+/// 두 화면(바뀌기 전 · 뒤)의 영역 차이 ([`region_delta`])
+#[derive(Debug, Clone, PartialEq)]
+pub struct RegionDelta {
+    /// (뒤 화면 영역 번호, 가로 이동, 세로 이동: 창 기준)
+    pub moved: Vec<(usize, f32, f32)>,
+    /// 뒤 화면에만 있는 영역 번호
+    pub added: Vec<usize>,
+    /// 앞 화면에만 있는 영역 번호
+    pub removed: Vec<usize>,
+    /// 자리 · 역할은 같고 이름(글)이 바뀐 영역 (뒤 화면 번호)
+    pub renamed: Vec<usize>,
+    /// 바뀐 영역의 앞 · 뒤 사각형이 덮지 않은 창 넓이의 몫
+    pub unchanged_ratio: f32,
+}
+
+/// 중심이 이보다 적게 움직였으면 제자리다 (창 기준, 1440 px 화면의 약 3 px)
+pub const DELTA_MOVE_TOL: f32 = 0.002;
+
+/// 두 화면의 영역 목록을 견주어 옮겨진 · 생긴 · 없어진 · 글이 바뀐 영역과 바뀌지 않은 넓이의 몫을 낸다. 역할과 이름이 같은 영역끼리
+/// 먼저 짝짓고(가까운 것부터), 남은 것은 역할이 같고 자리가 겹치면(IoU 0.5 이상) 글이 바뀐 것으로 본다. 와이프 슬라이더를 문지르지 않고
+/// 시각 회귀를 검수한다. 영역은 부르는 쪽(비전 · 트리)이 두 화면에서 넘긴다
+pub fn region_delta(before: &[Region], after: &[Region]) -> RegionDelta {
+    let mut used_b = vec![false; before.len()];
+    let mut used_a = vec![false; after.len()];
+    let (mut moved, mut renamed) = (Vec::new(), Vec::new());
+    let mut changed: Vec<Rect> = Vec::new();
+    for (j, a) in after.iter().enumerate() {
+        let best = (0..before.len())
+            .filter(|&i| !used_b[i] && before[i].role == a.role && !a.name.trim().is_empty() && before[i].name.trim() == a.name.trim())
+            .min_by(|&x, &y| before[x].rect.center_distance(&a.rect).total_cmp(&before[y].rect.center_distance(&a.rect)));
+        if let Some(i) = best {
+            used_b[i] = true;
+            used_a[j] = true;
+            let ((bx, by), (ax, ay)) = (before[i].rect.center(), a.rect.center());
+            if before[i].rect.center_distance(&a.rect) > DELTA_MOVE_TOL {
+                moved.push((j, ax - bx, ay - by));
+                changed.push(before[i].rect);
+                changed.push(a.rect);
+            }
+        }
+    }
+    let pending: Vec<usize> = (0..after.len()).filter(|&j| !used_a[j]).collect();
+    for j in pending {
+        let a = &after[j];
+        let best = (0..before.len()).filter(|&i| !used_b[i] && before[i].role == a.role && before[i].rect.iou(&a.rect) >= 0.5).max_by(|&x, &y| {
+            before[x].rect.iou(&a.rect).total_cmp(&before[y].rect.iou(&a.rect))
+        });
+        if let Some(i) = best {
+            used_b[i] = true;
+            used_a[j] = true;
+            renamed.push(j);
+            changed.push(a.rect);
+        }
+    }
+    let added: Vec<usize> = (0..after.len()).filter(|&j| !used_a[j]).collect();
+    let removed: Vec<usize> = (0..before.len()).filter(|&i| !used_b[i]).collect();
+    changed.extend(added.iter().map(|&j| after[j].rect));
+    changed.extend(removed.iter().map(|&i| before[i].rect));
+    // 겹친 넓이를 두 번 세지 않게 격자(200 × 200)로 덮인 칸을 센다
+    const GRID: usize = 200;
+    let mut covered = vec![false; GRID * GRID];
+    for r in &changed {
+        let (x0, x1) = (((r.x * GRID as f32).floor() as usize).min(GRID), (((r.x + r.w) * GRID as f32).ceil() as usize).min(GRID));
+        let (y0, y1) = (((r.y * GRID as f32).floor() as usize).min(GRID), (((r.y + r.h) * GRID as f32).ceil() as usize).min(GRID));
+        for y in y0..y1 {
+            for x in x0..x1 {
+                covered[y * GRID + x] = true;
+            }
+        }
+    }
+    let unchanged_ratio = 1.0 - covered.iter().filter(|c| **c).count() as f32 / (GRID * GRID) as f32;
+    RegionDelta { moved, added, removed, renamed, unchanged_ratio }
+}
+
 /// 같은 역할 · 같은 이름의 영역이 둘 이상이면(표 줄마다 붙은 '다운로드' · '삭제') 그 줄의 이름표를 앞에 붙인다: 같은 줄(세로로 절반
 /// 넘게 겹침)에서 그 영역 왼쪽에 있는 가장 왼쪽 글 영역의 이름이다(WCAG 2.4.4 문맥 속 링크 목적). 번호 목록 · 낭독에서 열 개의 '다운로드'
 /// 가 서로 갈린다. 이름이 하나뿐이거나 줄 이름표가 없으면 그대로 둔다. 순서는 그대로다
@@ -766,6 +840,29 @@ mod tests {
         ];
         let names: Vec<String> = merge(regions, MERGE_IOU).into_iter().map(|r| r.name).collect();
         assert_eq!(names, vec!["네이비 백팩 정면", "가을 화보"]);
+    }
+
+    #[test]
+    fn a_moved_button_and_an_added_banner_are_the_whole_difference() {
+        let before = vec![
+            region("app>header", Role::Text, "주문 내역", (0.05, 0.05, 0.90, 0.06), Source::Vision),
+            region("app>card", Role::Text, "배송 중 2건", (0.05, 0.20, 0.90, 0.20), Source::Vision),
+            region("app>star", Role::Button, "( ✦ )", (0.90, 0.90, 0.05, 0.05), Source::Vision),
+            region("app>status", Role::Text, "오늘 도착", (0.05, 0.50, 0.40, 0.05), Source::Vision),
+        ];
+        let mut after = before.clone();
+        after[2].rect = Rect::new(0.90 + 12.0 / 1440.0, 0.90, 0.05, 0.05).unwrap();
+        after[3].name = "내일 도착".into();
+        after.push(region("app>banner", Role::Text, "점검 안내: 03:00 ~ 04:00", (0.05, 0.12, 0.90, 0.05), Source::Vision));
+        let d = region_delta(&before, &after);
+        assert_eq!(d.moved.len(), 1);
+        assert_eq!(d.moved[0].0, 2);
+        assert!((d.moved[0].1 * 1440.0 - 12.0).abs() < 0.5 && d.moved[0].2.abs() < 1e-6, "{:?}", d.moved);
+        assert_eq!((d.added.clone(), d.removed.clone(), d.renamed.clone()), (vec![4], vec![], vec![3]));
+        assert!(d.unchanged_ratio > 0.85 && d.unchanged_ratio < 0.95, "{}", d.unchanged_ratio);
+        // nothing changed: all unchanged
+        let same = region_delta(&before, &before);
+        assert!(same.moved.is_empty() && same.added.is_empty() && same.removed.is_empty() && same.renamed.is_empty() && same.unchanged_ratio == 1.0);
     }
 
     #[test]
