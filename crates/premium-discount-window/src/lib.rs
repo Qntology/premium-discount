@@ -46,7 +46,7 @@ pub use layer::{
     WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
 };
 pub use stage::{
-    classify_pointer, dock_position, effective_stage, grows_to, layout_mode, next_stage,
+    classify_pointer, dock_position, effective_stage, grows_to, layout_mode, next_stage, next_stage_guarded, GuardedStage,
     place_window, Anchor, LayoutMode, Platform, PointerAction, Position, Size, Stage, StageEvent,
     WorkArea, DOCK_MARGIN, DRAG_THRESHOLD, STAGE_SIZE,
 };

@@ -178,6 +178,30 @@ pub fn next_stage(current: Stage, event: StageEvent, ready: bool) -> Stage {
     }
 }
 
+/// [`next_stage_guarded`] 의 결과
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct GuardedStage {
+    pub stage: Stage,
+    /// 보내지 않은 글 때문에 닫지 않고 붙잡았다 (호스트는 "보내지 않은 글이 있습니다. Esc 를 한 번 더 누르면 닫습니다" 를 알린다)
+    pub held: bool,
+    /// Esc 로 한 번 붙잡았다: 이어 누른 Esc 는 닫는다
+    pub armed: bool,
+}
+
+/// [`next_stage`] 에 보내지 않은 글 보호를 더한 것. 서랍(3단계)에 보내지 않은 글(쓰던 질의 · 붙인 파일, `draft_pending`)이 있으면
+/// 바깥 누름(`Collapse`)은 닫지 않고, `Escape` 는 한 번 붙잡은 뒤(`armed`) 이어 누른 `Escape` 에서만 [`next_stage`] 대로 닫는다.
+/// 다른 사건은 붙잡음을 푼다. 글이 없으면 [`next_stage`] 와 같다 (louis-vision shared-ui 의 `( ✦ )` 팝오버 보호와 같은 규칙)
+pub fn next_stage_guarded(current: Stage, event: StageEvent, ready: bool, draft_pending: bool, armed: bool) -> GuardedStage {
+    if current == Stage::Drawer && draft_pending {
+        match event {
+            StageEvent::Collapse => return GuardedStage { stage: Stage::Drawer, held: true, armed: false },
+            StageEvent::Escape if !armed => return GuardedStage { stage: Stage::Drawer, held: true, armed: true },
+            _ => {}
+        }
+    }
+    GuardedStage { stage: next_stage(current, event, ready), held: false, armed: false }
+}
+
 /// 누르기와 끌기.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum PointerAction {
@@ -297,6 +321,25 @@ pub(crate) fn saturate(v: i64) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_unsent_draft_survives_one_escape_and_an_outside_click() {
+        // a draft in the drawer: an outside click never closes it; the first Esc holds, the second closes as before
+        let outside = next_stage_guarded(Stage::Drawer, StageEvent::Collapse, true, true, false);
+        assert_eq!(outside, GuardedStage { stage: Stage::Drawer, held: true, armed: false });
+        let first = next_stage_guarded(Stage::Drawer, StageEvent::Escape, true, true, false);
+        assert_eq!(first, GuardedStage { stage: Stage::Drawer, held: true, armed: true });
+        let second = next_stage_guarded(Stage::Drawer, StageEvent::Escape, true, true, first.armed);
+        assert_eq!(second, GuardedStage { stage: next_stage(Stage::Drawer, StageEvent::Escape, true), held: false, armed: false });
+        // typing on after the hold disarms it
+        let typed = next_stage_guarded(Stage::Drawer, StageEvent::Expand, true, true, true);
+        assert!(!typed.armed && typed.stage == Stage::Drawer);
+        // no draft, or not the drawer: exactly next_stage
+        for (stage, event) in [(Stage::Drawer, StageEvent::Escape), (Stage::Drawer, StageEvent::Collapse), (Stage::Feed, StageEvent::Escape), (Stage::Pill, StageEvent::Pill)] {
+            assert_eq!(next_stage_guarded(stage, event, true, false, false).stage, next_stage(stage, event, true));
+        }
+        assert_eq!(next_stage_guarded(Stage::Feed, StageEvent::Escape, true, true, false).stage, Stage::Pill, "only the drawer holds a draft");
+    }
 
     const HD: WorkArea = WorkArea {
         x: 0,

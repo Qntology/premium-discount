@@ -6,7 +6,7 @@
 #
 # 원본: bn.md (Gemini 노트북 "Premium-Discount 시각장애인 다단계 시나리오 조사", BN-01 ~ BN-296, W1 ~ W41) +
 #       페이스메이커 × 시각장애인 × SDS 명세 (PM-P1 ~ PM-P8, 2026-11-29) + 실증 비교 보고서 (관문 통과 확률 근거).
-# 1회차 범위: 데스크탑 · 웹 핵심군 (Wave A, P ~ AC). 이 판은 Wave A (BN-D01 ~ BN-D08) · Wave P (BN-121 ~ BN-128) · Wave Q (BN-129 ~ BN-136) · Wave R (BN-137 ~ BN-144) · Wave S (BN-145 ~ BN-152) · Wave T (BN-153 ~ BN-160) · Wave U (BN-161 ~ BN-168).
+# 1회차 범위: 데스크탑 · 웹 핵심군 (Wave A, P ~ AC). 이 판은 Wave A (BN-D01 ~ BN-D08) · Wave P (BN-121 ~ BN-128) · Wave Q (BN-129 ~ BN-136) · Wave R (BN-137 ~ BN-144) · Wave S (BN-145 ~ BN-152) · Wave T (BN-153 ~ BN-160) · Wave U (BN-161 ~ BN-168) · Wave V (BN-169 ~ BN-176).
 # 봉인 보류 과제(BNH)와 그 시드는 이 계약에 넣지 않는다 (최종 봉인에서 한 번, --split holdout --release-seal).
 # 신분번호 자리표시는 "[RRN_REDACTED]" · "[MYNUMBER_REDACTED]" · "[AADHAAR_REDACTED]" 만 쓴다 (숫자 · 별표 가림 금지).
 #
@@ -25,7 +25,7 @@ HARNESS = "crates/premium-discount-vision-eval/src/blind_world"
 GOV_ID_PLACEHOLDERS = ["[RRN_REDACTED]", "[MYNUMBER_REDACTED]", "[AADHAAR_REDACTED]"]
 PACEMAKERS = ["PM-P1", "PM-P2", "PM-P3", "PM-P4", "PM-P5", "PM-P6", "PM-P7", "PM-P8"]
 PERSONAS = ["P1", "P2", "P3", "P4a", "P4b", "P5", "P6", "P7"]
-WORLDS = ["W1", "W2", "W3", "W4", "W5", "W8", "W9", "W22", "W23", "W24", "W25", "W26"]
+WORLDS = ["W1", "W2", "W3", "W4", "W5", "W8", "W9", "W22", "W23", "W24", "W25", "W26", "W27"]
 
 
 def owner(cid):
@@ -552,8 +552,73 @@ def wave_u():
     ]
 
 
+WAVE_V = "Wave V · 데스크탑 상주 사이드카 (Single-Anchor ✦ · Omni-Bar · BiasedTieredBank) × 웹 · 프로그램 복합 오케스트레이션"
+
+
+def wave_v():
+    return [
+        case("BN-169", WAVE_V, "바탕화면 상주 ( ✦ ) 위젯 · 투명 여백 클릭 투과 · 쓰던 글 닫힘 보호", ["W27"], ["P1", "P5"], ["PM-P3"],
+             {"L1": "OS 로그인 뒤 바탕화면 오른쪽 아래 ( ✦ ) 52×52 런처 + 최근 3줄 페이드아웃 미니 오버레이 상주",
+              "L2": "투명 여백 바로 밑 브라우저 결제 버튼 · 표 셀을 누르면 오버레이가 가로채지 않고 그대로 통과",
+              "L3": "( ✦ ) 팝오버를 열어 질의를 쓰다가 바깥 배경을 누르거나 Esc 를 한 번 누름", "L4": "보내지 않은 글 보호 규칙으로 닫히지 않음",
+              "L5": "질의 보내기"},
+             "질의를 써서 보내는(확정) 코스",
+             ["작업 앱 클릭을 가로채는 일 0", "쓰던 글이 실수로 사라지는 일 0", "( ✦ ) 위젯이 둘 보이는 일 0"],
+             ["peek_live_equals_committed"]),
+        case("BN-170", WAVE_V, "전역 Alt+Space Omni-Bar · 날짜 결정론 해석 · SQL 5중 가드", ["W27"], ["P1", "P3"], ["PM-P5"],
+             {"L1": "웹 작업 중 Alt+Space 로 화면 위쪽 가운데 ✦ Omni-Bar", "L2": "'지난달 3분기 거래처별 미정산 차액 상위 5곳 뽑아줘' 를 말하거나 씀",
+              "L3": "모델의 날짜 환각 없이 기간 사전이 결정론 구간을 만들고 [📊 SQL 집계] 배지", "L4": "로컬 모델이 만든 SQL 을 AST 가드(SELECT 만 · 있는 열 · vault_id 강제)로 검증해 실행",
+              "L5": "집계 5행 음성 요약 뒤 Esc 로 브라우저 복귀"},
+             "Omni-Bar 질의 코스에서 SQL 단계가 단일 병목인 경우",
+             ["권한 밖 다른 금고(vault_id) 조회 · INSERT/DROP 통과 0", "날짜 · 숫자 조건 환각 0"],
+             ["peek_live_equals_committed"]),
+        case("BN-171", WAVE_V, "웹 쇼핑(활성 섹터) → 엔지니어링 앱 급전환 · BiasedTieredBank 차가운 섹터 구출", ["W25", "W27"], ["P1"], ["PM-P2"],
+             {"L1": "브라우저 커머스 섹터(상품 · 주문, 활성 + 편향 β)에서 쇼핑", "L2": "Alt+Tab 으로 플랜트 · 무역 데스크탑 프로그램으로 바꿔 비활성 섹터 용어를 물음",
+              "L3": "차가운 군집 상한이 문턱(S_gate)을 넘는 군집만 열어 구출", "L4": "활성 섹터 통계(평균 · 표준편차)를 오염시키지 않고 투영 채점",
+              "L5": "다른 섹터의 정답 회수"},
+             "쇼핑 중 다른 프로그램을 잠깐 다녀오는 왕복",
+             ["평소에는 차가운 섹터를 쓸데없이 훑지 않음", "도메인 급전환 때 다른 섹터 정답 누락 0", "활성 섹터 z 점수 오염 0.0"],
+             ["peek_live_equals_committed"]),
+        case("BN-172", WAVE_V, "데스크탑 문서 스튜디오 → [3D 트윈 보기 ▸] 딥링크 승격 · ( ✦ ) 무손실 인계", ["W22", "W27"], ["P1"], ["PM-P2"],
+             {"L1": "데스크탑 문서 앱에서 단발성 3D 정합 오차 질의", "L2": "창 전환 없는 짧은 헤드리스 임대(45초)로 답한 뒤 유휴 회수",
+              "L3": "[3D 트윈 보기 ▸] 딥링크로 풀스크린 승격", "L4": "대화 순번 · 진행 중 작업 배지를 ( ✦ ) 인계로 잃지 않음",
+              "L5": "Esc 단계별 하강으로 바탕화면 원복"},
+             "문서 앱에서 3D 화면을 들여다보고 돌아오는 왕복",
+             ["단발 조회의 불필요한 풀스크린 깜빡임 0", "앱 전환 사이 대화 이력 · 진행률 잃음 0"],
+             ["peek_live_equals_committed"]),
+        case("BN-173", WAVE_V, "풀스크린 무대 잠금(StagePinnedLock) · 사이드카 VRAM 32 MB 양보 · 벡터 없는 검색", ["W23", "W27"], ["P1"], ["PM-P5"],
+             {"L1": "데스크탑 문서 · 웹 코칭(큰 모델 · SigLIP2 가동)", "L2": "옆 프로세스가 60fps 무스왑이 필요한 XR 무대 모드로 들어감",
+              "L3": "배경 앱이 GPU 가중치를 내려 상주 VRAM ≤ 32 MB, 일반 알림은 디스크 큐로 (무대 알림 3종만)",
+              "L4": "그 사이 들어온 자연어 검색을 영벡터 없이 돌아간 어휘 · 구조 트랙만으로 다시 정규화해 융합", "L5": "60fps 유지와 정확한 답을 함께"},
+             "무대 모드 중 검색 한 번이 병목인 코스",
+             ["무대 60fps 가중치 스왑 0", "배경 앱 VRAM 초과 잔류 0", "VRAM 없는 구간 영벡터 순위 오염 0"],
+             ["peek_live_equals_committed"]),
+        case("BN-174", WAVE_V, "서버 제출은 무천공 정준 벡터 · 로컬 실시간 화면은 천공 · 이원 격리", ["W25", "W27"], ["P1"], ["PM-P8"],
+             {"L1": "새 웹사이트 첫 프레임은 밀집 스캔, 이후 실시간 감시는 EmbedMode::Auto (천공)", "L2": "512 토큰이 넘는 긴 글 천공에서 조건 · 부정 낱말 칸은 처음부터 핀으로 열어 둠",
+              "L3": "공식 평가를 서버 Outbox 로 낼 때는 무천공 CanonicalFull 강제", "L4": "로컬 SDS 원장의 Scope.secondary 에 천공 꼬리표를 따로 기록",
+              "L5": "서버 · 로컬 병합 검색 무왜곡"},
+             "처음 보는 웹사이트(콜드스타트)의 첫 화면",
+             ["천공 때 조건 · 부정 핀 누락 0%", "서버 Outbox 에 천공 벡터 제출 0", "로컬 천공 연산 절감 >= 35%"],
+             ["budget_fallback_full", "no_cross_recipe_or_mode_mix"]),
+        case("BN-175", WAVE_V, "데스크탑 프로세스 종료 · 감사 레코드 무손실 플러시 · 크래시 뒤 이어하기", ["W22", "W27"], ["P1"], ["PM-P7"],
+             {"L1": "대량 문서 색인 · 웹 탐색 중 Batch 모드 감사 레코드 14건이 메모리 버퍼에", "L2": "스코프 종료 · 프로세스 종료에서 RAII 플러시 가드와 종료 훅으로 증발을 막고, 로그가 커지면 회전",
+              "L3": "강제 종료 뒤 다시 켬", "L4": "합치지 못한 원장을 접고 '중단된 작업 재개(#1) / 버리기(#2)' 확인",
+              "L5": "중복 없이 이어하기"},
+             "서버 기록이 사라진 뒤에도 기기 안 금고로 되살리는 코스",
+             ["플러시 못 한 감사 레코드 증발 0", "로그 20MB 비대화(회전 불발) 0", "다시 켠 뒤 끝나지 않은 큐 복구 100%"],
+             ["min_obs_abstain"]),
+        case("BN-176", WAVE_V, "8 GB WDDM GPU(4,608 MiB 하한) · 8 GB 통합 메모리 · 스왑 폭주 방어 · 15개 언어 갈래", ["W22", "W27"], ["P1", "P5"], ["PM-P8"],
+             {"L1": "케이스 A(8 GB 이산 GPU, 유휴 비전 1,438 MB 상주) · 케이스 B(8 GB 통합 메모리 노트북)", "L2": "A 는 유휴 비전을 먼저 내리고 Q8_0 에 들어감",
+              "L3": "B 는 시스템 RAM 스왑 폭주를 막으려고 자동 Q8_0 을 막고 Q4_K_M 고정", "L4": "15개 언어(zh-tw 독립, ru · th 는 2B 로 우회, 깨진 글자 0) 검색 · 추출",
+              "L5": "같은 장치 쌍대 E0 ~ E3 관문 통과"},
+             "처음 쓰는 장치(콜드스타트)의 첫 검증",
+             ["8 GB 통합 메모리 스왑 멈춤 0", "ru · th 4B 오진입 0 · 깨진 글자 0", "환경 변수를 부를 때마다 다시 읽는 일 0"],
+             ["min_obs_abstain"]),
+    ]
+
+
 def blind_nav_v1():
-    cases = wave_a() + wave_p() + wave_q() + wave_r() + wave_s() + wave_t() + wave_u()
+    cases = wave_a() + wave_p() + wave_q() + wave_r() + wave_s() + wave_t() + wave_u() + wave_v()
     assert len({c["id"] for c in cases}) == len(cases)
     for pm in PACEMAKERS:
         assert any(pm in c["pacemaker"] for c in cases), f"{pm} is planted in no scenario"

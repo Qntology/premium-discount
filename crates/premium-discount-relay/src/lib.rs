@@ -29,6 +29,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use premium_discount_nms::embed::{cosine, TextEmbedder};
 use premium_discount_nms::korean::{hangul_tail_agrees, NOMINAL_TAILS};
+use premium_discount_nms::normalize::Word;
 use premium_discount_sds::{matrix, Moments};
 
 /// Stanza 낱말 하나 (UD 표기)
@@ -2003,6 +2004,161 @@ pub fn pinned_paragraph_indices_text(paragraphs: &[&str]) -> Vec<usize> {
     pinned_paragraph_indices(paragraphs, &[])
 }
 
+/// 긴 글 천공 한 번의 결과 ([`select_perforated_paragraphs`])
+#[derive(Debug, Clone, PartialEq)]
+pub struct PerforatedText {
+    /// 임베딩할 글: 남긴 문단을 빈 줄로 이은 것. 덜어 내지 않았으면(짧은 글 · 예산 초과) 원문 그대로
+    pub text: String,
+    /// 빈 줄로 나눈 문단 수
+    pub paragraphs: usize,
+    /// 제 내용 때문에 남긴 문단 (부정 · 조건 · 금액 · 네 자리 이상 숫자 · 기술 기호), 오름차순
+    pub anchors: Vec<usize>,
+    /// 남긴 문단 전부 (머리말 · 제목 · 표 줄, 고정 문단과 그 앞뒤 한 문단씩), 오름차순
+    pub kept: Vec<usize>,
+    /// 남긴 문단이 예산을 넘어 원문 전체를 한 번에 돈다 (SDS `budget_fallback_full`)
+    pub fallback_full: bool,
+}
+
+impl PerforatedText {
+    /// 실제로 글을 덜어 냈다
+    pub fn perforated(&self) -> bool {
+        !self.fallback_full && self.kept.len() < self.paragraphs
+    }
+
+    /// 남기려던 문단 비율 (문단이 없으면 1)
+    pub fn kept_ratio(&self) -> f32 {
+        if self.paragraphs == 0 {
+            1.0
+        } else {
+            self.kept.len() as f32 / self.paragraphs as f32
+        }
+    }
+}
+
+/// 조건 · 예외 · 한도 명사 (조사를 뗀 꼴과 견준다: "경우에는" → 경우)
+const KO_CONDITION_NOUNS: &[&str] = &["경우", "조건", "단서", "예외", "제외", "불가", "불가능", "금지", "이상", "이하", "미만", "초과"];
+/// 조사 목록에 없는 뒷말 ("이상인", "이상일", "경우엔")
+const KO_CONDITION_FOLLOWERS: &[&str] = &["인", "일", "엔"];
+/// 뒤에 "하다 · 되다" 가 붙어도 조건인 명사 ("제외한", "금지됩니다", "초과하면", "불가합니다"). 문턱 명사 이상 · 이하 · 미만은
+/// 빠진다: "이상한" 은 '이상하다'(낯설다)다
+const KO_CONDITION_VERBAL: &[&str] = &["제외", "금지", "초과", "불가", "불가능", "한정"];
+/// "한하다" ("회원에 한하여", "한해서", "한한다")
+const KO_LIMITED_TO: &[&str] = &["한하", "한해서", "한한"];
+const KO_LIGHT_VERB_HEADS: &[&str] = &["하", "한", "해", "했", "할", "함", "합", "되", "된", "됩", "될", "돼", "됐", "됨"];
+const EN_CONDITION_WORDS: &[&str] =
+    &["unless", "except", "exception", "exceptions", "excluding", "exclude", "excludes", "excluded", "prohibited", "void"];
+const EN_CONDITION_PAIRS: &[(&str, &str)] = &[("only", "if"), ("provided", "that"), ("subject", "to")];
+/// 금액 단위: 숫자 뒤에서만 금액이다 ("회원" · "원하는" 의 원, "we won" 의 won 은 아니다)
+const CURRENCY_UNITS: &[&str] =
+    &["원", "달러", "엔", "유로", "위안", "krw", "usd", "eur", "jpy", "cny", "won", "dollar", "dollars", "euro", "euros", "yen"];
+const CURRENCY_SYMBOLS: &[char] = &['$', '€', '£', '¥', '₩'];
+/// 한자어 수 ("오만 원", "삼천 원")와 그 끝 자리
+const KO_NUMERALS: &str = "일이삼사오육칠팔구십백천만억영공";
+const KO_NUMERAL_PLACES: &str = "십백천만억";
+
+fn condition_word(words: &[Word], i: usize) -> bool {
+    let w = &words[i];
+    let s = w.surface.as_str();
+    let lemma = w.lemma.as_str();
+    EN_CONDITION_WORDS.contains(&s)
+        || words.get(i + 1).is_some_and(|next| EN_CONDITION_PAIRS.iter().any(|(a, b)| *a == s && *b == next.surface))
+        || KO_CONDITION_NOUNS
+            .iter()
+            .any(|c| lemma == *c || lemma.strip_prefix(c).is_some_and(|rest| KO_CONDITION_FOLLOWERS.contains(&rest)))
+        || KO_LIMITED_TO.iter().any(|h| s.starts_with(h))
+        || KO_CONDITION_VERBAL
+            .iter()
+            .any(|stem| s.strip_prefix(stem).is_some_and(|rest| KO_LIGHT_VERB_HEADS.iter().any(|h| rest.starts_with(h))))
+}
+
+fn numeric_word(s: &str) -> bool {
+    s.chars().any(|c| c.is_ascii_digit())
+        || (!s.is_empty() && s.chars().all(|c| KO_NUMERALS.contains(c)) && s.chars().last().is_some_and(|c| KO_NUMERAL_PLACES.contains(c)))
+}
+
+/// 금액 낱말: 숫자에 붙은 단위("5000원", "5만원", "30달러에", "20usd") 또는 숫자 낱말 뒤의 단위("5만 원", "오만 원", "50 dollars")
+fn amount_word(words: &[Word], i: usize) -> bool {
+    let s = words[i].surface.as_str();
+    let rest = s.trim_start_matches(|c: char| c.is_ascii_digit());
+    let glued = rest.len() < s.len() && {
+        let unit = rest.trim_start_matches(|c: char| KO_NUMERAL_PLACES.contains(c));
+        CURRENCY_UNITS.contains(&premium_discount_nms::korean::noun_lemma(unit).as_str())
+    };
+    glued || (i > 0 && numeric_word(&words[i - 1].surface) && CURRENCY_UNITS.contains(&words[i].lemma.as_str()))
+}
+
+/// 기호 금액 ("$49", "€20", "49 $", "₩39,000"): 기호 바로 앞뒤(앞은 빈칸 하나까지)에 숫자
+fn symbol_amount(p: &str) -> bool {
+    let cs: Vec<char> = p.chars().collect();
+    cs.iter().enumerate().any(|(k, c)| {
+        CURRENCY_SYMBOLS.contains(c)
+            && (cs.get(k + 1).is_some_and(char::is_ascii_digit)
+                || (k > 0 && cs[k - 1].is_ascii_digit())
+                || (k > 1 && cs[k - 1] == ' ' && cs[k - 2].is_ascii_digit()))
+    })
+}
+
+/// 첫 패스가 반드시 볼 문단인가 ([`select_perforated_paragraphs`])
+fn paragraph_must_stay(p: &str) -> bool {
+    use premium_discount_nms::analyze::{clauses, Analyzer, RuleAnalyzer};
+    let mut n = premium_discount_nms::normalize::normalize(p);
+    RuleAnalyzer.analyze(&mut n);
+    let w = &n.words;
+    clauses(w).iter().any(|c| c.negators > 0)
+        || (0..w.len()).any(|i| condition_word(w, i) || amount_word(w, i))
+        || symbol_amount(p)
+        || p.chars().filter(char::is_ascii_digit).count() >= 4
+        || !technical_tokens(p).is_empty()
+}
+
+/// 장문(빈 줄로 나눈 문단 넷 이상) 천공의 문단 고르기: 첫 패스가 반드시 볼 문단을 남기고 나머지를 덜어 낸다.
+///
+/// * 머리말(0번)과 마크다운 제목(`#`) · 표 줄(`|`)은 그 문단만 남긴다.
+/// * 부정이 든 절이 있는 문단(premium-discount-nms 절 분석), 조건 · 예외 · 한도 낱말(경우 · 조건 · 단서 · 예외 · 제외 · 불가 · 금지 ·
+///   이상 · 이하 · 미만 · 초과 · 한하여, unless · except · only if · provided that · subject to · excluded · void), 금액(숫자 + 원 ·
+///   달러 · USD …, $ · € …), 네 자리 이상 숫자(식별자 · 날짜), 기술 기호([`technical_tokens`])가 든 문단은 앞뒤 한 문단과 함께 남긴다.
+/// * 낱말 단위로 견준다: "회원" · "직원" · "원하는" 의 "원", "이상한"(이상하다)의 "이상", "exceptional" 의 "except", "avoid" 의
+///   "void" 는 조건 · 금액이 아니다.
+/// * 남긴 문단 비율이 `max_ratio`(SDS `PERFORATION_BUDGET` 0.65)를 넘으면 원문 전체를 한 번에 돈다 (`fallback_full`).
+///
+/// louis-vision lv-core `select_perforated_document_text` 와 같은 자리다. 그쪽은 낱말 목록을 부분 문자열로 견주어 "회원" · "직원" ·
+/// "원하는" 이 든 문단까지 금액으로 남긴다.
+pub fn select_perforated_paragraphs(text: &str, max_ratio: f32) -> PerforatedText {
+    let paras: Vec<&str> = text.split("\n\n").map(str::trim).filter(|p| !p.is_empty()).collect();
+    let n = paras.len();
+    let whole = |anchors: Vec<usize>, kept: Vec<usize>, fallback_full: bool| PerforatedText {
+        text: text.to_string(),
+        paragraphs: n,
+        anchors,
+        kept,
+        fallback_full,
+    };
+    if n <= 3 {
+        return whole(Vec::new(), (0..n).collect(), false);
+    }
+    let mut keep = vec![false; n];
+    keep[0] = true;
+    let mut anchors = Vec::new();
+    for (i, p) in paras.iter().enumerate() {
+        if p.starts_with('#') || p.starts_with('|') {
+            keep[i] = true;
+        }
+        if paragraph_must_stay(p) {
+            anchors.push(i);
+            for k in keep.iter_mut().take(i + 2).skip(i.saturating_sub(1)) {
+                *k = true;
+            }
+        }
+    }
+    let kept: Vec<usize> = (0..n).filter(|&i| keep[i]).collect();
+    let over = kept.len() as f32 / n as f32 > max_ratio;
+    if over || kept.len() == n {
+        return whole(anchors, kept, over);
+    }
+    let out = kept.iter().map(|&i| paras[i]).collect::<Vec<_>>().join("\n\n");
+    PerforatedText { text: out, paragraphs: n, anchors, kept, fallback_full: false }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2757,5 +2913,47 @@ mod tests {
         assert!(pins.contains(&3), "polarity/negation paragraph must be pinned: {pins:?}");
         assert!(!pins.contains(&1), "plain prose need not be pinned: {pins:?}");
         assert!(!pins.contains(&4), "plain prose need not be pinned: {pins:?}");
+    }
+
+    #[test]
+    fn perforated_paragraphs_keep_negations_conditions_and_amounts_by_word() {
+        let paras = [
+            "캠핑 의자 안내",
+            "원하는 높이에 맞춰 다리 길이를 고를 수 있다",
+            "회원으로 가입하면 다음 주문부터 적립금이 쌓인다",
+            "상담 버튼을 누르면 담당 직원이 바로 답한다",
+            "이상한 소리가 나면 다리 고리를 다시 끼운다",
+            "The design is exceptional for its weight and helps you avoid sore backs",
+            "모래밭에서는 다리가 가라앉아 균형을 잡을 수 없다",
+            "가방에는 손잡이가 두 개 달려 있다",
+            "주문 금액이 5만 원 이상인 경우 배송비는 무료다",
+            "등받이는 머리까지 받쳐 준다",
+            "The frame can't be returned once the bag is opened",
+            "천은 젖은 수건으로 닦는다",
+            "Shipping costs $5 for small orders",
+            "다리 끝 고무마개가 미끄럼을 줄인다",
+            "색은 숲색과 모래색 두 가지다",
+            "아이들이 앉기에도 폭이 넉넉하다",
+            "Free returns apply only if the bag is still sealed",
+            "그물 주머니에 손전등을 넣는다",
+            "가을에는 방석을 얹어 쓴다",
+            "바람이 센 날에는 끈으로 묶는다",
+            "펼친 의자는 해변에서도 단단히 선다",
+            "즐거운 캠핑 되시기를 바란다",
+        ];
+        let text = paras.join("\n\n");
+        let r = select_perforated_paragraphs(&text, 0.65);
+        // 회원 · 직원 · 원하는 · 이상한 · exceptional · avoid 는 고정하지 않는다
+        assert_eq!(r.anchors, vec![6, 8, 10, 12, 16], "{r:?}");
+        assert!(r.perforated() && !r.fallback_full, "{r:?}");
+        assert_eq!(r.kept, vec![0, 5, 6, 7, 8, 9, 10, 11, 12, 13, 15, 16, 17], "{r:?}");
+        assert!(r.text.contains(paras[10]) && !r.text.contains(paras[2]), "{}", r.text);
+        // 문단마다 부정이면 남길 문단이 예산을 넘는다: 원문 전체를 한 번에
+        let dense = ["환불 규정", "사용한 상품은 환불할 수 없다", "포장을 뜯은 상품은 교환하지 않는다", "쿠폰 상품은 바꾸지 못한다", "Gift cards cannot be exchanged for cash"].join("\n\n");
+        let d = select_perforated_paragraphs(&dense, 0.65);
+        assert!(d.fallback_full && !d.perforated() && d.text == dense && d.kept_ratio() > 0.65, "{d:?}");
+        // 문단이 셋 이하면 천공하지 않는다
+        let short = select_perforated_paragraphs("가\n\n나\n\n다", 0.65);
+        assert!(!short.perforated() && !short.fallback_full && short.kept.len() == 3);
     }
 }

@@ -16,6 +16,9 @@
 //!
 //! * 긴 부정 "-지 않- · -지 못하-"("나쁘지 않았어", "별로진 않네", "가지 못했어")와 내용어 뒤의 "아니다"("추천은 아니야")는
 //!   부정(Negation)이다. 금지 "-지 마" 처럼 절 처음까지 거슬러 덮는다.
+//! * 능력 부정 "-ㄹ 수 없다"("받을 수 없다", "바꿀 수가 없습니다")도 긴 부정이다. 부사 "없이"("셀 수 없이 많은")와 그냥 "없다"
+//!   ("문제 없어": 있음의 부정)는 부정으로 보지 않는다. 영어 "cannot" 과 줄여 쓴 "n't"(정규화가 따옴표를 지워 "can t" · "isn t" 가
+//!   된다)는 "not" 처럼 다음 낱말을 덮는다.
 //! * 가벼운 동사 앞의 짧은 부정("추천 안 해")은 그 앞 명사까지 덮는다 ("추천하지 않아" 와 같은 뜻). 붙여 쓴 "안돼 · 못해" 도 부정이다.
 //! * 부정이 겹치면 낱말마다 덮은 수를 센다([`negation_counts`]): "안 좋지 않아" 의 "좋지" 는 2 — 이중 부정은 약한 긍정이다.
 //! * 절 나누기([`clauses`]): 역접 · 양보 연결어미(-는데 · -ㄴ데 · -던데 · -지만 · -어도 · -건만 · -길래)로 끝난 절, 그리고 접속
@@ -68,7 +71,7 @@ const PROHIBIT_SURFACES: &[&str] = &["마", "마라", "마요", "말고", "말�
 #[cfg(feature = "stanza")]
 const PROHIBIT_LEMMAS: &[&str] = &["마", "말"];
 /// Negating adverbs before a predicate.
-const NEG_ADVERBS: &[&str] = &["안", "못", "not", "never", "don't", "dont"];
+const NEG_ADVERBS: &[&str] = &["안", "못", "not", "never", "cannot", "don't", "dont"];
 /// CJK negation markers that bind only to an adjacent predicate/object window.
 const NEG_CJK_ADJACENT: &[&str] = &["不", "没", "沒", "非", "無", "不是", "没有", "沒有", "ない", "ません", "ず"];
 /// Korean determiners before a noun ("이 보스", "그 패턴").
@@ -93,6 +96,13 @@ const FUSED_SHORT_NEG: &[&str] = &[
 ];
 /// 긴 부정이 한 낱말에 붙은 꼴 ("나쁘지않았어", "가지못했어")
 const FUSED_LONG_NEG: &[&str] = &["지않", "진않", "지못하", "지못해", "지못했", "지못한", "지못할", "지못함"];
+/// 능력 부정 "-ㄹ 수 없다"의 의존 명사 ("받을 **수** 없다", "바꿀 **수가** 없습니다")
+const INABILITY_NOUNS: &[&str] = &["수", "수가", "수는", "수도", "수조차"];
+/// 줄여 쓴 영어 부정 "n't" 의 앞말: 정규화가 따옴표를 지워 "can't" 는 "can t", "isn't" 는 "isn t" 가 된다
+const EN_NOT_HOSTS: &[&str] = &[
+    "can", "don", "doesn", "didn", "isn", "aren", "wasn", "weren", "won", "wouldn", "couldn", "shouldn", "mustn", "needn", "haven",
+    "hasn", "hadn", "ain", "mightn", "shan",
+];
 /// 다음 절을 여는 역접 접속 부사 · 접속사: 그 앞 절이 양보 전제절이고 뒤 절이 주절이다 ("딜은 좋아 근데 비추")
 const ADVERSATIVE_CONJ: &[&str] =
     &["근데", "그런데", "하지만", "그렇지만", "그치만", "그래도", "그러나", "다만", "반면", "반면에", "but", "however"];
@@ -131,6 +141,24 @@ fn is_long_negation(prev: &Word, w: &Word) -> bool {
     let s = w.surface.as_str();
     let host = prev.surface.chars().count() >= 2 && ends_any(&prev.surface, LONG_NEG_HOSTS);
     (host && LONG_NEG_PREFIXES.iter().any(|p| s.starts_with(p))) || (COPULA_NEG.contains(&s) && prev.role != Role::Function)
+}
+
+/// 능력 부정 "-ㄹ 수 없다" ("받을 수 없다", "바꿀 수가 없습니다", "할 수도 없어"): ㄹ 받침으로 끝난 관형형 + 의존 명사 수 + 없-.
+/// 부사 "없이"("셀 수 없이 많은")는 부정이 아니고, "실수 없는" 처럼 수가 앞 낱말 속에 있으면 의존 명사가 아니다
+fn is_inability(words: &[Word], i: usize) -> bool {
+    if i < 2 {
+        return false;
+    }
+    let s = words[i].surface.as_str();
+    s.starts_with('없')
+        && !s.starts_with("없이")
+        && INABILITY_NOUNS.contains(&words[i - 1].surface.as_str())
+        && words[i - 2].surface.chars().last().and_then(jong) == Some(8)
+}
+
+/// 줄여 쓴 "n't" 의 "t" ("can t", "don t", "isn t"): 앞으로 덮는 "not" 과 같다
+fn contracted_not(words: &[Word], i: usize) -> bool {
+    i > 0 && words[i].surface == "t" && EN_NOT_HOSTS.contains(&words[i - 1].surface.as_str())
 }
 
 /// 가벼운 동사 ("추천 안 **해**", "공략 못 **했어**", "적용 안 **돼**"): 뜻은 앞 명사가 진다
@@ -218,7 +246,7 @@ pub fn negation_counts(words: &[Word]) -> Vec<u8> {
         let s = w.surface.as_str();
         if w.role == Role::Negation {
             let cjk_adj = NEG_CJK_ADJACENT.contains(&s) && w.upos != "AUX";
-            let adverb = (NEG_ADVERBS.contains(&s) && w.upos != "AUX") || cjk_adj;
+            let adverb = (NEG_ADVERBS.contains(&s) && w.upos != "AUX") || cjk_adj || contracted_not(words, i);
             if adverb {
                 // Forward window: CJK negators bind strictly to the adjacent target token.
                 let b = (i + 1).min(n - 1);
@@ -429,8 +457,10 @@ impl RuleAnalyzer {
             let s = words[i].surface.as_str();
             let after_predicate = i > 0 && is_predicate_like(&words[i - 1]);
             let long_negation = i > 0 && is_long_negation(&words[i - 1], &words[i]);
+            let other_negation = is_inability(words, i) || contracted_not(words, i);
             words[i].role = if (PROHIBIT_SURFACES.contains(&s) && after_predicate)
                 || long_negation
+                || other_negation
                 || NEG_ADVERBS.contains(&s)
                 || NEG_CJK_ADJACENT.contains(&s)
             {
@@ -485,6 +515,8 @@ impl StanzaAnalyzer {
             let after_predicate = i > 0 && is_predicate_like(&words[i - 1]);
             // 긴 부정 "-지 않-": 파서가 Polarity=Neg 를 주지 않아도 규칙 분석기와 같게
             let long_negation = i > 0 && is_long_negation(&words[i - 1], &words[i]);
+            // "-ㄹ 수 없다" 와 줄여 쓴 n't 도 규칙 분석기와 같게
+            let other_negation = is_inability(words, i) || contracted_not(words, i);
             let neg_feat = u.words.iter().any(|w| w.feats.contains("Polarity=Neg"));
             let w = &mut words[i];
             w.upos = u.upos.clone();
@@ -497,6 +529,7 @@ impl StanzaAnalyzer {
             w.role = if (verbal && PROHIBIT_LEMMAS.contains(&lemma) && after_predicate)
                 || neg_feat
                 || long_negation
+                || other_negation
                 || (u.upos == "ADV" && NEG_ADVERBS.contains(&w.surface.as_str()))
             {
                 Role::Negation
@@ -719,5 +752,30 @@ mod tests {
         assert_eq!(counts[3], 1, "不");
         assert_eq!(counts[4], 1, "推荐");
         assert_eq!(counts[5], 0, "购买 stays outside adjacent CJK negation window: {counts:?}");
+    }
+
+    #[test]
+    fn inability_and_english_contractions_are_negations() {
+        // "-ㄹ 수 없다" 는 긴 부정: 절 처음까지 거슬러 덮는다
+        let w = analyzed("환불은 열흘이 지나면 받을 수 없다");
+        assert_eq!(w[at(&w, "없다")].role, Role::Negation, "{w:?}");
+        assert!(w.iter().all(|x| x.negated), "{w:?}");
+        let w = analyzed("주문을 마친 뒤에는 색을 바꿀 수가 없습니다");
+        assert_eq!(clauses(&w).iter().map(|c| c.negators).sum::<u8>(), 1, "{w:?}");
+        // 가능 "-ㄹ 수 있다", 부사 "없이", 앞 낱말 속의 "수", 그냥 "없다" 는 부정이 아니다
+        for text in ["다리 길이를 세 단계로 고를 수 있다", "셀 수 없이 많은 별", "실수 없는 하루", "오늘은 문제 없어"] {
+            let w = analyzed(text);
+            assert!(w.iter().all(|x| x.role != Role::Negation && !x.negated), "{text}: {w:?}");
+        }
+        // 줄여 쓴 n't (곧은 따옴표 · 둥근 따옴표)와 cannot 은 not 처럼 다음 낱말을 덮는다
+        let w = analyzed("The frame can't be returned");
+        assert_eq!((w[at(&w, "t")].role, w[at(&w, "be")].negated), (Role::Negation, true), "{w:?}");
+        let w = analyzed("I don\u{2019}t recommend it");
+        assert!(w[at(&w, "recommend")].negated && !w[at(&w, "it")].negated, "{w:?}");
+        let w = analyzed("you cannot change the address");
+        assert!(w[at(&w, "change")].negated && !w[at(&w, "address")].negated, "{w:?}");
+        // 앞말이 n't 꼴이 아닌 "t" 는 부정이 아니다
+        let w = analyzed("a model t ford");
+        assert!(w.iter().all(|x| !x.negated), "{w:?}");
     }
 }

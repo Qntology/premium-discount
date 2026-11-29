@@ -11,12 +11,14 @@ use candle_core::{DType, Device, Tensor};
 use candle_nn::VarBuilder;
 use lv_core::gemma_audio::AudioTower;
 use lv_core::gemma_embed::{
-    select_perforated_document_text, GemmaEmbedder, GemmaPart, GemmaTextConfig, GemmaTextModel,
+    GemmaEmbedder, GemmaPart, GemmaTextConfig, GemmaTextModel,
     GemmaTokenTable, BOA_ID, BOI_ID, BOS_ID, EOA_ID, EOI_ID, EOS_ID, LONG_DOC_PERFORATE_THRESHOLD,
 };
 use lv_core::gemma_vision::{RgbImage, VisionTower};
 use lv_core::qcache::{cache_path, Fingerprint, QCache};
 use lv_core::quant::{Bits, Kernel, QuantEncoder, QuantRecipe, TowerQuant, TowerQuantPlan};
+// 긴 글 천공의 문단 고르기: 낱말 단위 조건 · 금액과 nms 부정 절 (lv-core 의 부분 문자열 고르기는 "회원" · "원하는" 도 금액으로 남긴다)
+use premium_discount_relay::select_perforated_paragraphs;
 use tokenizers::Tokenizer;
 
 use crate::embedding::Embedder;
@@ -314,7 +316,7 @@ impl EmbeddingGemma {
                         .get_ids()
                         .len();
                     let m = EmbedMode::Auto.resolve(intent, role, is_cpu, len, None, false);
-                    if m == EmbedMode::LocalPerforated && select_perforated_document_text(text, 0.65) == *text {
+                    if m == EmbedMode::LocalPerforated && !select_perforated_paragraphs(text, 0.65).perforated() {
                         EmbedMode::CanonicalFull
                     } else {
                         m
@@ -401,7 +403,7 @@ impl EmbeddingGemma {
         if mode == EmbedMode::LocalPerforated
             && encoding.get_ids().len() > LONG_DOC_PERFORATE_THRESHOLD
         {
-            let perf = select_perforated_document_text(text, 0.65);
+            let perf = select_perforated_paragraphs(text, 0.65).text;
             let enc_perf = self
                 .tokenizer
                 .encode(perf.as_str(), false)

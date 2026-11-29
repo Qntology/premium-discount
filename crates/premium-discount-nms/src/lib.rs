@@ -23,6 +23,7 @@
 pub mod analyze;
 pub mod domain;
 pub mod embed;
+pub mod fusion;
 pub mod korean;
 pub mod normalize;
 pub mod semantic;
