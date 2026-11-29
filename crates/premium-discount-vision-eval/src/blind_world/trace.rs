@@ -63,6 +63,8 @@ impl TraceSink {
             prejudice_deducted: false,
             uncatalogued_axis_writes: 0,
             input_mode: Some(input_mode.to_string()),
+            min_half_life_floor_ms: None,
+            drift_trigger_z: None,
         }
     }
 

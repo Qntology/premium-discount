@@ -27,6 +27,7 @@ pub mod fusion;
 pub mod graph;
 pub mod korean;
 pub mod mathsrc;
+pub mod multimodal;
 pub mod normalize;
 pub mod semantic;
 pub mod scope;

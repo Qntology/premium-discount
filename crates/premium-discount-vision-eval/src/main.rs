@@ -536,6 +536,21 @@ fn main() -> Result<()> {
         return Ok(());
     }
 
+    // `--suite embodied-sds`: the embodied axiom suite (contracts/blind_functional_tactile_sds_v1.json), diag only
+    if flag_val(&args, "--suite") == Some("embodied-sds") {
+        if split != "diag" {
+            eprintln!("[PD-VISION-EVAL] ERROR: --suite embodied-sds runs --split diag only (exit 2)");
+            std::process::exit(GateExit::AuditError.code());
+        }
+        let op_dir = flag_val(&args, "--op-dir").map(PathBuf::from);
+        let report = premium_discount_vision_eval::embodied_sds::run_embodied_sds_suite(&split, op_dir.as_deref())?;
+        println!("{}", serde_json::to_string_pretty(&report)?);
+        if !report.passed {
+            std::process::exit(GateExit::Regressed.code());
+        }
+        return Ok(());
+    }
+
     let check_hygiene = args.iter().any(|a| a == "--check-cross-repo-hygiene");
     let selftest = args.iter().any(|a| a == "--selftest");
     let plan_path = flag_val(&args, "--plan").map(PathBuf::from);

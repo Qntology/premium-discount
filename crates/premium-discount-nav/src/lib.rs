@@ -69,7 +69,7 @@ pub use order::{
 };
 pub use portfolio::{
     is_course_superseded_preserving_traits, scrub_workspace_identity, select_stratified_portfolio, PaceScale, PortfolioCourse, BRANCH_TOKEN, PATH_TOKEN, PER_GOAL_CAP,
-    PROTECTED_ACCESSIBLE_TRAITS, QUOTA_ACCESSIBLE, QUOTA_ELITE, QUOTA_ENTRY, QUOTA_POPULAR, TIME_TOKEN, VERSION_TOKEN,
+    PRESERVED_ON_SUPERSEDE, PROTECTED_ACCESSIBLE_TRAITS, QUOTA_ACCESSIBLE, QUOTA_ELITE, QUOTA_ENTRY, QUOTA_POPULAR, TIME_TOKEN, VERSION_TOKEN,
 };
 pub use privacy::{
     bidi_spoofed_extension, check_clipboard, clean_paste, evaluate_privacy, evaluate_privacy_inline, homoglyph_of, identity_leaks, paste_hazards, PasteFinding, PasteHazard, PastedRun, PASTE_INVISIBLE_CONTRAST,
@@ -94,7 +94,7 @@ pub use trial::{
     Collection, CourseEntry, DeadEndMark, GhostSyncState, Guide, LiveGuide, MarkOutcome, PersonalPaceProfile, PublicCourse, ReduceOptions, RouteEvalContext, Run, ShortcutKind, ShortcutWin,
     ShortcutWinV2, Step, StepKind, StepRef, TrialError, VerdictSummary, DEAD_END_MIN_FRICTION_Z, MAX_COURSES, MAX_DETOUR_LOOP_MS, MAX_RUN_MS, MAX_STEPS, MIN_SHORTCUT_MARGIN,
     MIN_SHORTCUT_SAVED_MS, SCROLL_REWIND_MS, SELECTION_SWIPE_MIN_PX, SLRU_MAX_PINNED, SLRU_PROTECTED_MIN_RUNS, SPLIT_UNIT_MS, TIER_MIN_DECIDED, TRAIT_LOW_DENSITY_CALM, TRAIT_NO_FINE_GESTURE,
-    TRAIT_TREE_ACCESSIBLE, TRIAL_SCHEMA,
+    TRAIT_ONE_HAND_SAFE, TRAIT_TACTILE_PROBED, TRAIT_TREE_ACCESSIBLE, TRIAL_SCHEMA,
 };
 
 #[cfg(test)]

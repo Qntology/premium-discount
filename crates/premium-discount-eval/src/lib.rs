@@ -6,6 +6,7 @@ pub mod calib;
 pub mod gate_ab;
 #[cfg(feature = "hygiene")]
 pub mod hygiene;
+pub mod physical_rule;
 pub mod ranking;
 pub mod rule;
 pub mod sds_audit;
@@ -18,6 +19,10 @@ pub use calib::{
     threshold_for_precision, CalibTable, LabelCalib, LabelRank, MultilabelRankBook, ECE_BINS,
 };
 pub use gate_ab::{compare_gate_arms, ArmRunSummary, DetectionCounters, GateAbVerdict};
+pub use physical_rule::{
+    dual_rate_verdict, judge_safety, safety_rule, DualRateVerdictReport, FastReflexSample, SafetyDirection, COGNITIVE_BRIEF_TARGET_HZ,
+    GMO_DETECTION_MAX_MS, REFLEX_HARD_GATE_MS,
+};
 #[cfg(feature = "hygiene")]
 pub use hygiene::{cargo_tree_duplicates, contains_ident_bounded, scan_engine_tree, verify_contract_sha256, CrateCopy, DuplicateCrate, HygieneFinding};
 pub use ranking::{
@@ -26,8 +31,8 @@ pub use ranking::{
     GateExit, Polarity, SplitMix64,
 };
 pub use sds_audit::{
-    parse_sds_trace_jsonl, summarize_sds_trace, verify_sds_trace_stream, SdsDialect, SdsInvariantReport, SdsTraceLineV1,
-    UnifiedSdsAuditSummary,
+    parse_sds_trace_jsonl, sd_mode_matches, summarize_sds_trace, verify_sds_trace_stream, SdsDialect, SdsInvariantReport,
+    SdsTraceLineV1, UnifiedSdsAuditSummary,
 };
 pub use synth_audit::{audit_synthetic_corpus, SynthAuditCfg, SynthAuditReport, SynthDoc, SynthQuery, SynthVerdict};
 pub use trajectory::{score_trajectory, summarize_trajectories, GateCheck, GateReportV1, TrajectoryScore, TrajectorySummary};

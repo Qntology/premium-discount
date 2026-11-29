@@ -737,6 +737,11 @@ fn default_nav_recipe() -> String {
 pub const TRAIT_NO_FINE_GESTURE: u16 = 1 << 0;
 pub const TRAIT_TREE_ACCESSIBLE: u16 = 1 << 1;
 pub const TRAIT_LOW_DENSITY_CALM: u16 = 1 << 2;
+/// 코스가 선탐침(접촉 쓸기 · 예압 · 펄스)을 거쳐 완주했다. 정안 고속 무탐침 코스가 이 코스를 대체하지 못한다
+/// (보호 탐색은 마찰이 아니다). 호스트가 체화형 코스에 붙인다
+pub const TRAIT_TACTILE_PROBED: u16 = 1 << 3;
+/// 한 손이 지팡이 · 휴대폰에 묶인 채 끝까지 갈 수 있는 코스
+pub const TRAIT_ONE_HAND_SAFE: u16 = 1 << 4;
 
 /// 콜렉션의 코스 하나 (내 기록)
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -2667,6 +2672,28 @@ mod tests {
 
         assert!(ghost_utility_v3(&strong) > ghost_utility_v3(&held));
         assert!(ghost_utility_v3(&old_route) < -300.0);
+    }
+
+    #[test]
+    fn an_unprobed_fast_course_cannot_supersede_a_tactile_probed_one() {
+        let s0 = step(StepKind::Screen, &hash_n(0xa0));
+        let a = step(StepKind::Region, &hash_n(0xa1));
+        let b = step(StepKind::Region, &hash_n(0xa2));
+        let goal = step(StepKind::Screen, &hash_n(0xaf));
+        let mut fast = public(vec![s0.clone(), a.clone(), goal.clone()], 15, 13, 1, vec![0, 4_000, 10_000], vec![0, 5_000, 12_000]);
+        fast.verdict = Some(VerdictSummary { tier: Tier::Premium, grade: Some(2), rank: Some(0.9), evidence: 5.0, reasons: vec![], recipe: RECIPE_V2.into() });
+        let mut probed = public(vec![s0.clone(), a.clone(), b.clone(), goal.clone()], 40, 30, 5, vec![0, 4_000, 12_000, 20_000], vec![0, 5_000, 14_000, 22_000]);
+        // the plain rule would let the faster strict-subset course take over
+        assert!(is_course_superseded(&probed, &fast, 0, 0, false));
+        for keep in [TRAIT_TACTILE_PROBED, TRAIT_ONE_HAND_SAFE] {
+            probed.interaction_traits = keep;
+            fast.interaction_traits = 0;
+            assert!(!crate::portfolio::is_course_superseded_preserving_traits(&probed, &fast, 0, 0, false), "trait {keep:#x}");
+            fast.interaction_traits = keep;
+            assert!(crate::portfolio::is_course_superseded_preserving_traits(&probed, &fast, 0, 0, false), "trait {keep:#x} carried");
+        }
+        // the Quota D entry condition itself is unchanged
+        assert_eq!(crate::portfolio::PROTECTED_ACCESSIBLE_TRAITS, TRAIT_NO_FINE_GESTURE | TRAIT_TREE_ACCESSIBLE);
     }
 
     #[test]

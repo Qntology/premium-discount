@@ -4,6 +4,11 @@
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroize;
 
+/// The L0 gate types live in [`crate::dimension`] and the split trigger in [`crate::route`]; they are re-exported here
+/// next to the screen geometry they extend.
+pub use crate::dimension::{DimensionGate, SurfaceDimension};
+pub use crate::route::SplitTrigger;
+
 /// Axis-aligned box in screen pixels (`x0,y0` inclusive top-left, `x1,y1` exclusive bottom-right).
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct BBox {

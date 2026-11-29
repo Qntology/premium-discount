@@ -14,10 +14,13 @@ use std::collections::{HashMap, HashSet};
 
 use premium_discount_verdict::Tier;
 
-use crate::trial::{is_course_superseded, PublicCourse, TRAIT_NO_FINE_GESTURE, TRAIT_TREE_ACCESSIBLE};
+use crate::trial::{is_course_superseded, PublicCourse, TRAIT_NO_FINE_GESTURE, TRAIT_ONE_HAND_SAFE, TRAIT_TACTILE_PROBED, TRAIT_TREE_ACCESSIBLE};
 
 /// 보호하는 접근성 특성 (Quota D 의 조건)
 pub const PROTECTED_ACCESSIBLE_TRAITS: u16 = TRAIT_NO_FINE_GESTURE | TRAIT_TREE_ACCESSIBLE;
+/// 대체할 때 새 코스가 옛 코스에서 물려받아야 하는 특성: 접근성 둘에 선탐침 · 한 손 안전을 더한다
+/// (Quota D 자격은 [`PROTECTED_ACCESSIBLE_TRAITS`] 그대로)
+pub const PRESERVED_ON_SUPERSEDE: u16 = PROTECTED_ACCESSIBLE_TRAITS | TRAIT_TACTILE_PROBED | TRAIT_ONE_HAND_SAFE;
 
 /// [`is_course_superseded`] 에 특성 보존을 더한 것: 옛 코스의 보호 특성을 새 코스가 다 갖춰야 대체할 수 있다
 pub fn is_course_superseded_preserving_traits(
@@ -27,7 +30,7 @@ pub fn is_course_superseded_preserving_traits(
     duel_losses: u32,
     old_recent_friction_worse: bool,
 ) -> bool {
-    let required = old.interaction_traits & PROTECTED_ACCESSIBLE_TRAITS;
+    let required = old.interaction_traits & PRESERVED_ON_SUPERSEDE;
     if (new.interaction_traits & required) != required {
         return false;
     }
