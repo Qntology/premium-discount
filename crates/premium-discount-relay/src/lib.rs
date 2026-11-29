@@ -2066,6 +2066,33 @@ fn exponent_after_ten(rest: &str) -> Option<i32> {
     e.parse().ok()
 }
 
+/// 금액 글을 엄격히 읽는다: "1,200,000원" · "₩1,200,000" · "KRW 1,200,000" · "1200000원" · "-35,000원". 천 단위 쉼표가 있으면 첫
+/// 묶음은 1 ~ 3자리, 나머지 묶음은 꼭 3자리다. 묶음이 어긋나면("1,2002600,000원" · "12,00,000원") None 이다: OCR 이 워터마크 숫자를
+/// 끼워 넣었거나 글자를 잃은 것이므로 원문을 다시 읽게 하고, 어림해 읽지 않는다. 수 말고 다른 글자가 섞여도 None 이다
+pub fn strict_amount(text: &str) -> Option<i64> {
+    let mut t = text.trim();
+    for prefix in ["₩", "￦", "KRW", "krw"] {
+        t = t.strip_prefix(prefix).unwrap_or(t).trim_start();
+    }
+    for suffix in ["원", "KRW", "krw"] {
+        t = t.strip_suffix(suffix).unwrap_or(t).trim_end();
+    }
+    let (negative, body) = match t.strip_prefix(['-', '−']) {
+        Some(rest) => (true, rest.trim_start()),
+        None => (false, t),
+    };
+    if body.is_empty() || !body.chars().all(|c| c.is_ascii_digit() || c == ',') {
+        return None;
+    }
+    let groups: Vec<&str> = body.split(',').collect();
+    let well_grouped = groups.len() == 1 || ((1..=3).contains(&groups[0].len()) && groups[1..].iter().all(|g| g.len() == 3));
+    if !well_grouped || body.len() > 20 {
+        return None;
+    }
+    let v: i64 = groups.concat().parse().ok()?;
+    Some(if negative { -v } else { v })
+}
+
 /// 글에 처음 나온 수를 과학 표기까지 읽는다: "1.0 × 10^3", "1.0x10^-2", "2.0 × 10²", "10³", "1.0E3", "3.5e-4", "1,200". 단위 · 비교
 /// 기호는 무시한다. 곱하기 뒤의 "10" 에 숫자가 바로 붙은 평탄한 꼴("1.0 × 103")도 10^3 으로 읽는다(과학 표기에서 × 103 을 뜻하는 일은
 /// 없다). 수가 없으면 None
@@ -3037,6 +3064,17 @@ mod tests {
         let m2 = merge3_paragraphs(&base, &mine2, &theirs).unwrap();
         assert_eq!((m2.conflicts.clone(), m2.merged[2].as_str()), (vec![2], "3절 단가 1,350원"));
         assert!(merge3_paragraphs(&base, &mine[..3], &theirs).is_none());
+    }
+
+    #[test]
+    fn amounts_are_read_strictly() {
+        for (t, v) in [("1,200,000원", 1_200_000), ("₩1,200,000", 1_200_000), ("KRW 1,200,000", 1_200_000), ("1200000원", 1_200_000), ("-35,000원", -35_000), ("0원", 0)] {
+            assert_eq!(strict_amount(t), Some(v), "{t}");
+        }
+        // a watermark digit run pushed into the amount, a lost digit, stray letters: read again, never guessed
+        for t in ["1,2002600,000원", "12,00,000원", "1,200,00원", "1,2OO,000원", "", "원"] {
+            assert_eq!(strict_amount(t), None, "{t}");
+        }
     }
 
     #[test]

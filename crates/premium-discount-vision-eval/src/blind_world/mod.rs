@@ -12,6 +12,7 @@ pub mod rng;
 pub mod suite;
 pub mod trace;
 pub mod wave_a;
+pub mod wave_aa;
 pub mod wave_p;
 pub mod wave_q;
 pub mod wave_r;
@@ -40,6 +41,7 @@ pub const WAVES: &[(&str, &[(&str, suite::Runner)])] = &[
     ("blind_nav_wave_x", wave_x::RUNNERS),
     ("blind_nav_wave_y", wave_y::RUNNERS),
     ("blind_nav_wave_z", wave_z::RUNNERS),
+    ("blind_nav_wave_aa", wave_aa::RUNNERS),
 ];
 
 /// 지금 있는 모든 묶음을 돌려 하나의 보고로 합친다 (원장 줄 수 · 위반 수는 묶음마다 더한다)

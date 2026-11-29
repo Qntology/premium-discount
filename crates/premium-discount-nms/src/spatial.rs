@@ -377,6 +377,30 @@ pub fn flame_self_widths(bars: &[FlameBar]) -> Vec<f32> {
         .collect()
 }
 
+/// OCR 글 토막 가운데 문서 워터마크(사번 · 이름 · 시각 · IP 를 비스듬히 되풀이해 깐 반투명 글)의 조각: 기울기가 본문 기울기
+/// (`body_angle_deg`, 쪽 기울기 보정 값)와 `max_skew_deg` 넘게 다르고, 빈칸을 뺀 글이 워터마크 글(되풀이되므로 두 번 이어 붙인 것)
+/// 안에 든다. 비스듬하지 않은 본문 숫자는 워터마크 글에 같은 숫자가 있어도("10") 남고, 비스듬해도 워터마크 글이 아닌 도장 · 손글씨
+/// ("승인")는 남는다. 글 · 기울기는 부르는 쪽(OCR 의 글 상자)이 넘긴다. 토막 번호를 낸다
+pub fn watermark_fragments(texts: &[&str], angles_deg: &[f32], watermark: &str, body_angle_deg: f32, max_skew_deg: f32) -> Vec<usize> {
+    let squeeze = |s: &str| s.chars().filter(|c| !c.is_whitespace()).collect::<String>().to_lowercase();
+    let mark = squeeze(watermark);
+    if mark.is_empty() {
+        return Vec::new();
+    }
+    let twice = format!("{mark}{mark}");
+    texts
+        .iter()
+        .zip(angles_deg)
+        .enumerate()
+        .filter(|(_, (t, a))| {
+            let piece = squeeze(t);
+            let skew = (**a - body_angle_deg + 180.0).rem_euclid(360.0) - 180.0;
+            !piece.is_empty() && skew.abs() > max_skew_deg && twice.contains(&piece)
+        })
+        .map(|(i, _)| i)
+        .collect()
+}
+
 /// 자기 시간 폭이 큰 막대 `k` 개: (막대 번호, 자기 폭 / 뿌리 막대 폭의 합). 큰 순, 같으면 번호 순
 pub fn top_self_time(bars: &[FlameBar], k: usize) -> Vec<(usize, f32)> {
     let own = flame_self_widths(bars);
@@ -390,6 +414,16 @@ pub fn top_self_time(bars: &[FlameBar], k: usize) -> Vec<(usize, f32)> {
 mod tests {
     use super::*;
     use crate::embed::{HashedNgramEmbedder, TextEmbedder};
+
+    #[test]
+    fn diagonal_watermark_pieces_are_told_from_body_text() {
+        let mark = "CONFIDENTIAL 홍길동 2026-11-28 10.20.30.40";
+        let texts = ["1,200,000원", "10.20", "홍길동 2026", "승인", "10", "40 CONFI", "합계"];
+        let angles = [0.4, -31.5, -32.0, -28.0, 0.0, -30.5, -0.3];
+        // the upright "10" is body text even though the watermark holds it; the slanted stamp "승인" is not the watermark
+        assert_eq!(watermark_fragments(&texts, &angles, mark, 0.0, 10.0), vec![1, 2, 5]);
+        assert!(watermark_fragments(&texts, &angles, "", 0.0, 10.0).is_empty());
+    }
 
     #[test]
     fn flame_self_time_subtracts_the_children_once() {

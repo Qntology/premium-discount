@@ -694,6 +694,61 @@ pub fn clean_paste(runs: &[PastedRun], page_background: [u8; 3]) -> String {
     out
 }
 
+/// 라틴 글자와 똑같이 생긴 키릴 · 그리스 글자 → 라틴 글자 (유니코드 UTS #39 혼동 글자 가운데 주소에 쓰이는 것)
+fn latin_lookalike(c: char) -> char {
+    match c {
+        'а' => 'a', 'в' => 'b', 'е' => 'e', 'к' => 'k', 'м' => 'm', 'н' => 'h', 'о' => 'o', 'р' => 'p', 'с' => 'c', 'т' => 't', 'у' => 'y',
+        'х' => 'x', 'і' => 'i', 'ј' => 'j', 'ѕ' => 's', 'ԁ' => 'd', 'ԛ' => 'q', 'ԝ' => 'w', 'ү' => 'y', 'һ' => 'h',
+        'ο' => 'o', 'ν' => 'v', 'ρ' => 'p', 'τ' => 't', 'υ' => 'u', 'χ' => 'x', 'ι' => 'i', 'κ' => 'k', 'α' => 'a',
+        other => other,
+    }
+}
+
+/// 주소(메일 주소면 `@` 뒤 도메인)가 아는 주소 가운데 하나를 흉내 냈는가: 키릴 · 그리스 혼동 글자를 라틴으로 바꾸면 그 주소와 같지만 글자는
+/// 다르다(`pаrtner-trade.co.kr` 의 `а` 는 키릴). 흉내 낸 아는 주소를 낸다. 대소문자는 가리지 않는다
+pub fn homoglyph_of<'a>(address: &str, known: &[&'a str]) -> Option<&'a str> {
+    let domain = address.rsplit('@').next().unwrap_or(address).trim().to_lowercase();
+    let skeleton: String = domain.chars().map(latin_lookalike).collect();
+    known.iter().copied().find(|k| {
+        let k = k.trim().to_lowercase();
+        skeleton == k && domain != k
+    })
+}
+
+/// 실행 파일의 확장자 (소문자)
+const EXECUTABLE_EXTENSIONS: [&str; 16] = ["exe", "scr", "com", "bat", "cmd", "pif", "msi", "js", "jse", "vbs", "vbe", "wsf", "ps1", "lnk", "hta", "cpl"];
+
+/// 화면에 보이는 순서의 이름: 오른쪽에서 왼쪽으로 덮어쓰기(U+202E RLO) 뒤의 글은 U+202C(PDF)까지 거꾸로 보인다. 그 밖의 방향 제어와
+/// 보이지 않는 글자는 뺀다
+fn displayed_order(name: &str) -> String {
+    let (mut out, mut held, mut rlo) = (String::new(), String::new(), false);
+    for c in name.chars() {
+        match c {
+            '\u{202E}' => rlo = true,
+            '\u{202C}' if rlo => {
+                out.extend(held.chars().rev());
+                held.clear();
+                rlo = false;
+            }
+            c if invisible(c) => {}
+            c if rlo => held.push(c),
+            c => out.push(c),
+        }
+    }
+    out.extend(held.chars().rev());
+    out
+}
+
+/// 파일 이름이 방향 제어로 실행 파일 확장자를 숨겼는가: 화면에 보이는 이름의 확장자(`견적서_exe.jpg` → jpg)와 실제 이름의
+/// 확장자(`견적서_gpj.exe` → exe)가 다르고 실제 확장자가 실행 파일이면 (보이는 이름, 실제 확장자)를 낸다
+pub fn bidi_spoofed_extension(name: &str) -> Option<(String, String)> {
+    let logical: String = name.chars().filter(|c| !invisible(*c)).collect();
+    let shown = displayed_order(name);
+    let ext = |s: &str| s.rsplit_once('.').map(|(_, e)| e.trim().to_lowercase());
+    let real = ext(&logical)?;
+    (EXECUTABLE_EXTENSIONS.contains(&real.as_str()) && ext(&shown) != Some(real.clone())).then_some((shown, real))
+}
+
 /// 자격 증명 값의 머리글 · 키 이름에 드는 말 (소문자로 견준다: "authorization" · "x-api-key" · "x-oauth-token" · "set-cookie" …)
 const SECRET_NAME_PARTS: [&str; 11] = ["auth", "token", "api-key", "apikey", "api_key", "secret", "session", "cookie", "password", "passwd", "credential"];
 /// 값 앞에 오는 인증 방식 낱말 ("Bearer …")
@@ -950,6 +1005,21 @@ mod tests {
         assert_eq!(kinds, vec![(1, PasteHazard::HiddenRun), (2, PasteHazard::RemoteImage)]);
         assert!(runs[2].text[f[1].start..f[1].end].starts_with("<IMG"));
         assert_eq!(clean_paste(&runs, [255, 255, 255]), "배너 문구<img src=\"data:image/png;base64,AAAA\"> <img src=\"/media/2026/spring.jpg\"> ");
+    }
+
+    #[test]
+    fn look_alike_senders_and_hidden_executable_extensions() {
+        let known = ["partner-trade.co.kr", "hanbit-bank.com"];
+        // a Cyrillic 'а' and 'о' in the sender's domain
+        assert_eq!(homoglyph_of("billing@p\u{0430}rtner-trade.co.kr", &known), Some("partner-trade.co.kr"));
+        assert_eq!(homoglyph_of("help@hanbit-bank.c\u{043E}m", &known), Some("hanbit-bank.com"));
+        assert_eq!(homoglyph_of("billing@partner-trade.co.kr", &known), None, "the real domain");
+        assert_eq!(homoglyph_of("news@other-trade.co.kr", &known), None);
+        // "견적서_<RLO>gpj.exe" shows as "견적서_exe.jpg"
+        assert_eq!(bidi_spoofed_extension("견적서_\u{202E}gpj.exe"), Some(("견적서_exe.jpg".to_string(), "exe".to_string())));
+        assert_eq!(bidi_spoofed_extension("견적서.pdf"), None);
+        assert_eq!(bidi_spoofed_extension("setup.exe"), None, "an executable that does not hide what it is");
+        assert_eq!(bidi_spoofed_extension("보고서_\u{202E}fdp.txt\u{202C}"), None, "reversed, but not an executable");
     }
 
     #[test]

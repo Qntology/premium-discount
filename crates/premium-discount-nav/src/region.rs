@@ -566,6 +566,44 @@ pub fn overflowing(boxes: &[Rect], frames: &[Rect], tolerance: f32) -> Vec<(usiz
         .collect()
 }
 
+/// 같은 역할 · 같은 이름의 영역이 둘 이상이면(표 줄마다 붙은 '다운로드' · '삭제') 그 줄의 이름표를 앞에 붙인다: 같은 줄(세로로 절반
+/// 넘게 겹침)에서 그 영역 왼쪽에 있는 가장 왼쪽 글 영역의 이름이다(WCAG 2.4.4 문맥 속 링크 목적). 번호 목록 · 낭독에서 열 개의 '다운로드'
+/// 가 서로 갈린다. 이름이 하나뿐이거나 줄 이름표가 없으면 그대로 둔다. 순서는 그대로다
+pub fn names_in_context(regions: Vec<Region>) -> Vec<Region> {
+    let key = |r: &Region| (r.role, r.name.trim().to_string());
+    let mut count: std::collections::HashMap<(Role, String), usize> = std::collections::HashMap::new();
+    for r in regions.iter().filter(|r| r.role != Role::Text && !r.name.trim().is_empty()) {
+        *count.entry(key(r)).or_default() += 1;
+    }
+    let same_row = |a: &Rect, b: &Rect| {
+        let overlap = (a.y + a.h).min(b.y + b.h) - a.y.max(b.y);
+        overlap > 0.5 * a.h.min(b.h)
+    };
+    let labels: Vec<Option<String>> = regions
+        .iter()
+        .map(|r| {
+            if r.role == Role::Text || count.get(&key(r)).copied().unwrap_or(0) < 2 {
+                return None;
+            }
+            regions
+                .iter()
+                .filter(|t| t.role == Role::Text && !t.name.trim().is_empty() && t.rect.x + t.rect.w <= r.rect.x + 1e-4 && same_row(&t.rect, &r.rect))
+                .min_by(|a, b| a.rect.x.total_cmp(&b.rect.x))
+                .map(|t| t.name.trim().to_string())
+        })
+        .collect();
+    regions
+        .into_iter()
+        .zip(labels)
+        .map(|(mut r, label)| {
+            if let Some(l) = label {
+                r.name = format!("{l} {}", r.name.trim());
+            }
+            r
+        })
+        .collect()
+}
+
 /// 되돌릴 수 없는 동작의 이름에 드는 말 (소문자로 견준다)
 const DESTRUCTIVE_WORDS: [&str; 16] = [
     "삭제", "즉시", "전체 배포", "배포", "초기화", "탈퇴", "영구", "덮어쓰기", "delete", "remove", "publish now", "deploy", "reset", "erase", "overwrite", "drop",
@@ -728,6 +766,27 @@ mod tests {
         ];
         let names: Vec<String> = merge(regions, MERGE_IOU).into_iter().map(|r| r.name).collect();
         assert_eq!(names, vec!["네이비 백팩 정면", "가을 화보"]);
+    }
+
+    #[test]
+    fn same_named_links_take_their_row_label() {
+        let mut regions = Vec::new();
+        for (k, file) in ["설계도_v3.dwg", "시방서.pdf", "현장사진.zip"].iter().enumerate() {
+            let y = 0.30 + 0.06 * k as f32;
+            regions.push(region(&format!("t>r{k}>c0"), Role::Text, file, (0.10, y, 0.25, 0.04), Source::Tree));
+            regions.push(region(&format!("t>r{k}>c1"), Role::Text, "820 MB", (0.40, y, 0.10, 0.04), Source::Tree));
+            regions.push(region(&format!("t>r{k}>c2"), Role::Link, "다운로드", (0.60, y + 0.005, 0.10, 0.03), Source::Tree));
+        }
+        regions.push(region("t>all", Role::Button, "모두 받기", (0.60, 0.50, 0.12, 0.04), Source::Tree));
+        // two "더 보기" cards with no row label stay as they are
+        regions.push(region("cards>0", Role::Link, "더 보기", (0.10, 0.70, 0.10, 0.04), Source::Tree));
+        regions.push(region("cards>1", Role::Link, "더 보기", (0.10, 0.80, 0.10, 0.04), Source::Tree));
+        let named: Vec<String> = names_in_context(regions).into_iter().map(|r| r.name).collect();
+        assert_eq!(&named[2], "설계도_v3.dwg 다운로드");
+        assert_eq!(&named[5], "시방서.pdf 다운로드");
+        assert_eq!(&named[8], "현장사진.zip 다운로드");
+        assert_eq!(&named[1], "820 MB", "labels themselves are not renamed");
+        assert_eq!(&named[9..], ["모두 받기", "더 보기", "더 보기"]);
     }
 
     #[test]

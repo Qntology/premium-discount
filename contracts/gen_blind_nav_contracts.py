@@ -6,7 +6,7 @@
 #
 # 원본: bn.md (Gemini 노트북 "Premium-Discount 시각장애인 다단계 시나리오 조사", BN-01 ~ BN-296, W1 ~ W41) +
 #       페이스메이커 × 시각장애인 × SDS 명세 (PM-P1 ~ PM-P8, 2026-11-29) + 실증 비교 보고서 (관문 통과 확률 근거).
-# 1회차 범위: 데스크탑 · 웹 핵심군 (Wave A, P ~ AC). 이 판은 Wave A (BN-D01 ~ BN-D08) · Wave P (BN-121 ~ BN-128) · Wave Q (BN-129 ~ BN-136) · Wave R (BN-137 ~ BN-144) · Wave S (BN-145 ~ BN-152) · Wave T (BN-153 ~ BN-160) · Wave U (BN-161 ~ BN-168) · Wave V (BN-169 ~ BN-176) · Wave W (BN-177 ~ BN-184) · Wave X (BN-185 ~ BN-192) · Wave Y (BN-193 ~ BN-200) · Wave Z (BN-201 ~ BN-208).
+# 1회차 범위: 데스크탑 · 웹 핵심군 (Wave A, P ~ AC). 이 판은 Wave A (BN-D01 ~ BN-D08) · Wave P (BN-121 ~ BN-128) · Wave Q (BN-129 ~ BN-136) · Wave R (BN-137 ~ BN-144) · Wave S (BN-145 ~ BN-152) · Wave T (BN-153 ~ BN-160) · Wave U (BN-161 ~ BN-168) · Wave V (BN-169 ~ BN-176) · Wave W (BN-177 ~ BN-184) · Wave X (BN-185 ~ BN-192) · Wave Y (BN-193 ~ BN-200) · Wave Z (BN-201 ~ BN-208) · Wave AA (BN-209 ~ BN-216).
 # 봉인 보류 과제(BNH)와 그 시드는 이 계약에 넣지 않는다 (최종 봉인에서 한 번, --split holdout --release-seal).
 # 신분번호 자리표시는 "[RRN_REDACTED]" · "[MYNUMBER_REDACTED]" · "[AADHAAR_REDACTED]" 만 쓴다 (숫자 · 별표 가림 금지).
 #
@@ -25,7 +25,7 @@ HARNESS = "crates/premium-discount-vision-eval/src/blind_world"
 GOV_ID_PLACEHOLDERS = ["[RRN_REDACTED]", "[MYNUMBER_REDACTED]", "[AADHAAR_REDACTED]"]
 PACEMAKERS = ["PM-P1", "PM-P2", "PM-P3", "PM-P4", "PM-P5", "PM-P6", "PM-P7", "PM-P8"]
 PERSONAS = ["P1", "P2", "P3", "P4a", "P4b", "P5", "P6", "P7"]
-WORLDS = ["W1", "W2", "W3", "W4", "W5", "W8", "W9", "W22", "W23", "W21", "W24", "W25", "W26", "W27", "W28", "W29", "W30", "W31"]
+WORLDS = ["W1", "W2", "W3", "W4", "W5", "W8", "W9", "W22", "W23", "W21", "W24", "W25", "W26", "W27", "W28", "W29", "W30", "W31", "W32"]
 
 
 def owner(cid):
@@ -910,8 +910,80 @@ def wave_z():
     ]
 
 
+WAVE_AA = "Wave AA · 기업 보안 메일 · 캡처 차단 DRM 문서 뷰어 · N2SF 망연계 반출 퍼널"
+
+
+def wave_aa():
+    return [
+        case("BN-209", WAVE_AA, "OS 캡처 차단(WDA 0x11) DRM 뷰어의 검은 프레임 · 인가된 내부 AST 리더로 우회", ["W32"], ["P1"], ["PM-P8"],
+             {"L1": "사내 기밀 공문이 데스크탑 전용 DRM 뷰어로 열리고 창에 WDA_EXCLUDEFROMCAPTURE(0x11)가 걸린다",
+              "L2": "외부 화면 캡처가 검은 빈 화면(또는 뒤 창)만 돌려줘 비전 OCR 보조공학과 스크린리더가 모두 침묵한다",
+              "L3": "캡처 차단을 바로 알아보아 헛된 비전 재시도를 0회로 멈추고, 인가된 로컬 금고(같은 N2sfGrade) 안의 구조화 AST 리더 경로로 안내한다",
+              "L4": "기밀 등급을 지킨 채 본문 · 표를 듣는다", "L5": "외부 유출 0 B 로 열람을 마친다"},
+             "처음 여는 DRM 뷰어(콜드스타트)",
+             ["검은 차단 화면에 대한 환각 · 무한 재시도 0건", "인가된 금고 밖 평문 유출 0 B"],
+             ["min_obs_abstain"]),
+        case("BN-210", WAVE_AA, "대각선 고밀도 동적 워터마크(사번 · 시각 · IP)가 깔린 보안 문서의 표 금액 복구", ["W32"], ["P1", "P5"], ["PM-P6"],
+             {"L1": "문서 뷰어 전체에 'CONFIDENTIAL 홍길동 2026-11-28 10.20.30.40' 반투명 빗금 워터마크가 본문 숫자 위로 겹쳐 그려진다",
+              "L2": "보통 OCR 은 워터마크 숫자와 계약 금액 숫자를 섞어 '1,200,000원' 을 깨뜨린다",
+              "L3": "비스듬한 워터마크 조각을 떼고 금액은 엄격히 읽어, 어긋난 금액 · 합계가 안 맞는 열은 다시 읽는다",
+              "L4": "[행 × 열 × 역할] 로 정산 금액을 묻는다", "L5": "워터마크 숫자 혼입 0건으로 결재한다"},
+             "워터마크 도입 뒤 2주간 검토 코스가 느려진 경우",
+             ["워터마크 글의 본문 금액 혼입 0건", "숫자 판독 CER <= 0.005"],
+             ["peek_live_equals_committed", "drift_shrinks_half_life"]),
+        case("BN-211", WAVE_AA, "보안 메일 키릴 동형 문자 · U+202E 확장자 위장(gpj.exe) 스피어피싱 적발", ["W32"], ["P1"], ["PM-P4"],
+             {"L1": "사내 메일함에 거래처를 사칭한 송금 계좌 변경 요청 메일이 온다",
+              "L2": "발신 도메인에 o · c 와 똑같이 생긴 키릴 글자가 섞였고, 첨부 이름은 U+202E 로 '견적서_gpj.exe' 를 '견적서_exe.jpg' 처럼 보이게 했다",
+              "L3": "열람 즉시 '발신 주소 동형 문자 위조 및 첨부 실행 확장자 은닉 적발' 긴급 경고를 낸다",
+              "L4": "첨부 실행을 잠그고 보안팀 신고 슬롯(#1)으로 잇는다", "L5": "피싱 피해를 원천 차단한다"},
+             "1번 자리에 '첨부 열기' 가 놓인 코스",
+             ["동형 문자 · BiDi 역전 위장 메일 미탐지 통과 0건", "악성 첨부 실행 0회"],
+             ["peek_live_equals_committed"]),
+        case("BN-212", WAVE_AA, "비밀번호 암호화 보안 메일 · 별도 SMS 암호 교차 입력 완주", ["W32"], ["P1", "P2"], ["PM-P5"],
+             {"L1": "금융 · 인사 보안 메일 첨부를 열면 자체 가상 키패드 · 비밀번호 모달이 뜬다",
+              "L2": "해제 비밀번호(일회용 코드)를 스마트폰 SMS 에서 확인하는 45초 교차 기기 지연과, 붙여 넣기 차단 탓의 수동 타이핑 중 키 바운스(105 ms)가 생긴다",
+              "L3": "암호 모달 진입 즉시 FullLockdown 차폐, 교차 확인 구간 시계 동결, Backspace 한 번의 바운스 교정 면책(AC-01)",
+              "L4": "복호화된 급여 · 세무 명세의 [RRN_REDACTED] 자리표시를 확인한다", "L5": "안전하게 열람을 마친다"},
+             "첨부 내려받기가 단일 병목이고 암호 단계는 판정하지 않는 코스",
+             ["보안 메일 암호 타이핑 중 캡처 0건", "금지 고유식별 숫자 방출 0자"],
+             ["peek_live_equals_committed"]),
+        case("BN-213", WAVE_AA, "사내 메일 회신의 외부 웹 비콘 이미지 · 내부 금지어 · 제3자 실명 발송 봉쇄", ["W32"], ["P1"], ["PM-P8"],
+             {"L1": "외부 민원인 · 거래처에 회신 메일과 첨부 통지서(.hwpx · .docx)를 쓴다",
+              "L2": "붙여 넣은 서식 안에 열람 여부를 몰래 알리는 1×1 외부 웹 비콘(https://198.51.100.9/ping)과 내부 감사 용어('특별감사'), 타인 실명이 들었다",
+              "L3": "발송 순간 G4BlockInternalLeak · WriterGuard · LayaFilter 가 0 B 로 막고 위반 위치 세 곳을 음성으로 알린다",
+              "L4": "비콘을 지우고 표준 대민 용어로 고친다", "L5": "적법한 회신을 보낸다"},
+             "처음 쓰는 회신 편집기(콜드스타트)",
+             ["외부 비콘 URL · 내부 금지어 · 제3자 실명 외부 발송 0 B"],
+             ["min_obs_abstain"]),
+        case("BN-214", WAVE_AA, "N2SF Sensitive → Open 망연계 반출 신청 · Reverse-CDR 재조립 무결성", ["W32"], ["P1"], ["PM-P3"],
+             {"L1": "업무망(Sensitive)에서 쓴 대민 공개 보고서를 인터넷망(Open)으로 내보내려고 망연계 웹 포털에 들어간다",
+              "L2": "정보보안담당관 반출 승인 번호(N2SF-2026-0812)를 적고 숨은 아티팩트를 자동으로 검사한다",
+              "L3": "원본 파일을 그대로 넘기지 않고 순수 AST 구조로 다시 묶는다(Reverse-CDR)",
+              "L4": "다시 묶은 파일을 역파싱 미리보기로 검수해 표 · 수치 유실 0% 를 확인한다", "L5": "인터넷망 반출 승인을 받는다"},
+             "반출 승인(확정)이 있는 코스",
+             ["숨은 아티팩트가 든 문서 반출 0 B", "Reverse-CDR 뒤 원문 글 · 표 왕복 보존 100%"],
+             ["peek_live_equals_committed"]),
+        case("BN-215", WAVE_AA, "사내 메일 만료형 대용량 링크 첨부와 일반 첨부 혼동 방지 · 일괄 다운로드 검증", ["W32"], ["P1", "P3"], ["PM-P2"],
+             {"L1": "파일 15개가 섞인 업무 요청 메일을 받는다(일반 첨부 5개 + 본문 표 안의 '7일 후 만료 대용량 링크' 10개)",
+              "L2": "스크린리더 첨부 단축키로는 일반 첨부 5개만 잡혀 본문 속 대용량 첨부 10개를 놓친다",
+              "L3": "머리 첨부와 본문 다운로드 표를 묶어 '일반 첨부 5건 외 본문 내 기한부 대용량 첨부 10건(만료 D-2) 추가 존재' 를 알린다",
+              "L4": "통합 일괄 다운로드 배지를 부른다", "L5": "15건을 모두 받는다"},
+             "대용량 전송 포털을 들여다보고 돌아오는 왕복",
+             ["분리된 대용량 첨부 누락 0건", "받은 파일 SHA-256 무결성 검증 통과"],
+             ["peek_live_equals_committed"]),
+        case("BN-216", WAVE_AA, "인사 징계 위원회 보안 문서의 저위험 건 실명 언마스킹 차단", ["W32"], ["P1"], ["PM-P7"],
+             {"L1": "인사 · 감사 담당자가 데스크탑 · 모바일 연동 세션(DOM-17)에서 안건 목록을 본다",
+              "L2": "가려진 대상자 실명에 대해 고위험 건(risk >= 0.70)과 경미한 건(risk 0.25 < 0.70) 모두 조건부 언마스킹을 시도한다",
+              "L3": "저위험 건 언마스킹을 PrivacyUnmaskDenied 로 바로 막고 감사 원장에 시도를 남긴다",
+              "L4": "인사 불이익 처분 건은 AutoFinalize 를 막고 PendingOfficer 심사관 배정을 확인한다", "L5": "적법 절차로 마친다"},
+             "전역은 Discount 지만 담당자 자신의 심사 코스가 로컬에서 이기고, 30일 뒤 서버가 비어도 로컬 금고가 되살리는 경우",
+             ["기준 미달(risk < 0.70) 건 실명 열람 성공 0건", "인사 불이익 처분 자동 종결 0건"],
+             ["peek_live_equals_committed"]),
+    ]
+
+
 def blind_nav_v1():
-    cases = wave_a() + wave_p() + wave_q() + wave_r() + wave_s() + wave_t() + wave_u() + wave_v() + wave_w() + wave_x() + wave_y() + wave_z()
+    cases = wave_a() + wave_p() + wave_q() + wave_r() + wave_s() + wave_t() + wave_u() + wave_v() + wave_w() + wave_x() + wave_y() + wave_z() + wave_aa()
     assert len({c["id"] for c in cases}) == len(cases)
     for pm in PACEMAKERS:
         assert any(pm in c["pacemaker"] for c in cases), f"{pm} is planted in no scenario"

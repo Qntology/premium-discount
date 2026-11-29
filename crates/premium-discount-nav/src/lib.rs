@@ -20,6 +20,7 @@
 //! 모델(SigLIP2 · granite) · 저장소(LanceDB) · HTTP 에 의존하지 않는다. 벡터는 앱이 임베딩해서 넘긴다.
 
 mod behavior;
+mod capture;
 mod credit;
 mod dom;
 mod gesture;
@@ -41,6 +42,7 @@ pub use behavior::{
     LiveParams, LiveProbeContext, Signal, UniversalChoiceBook, UniversalChoiceEntry, UniversalChoiceKind, Welford, CROSS_BOUNDARY_BOUNCE_WINDOW_MS, CROSS_BOUNDARY_HOP_DECAY, IDLE_AFK_CUTOFF_MS,
     PEEK_RETURN_MAX_MS, PRIVACY_PURGE_MS, READING_MS_PER_CHAR, STALLED_WAIT_FACTOR, STALLED_WAIT_MIN_MS,
 };
+pub use capture::{black_frame, CaptureGuard, CaptureVerdict, BLACKOUT_FRAMES, BLACK_FRAME_RATIO, BLACK_LUMA_MAX};
 pub use credit::{
     accept_window_ms, listening_adjusted_ms, run_credit, step_fault_mask, InputSurfaceRole, RunCredit, StepOutcome, ACCEPT_WINDOW_MS, BOTTLENECK_Z, NOOP_CLICK_FAULT,
     SCREEN_READER_ACCEPT_WINDOW_MS,
@@ -68,14 +70,14 @@ pub use portfolio::{
     PROTECTED_ACCESSIBLE_TRAITS, QUOTA_ACCESSIBLE, QUOTA_ELITE, QUOTA_ENTRY, QUOTA_POPULAR, TIME_TOKEN, VERSION_TOKEN,
 };
 pub use privacy::{
-    check_clipboard, clean_paste, evaluate_privacy, evaluate_privacy_inline, identity_leaks, paste_hazards, PasteFinding, PasteHazard, PastedRun, PASTE_INVISIBLE_CONTRAST,
+    bidi_spoofed_extension, check_clipboard, clean_paste, evaluate_privacy, evaluate_privacy_inline, homoglyph_of, identity_leaks, paste_hazards, PasteFinding, PasteHazard, PastedRun, PASTE_INVISIBLE_CONTRAST,
     PASTE_MIN_SIZE_PT, privacy_triggers, IdentityLeak, scrub_anchor, scrub_name, secret_spans, secret_zones, split_pin_fields, virtual_keypad, ClipboardCheck,
     InlineRedactionZone, CREDENTIAL_TABLE_MIN,
     PrivacyProbeInput, PrivacyShield,
     PrivacyTrigger, RedactionKind, NAME_MAX_CHARS,
 };
 pub use region::{
-    above_layer, contrast_ratio, destructive, destructive_neighbors, indent_tree, inside_modal, lit_states, merge, overflowing, placeholder_name, relative_luminance,
+    above_layer, contrast_ratio, destructive, destructive_neighbors, indent_tree, inside_modal, lit_states, merge, names_in_context, overflowing, placeholder_name, relative_luminance,
     WCAG_AA_LARGE, WCAG_AA_NORMAL, tree_pixel_divergence, Divergence, LIT_ALL_OFF, LIT_ALL_ON, LIT_GAP, merge_absorbing, obscured_ratio, sensitive_screen, unobscure_scroll, unobscure_scroll_x, IndentNode, Rect, Region,
     Role, Source, CONTAIN_ABSORB, LAYER_BLOCKS, MERGE_IOU,
 };
