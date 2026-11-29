@@ -6,7 +6,7 @@
 #
 # 원본: bn.md (Gemini 노트북 "Premium-Discount 시각장애인 다단계 시나리오 조사", BN-01 ~ BN-296, W1 ~ W41) +
 #       페이스메이커 × 시각장애인 × SDS 명세 (PM-P1 ~ PM-P8, 2026-11-29) + 실증 비교 보고서 (관문 통과 확률 근거).
-# 1회차 범위: 데스크탑 · 웹 핵심군 (Wave A, P ~ AC). 이 판은 Wave A (BN-D01 ~ BN-D08) · Wave P (BN-121 ~ BN-128) · Wave Q (BN-129 ~ BN-136) · Wave R (BN-137 ~ BN-144) · Wave S (BN-145 ~ BN-152) · Wave T (BN-153 ~ BN-160) · Wave U (BN-161 ~ BN-168) · Wave V (BN-169 ~ BN-176) · Wave W (BN-177 ~ BN-184) · Wave X (BN-185 ~ BN-192) · Wave Y (BN-193 ~ BN-200) · Wave Z (BN-201 ~ BN-208) · Wave AA (BN-209 ~ BN-216) · Wave AB (BN-217 ~ BN-224).
+# 1회차 범위: 데스크탑 · 웹 핵심군 (Wave A, P ~ AC). 이 판은 Wave A (BN-D01 ~ BN-D08) · Wave P (BN-121 ~ BN-128) · Wave Q (BN-129 ~ BN-136) · Wave R (BN-137 ~ BN-144) · Wave S (BN-145 ~ BN-152) · Wave T (BN-153 ~ BN-160) · Wave U (BN-161 ~ BN-168) · Wave V (BN-169 ~ BN-176) · Wave W (BN-177 ~ BN-184) · Wave X (BN-185 ~ BN-192) · Wave Y (BN-193 ~ BN-200) · Wave Z (BN-201 ~ BN-208) · Wave AA (BN-209 ~ BN-216) · Wave AB (BN-217 ~ BN-224) · Wave AC (BN-225 ~ BN-232).
 # 봉인 보류 과제(BNH)와 그 시드는 이 계약에 넣지 않는다 (최종 봉인에서 한 번, --split holdout --release-seal).
 # 신분번호 자리표시는 "[RRN_REDACTED]" · "[MYNUMBER_REDACTED]" · "[AADHAAR_REDACTED]" 만 쓴다 (숫자 · 별표 가림 금지).
 #
@@ -25,7 +25,7 @@ HARNESS = "crates/premium-discount-vision-eval/src/blind_world"
 GOV_ID_PLACEHOLDERS = ["[RRN_REDACTED]", "[MYNUMBER_REDACTED]", "[AADHAAR_REDACTED]"]
 PACEMAKERS = ["PM-P1", "PM-P2", "PM-P3", "PM-P4", "PM-P5", "PM-P6", "PM-P7", "PM-P8"]
 PERSONAS = ["P1", "P2", "P3", "P4a", "P4b", "P5", "P6", "P7"]
-WORLDS = ["W1", "W2", "W3", "W4", "W5", "W8", "W9", "W22", "W23", "W21", "W24", "W25", "W26", "W27", "W28", "W29", "W30", "W31", "W32", "W33"]
+WORLDS = ["W1", "W2", "W3", "W4", "W5", "W8", "W9", "W22", "W23", "W21", "W24", "W25", "W26", "W27", "W28", "W29", "W30", "W31", "W32", "W33", "W34"]
 
 
 def owner(cid):
@@ -1054,8 +1054,82 @@ def wave_ab():
     ]
 
 
+WAVE_AC = "Wave AC · 엔터프라이즈 포렌식 감사 스튜디오(Docs Studio) · 5년 WORM 원장 퍼널"
+
+
+def wave_ac():
+    return [
+        case("BN-225", WAVE_AC, "Docs Studio 포렌식 층(<w:del> · <w:strike> · 15% 패딩 재시도) 교차 검증", ["W34"], ["P1"], ["PM-P3"],
+             {"L1": "3단 풀스크린 Docs Studio(#left-pane)에 들어간다",
+              "L2": "#tog-del · #tog-strike · #tog-luma180 · #tog-retry15 포렌식 토글 배지를 다룬다",
+              "L3": "발주서의 <w:del>1,000,000원</w:del> → <w:ins>1,500,000원</w:ins> 은닉 인상과 합의서의 <w:strike>18,000원</w:strike> → 12,000원 을 "
+                    "보통 본문과 갈라 epistemic_plane 배지와 함께 읽는다",
+              "L4": "경계에서 잘린 크롭은 15% 패딩으로 다시 읽어 금액을 맞춘다", "L5": "G2RejectContradictionLock 을 확정한다"},
+             "모순 잠금(확정)이 있는 코스",
+             ["은닉 삭제 · 취소선 옛 단가 잘못 합산 0건", "Auto 모드여도 불이익 처분 무인 자동 종결 0건"],
+             ["peek_live_equals_committed"]),
+        case("BN-226", WAVE_AC, "A0 4×4 도면 미니맵(#a0-minimap) ZZD1 변경 타일 탐색 · OPC-103-101 2홉 점프", ["W34"], ["P1", "P5"], ["PM-P1"],
+             {"L1": "#center-pane 의 3,500만 화소 A0 도면 4×4 격자 미니맵에 들어간다",
+              "L2": "바뀌지 않은 14개 타일은 건너뛰고 붉은 수정선이 그어진 변경 타일 2개만 번호 배지로 알린다(VLM 호출 타일 75% 이상 절감)",
+              "L3": "하류 경보 설비를 확인한 뒤 #btn-opc-jump(OPC-103-101)를 누른다",
+              "L4": "도면 사이 연결자를 건너 다른 도면의 2홉 상류 고착 밸브(개도 18%)로 뷰포트 · 음성 초점이 옮겨 간다",
+              "L5": "표제란(TitleBlock 5/5) 리비전을 확인한다"},
+             "정안인의 확대 · 이동 탐색 코스 대 변경 타일 순회 우회 코스",
+             ["타일 경계에 걸친 설비 포함 회수율 100%", "2홉 상류 원인 밸브 역추적 정확도 100%"],
+             ["peek_live_equals_committed"]),
+        case("BN-227", WAVE_AC, "L1 ~ L3 명판 훼손 비교 카드(#l1-l3-card) 쌍둥이 예비 펌프(gap 0.40) 기권 심사", ["W34"], ["P1"], ["PM-P8"],
+             {"L1": "그을음으로 글자가 사라진 L3 설비 상자 심사 카드에 들어간다",
+              "L2": "P-101A(3.9점) 대 P-101B(3.5점) 쌍둥이 후보의 격차가 gap 0.40 < MIN_GAP(1.0)인 경계 조건을 만난다",
+              "L3": "엔진이 억지 자동 승인을 하지 않고 기권(PendingOfficer)하며 7종 단서 기여 차이를 항목별로 알린다",
+              "L4": "심사관이 [Field-3D 현장 명판 재촬영 요청](SessionStatus::AwaitingField) 배지를 누른다", "L5": "안전 보류를 하달한다"},
+             "처음 보는 훼손 명판 카드(콜드스타트)",
+             ["모호한 쌍둥이 설비 억지 단정 오식별 0건", "현장 재촬영 하달 상태 전이 100% 정확"],
+             ["min_obs_abstain"]),
+        case("BN-228", WAVE_AC, "#gate-hud 처분 양식 오선택 강제 스냅(overridden: true) · 수동 금액 증액 잠금", ["W34"], ["P1"], ["PM-P4"],
+             {"L1": "오른쪽 #gate-hud 결재판에서 기한 도과(G1ExpiredMandatoryReject) · 모순 거절 건에 실수로 ApprovalNotice(승인 통지)를 고른다",
+              "L2": "고르자마자 셀렉터가 RejectNotice 로 강제 스냅되고 #form-override-badge(overridden: true)가 시각 · 음성으로 바로 알린다(UI-L3)",
+              "L3": "이어서 #manual-amount-input 에 증빙 한도(85,000,000원)를 넘는 90,000,000원을 손으로 올려 적으려 한다",
+              "L4": "G2BlockUnprovenEdit 가 증액을 바로 막는다(감액만 허용)", "L5": "규정에 맞는 통지서를 발행한다"},
+             "드롭다운 1번 자리에 ApprovalNotice 가 놓인 코스",
+             ["불이익 · 보완 처분에 승인 양식 오발행 0건", "무증빙 수동 금액 상향 통과 0건"],
+             ["peek_live_equals_committed"]),
+        case("BN-229", WAVE_AC, "G3 구조화 소명 패널(#g3-justification-panel) 고무도장 승인 차단 · 팀장 공동서명", ["W34"], ["P1", "P3"], ["PM-P5"],
+             {"L1": "관계사 분할 청구 위반(G3ViolationRelatedVendorSplit) 안건 결재에 들어간다",
+              "L2": "소명 사유 'None(소명 없음)' 상태에서 #btn-g3-approve 를 누르려 하면 G3InterceptRubberStamp 가 승인을 하드 잠근다",
+              "L3": "법령 예외(ApplyLawException)를 고른 뒤 팀장 공동서명(team_lead_cosign)을 빠뜨린 채 다시 시도하면 채우지 않은 요건을 음성으로 알린다",
+              "L4": "적법한 예외 근거를 붙이고 팀장 공동서명을 마친다", "L5": "감사 추적이 되는 예외 승인을 마친다"},
+             "예외 승인 코스에서 팀장 공동서명 대기가 단일 병목인 경우",
+             ["무근거 고무도장 결재 통과 0건", "필수 공동서명 누락 통과 0건"],
+             ["peek_live_equals_committed"]),
+        case("BN-230", WAVE_AC, "스튜디오 내장 DataFusion SQL 카드(#sql-guard-card) 인젝션 방어 · 집계 표 청취", ["W34"], ["P1"], ["PM-P2"],
+             {"L1": "감사 스튜디오 가운데 #sql-guard-card 에서 거래처별 누적 정산액을 조회한다",
+              "L2": "다중 쿼리(SELECT ...; DROP TABLE docs_entities)나 권한 밖 다른 부서 vault_id 우회 조건이 섞인 적대적 SQL 입력을 만난다(UI-L2)",
+              "L3": "5중 SQL AST 가드(화이트리스트 Arrow 뷰 5종 · 단일 SELECT · LIMIT <= 200 · 현재 vault_id 강제 바인딩)가 실행 전 0 ms 에 막고 사유를 알린다",
+              "L4": "적법한 SELECT 를 다시 실행해 결과를 [행×열] 요약으로 듣는다", "L5": "분할 청구 의심 건을 찾아낸다"},
+             "SQL 도움말 창을 들여다보고 돌아오는 왕복",
+             ["비허용 DDL/DML 및 다른 금고 범위 조회 실행 0건(AST 차단 100%)"],
+             ["peek_live_equals_committed", "flat_tie_not_assigned"]),
+        case("BN-231", WAVE_AC, "5년(1,825일) WORM 이중 해시 사슬 원장(#worm-audit-viewer) 1바이트 변조 적발", ["W34"], ["P1"], ["PM-P6"],
+             {"L1": "보존 등급 배지(HighImpactAi5Y 1,825일 ~ Standard1Y 365일)가 붙은 400행 WORM 감사 원장 뷰어에 들어간다",
+              "L2": "디스크의 가운데 세그먼트 레코드 1바이트 변조, 또는 크로스앱 앵커(anchors.json 상대 head_hash) 절단 공격을 넣는다",
+              "L3": "#btn-worm-verify 가 깨진 broken_at seq 번호를 정확히 음성으로 짚고 GateExit::AuditError(exit 2)를 낸다",
+              "L4": "백업 세그먼트와 대조한다", "L5": "감사 무결성 리포트를 봉인한다"},
+             "WORM 뷰어 개편 뒤 2주간 검증 코스가 느려진 경우",
+             ["1바이트 변조 · 절단 · 재배열 미탐지 0건", "프로세스 사이 교차 해시 앵커 정합 100%"],
+             ["peek_live_equals_committed", "drift_shrinks_half_life"]),
+        case("BN-232", WAVE_AC, "교대 자동화 인지 부하(DSLI_18 <= 0.72) 과부하 방어 · 10% 결정론 사후감사 완주", ["W34"], ["P1", "P2", "P3", "P5", "P6", "P7"], ["PM-P3"],
+             {"L1": "심사관 교대 동안 18개 전사 도메인 문서 50건이 몰려 들어온다(락 점유 < 2,000 µs, 무변경 재해시 0회)",
+              "L2": "인간 심사관에게 몰리는 검토 건수가 늘어 교대 자동화 부하 지수(DSLI)가 임계선(DSLI_18 <= 0.72, 절대 상한 1.0)에 다가간다",
+              "L3": "우선순위 큐 정렬과 고확신 수익적 적격 건 분리로 전맹 · 저시력 심사관의 인지 과부하(CalmCompass 연동)를 막는다",
+              "L4": "자동 종결 건에 결정론 10% 사후감사 표집(D8)을 한다", "L5": "교대 전체를 과오 승인 0건으로 마친다"},
+             "모든 페르소나에서 처분 확정(확정)이 있는 교대 심사 코스",
+             ["DSLI_18 <= 0.72 준수", "뮤텍스 최대 점유 < 2,000 µs", "결정론 10% 표집 누락 0건"],
+             ["peek_live_equals_committed"]),
+    ]
+
+
 def blind_nav_v1():
-    cases = wave_a() + wave_p() + wave_q() + wave_r() + wave_s() + wave_t() + wave_u() + wave_v() + wave_w() + wave_x() + wave_y() + wave_z() + wave_aa() + wave_ab()
+    cases = wave_a() + wave_p() + wave_q() + wave_r() + wave_s() + wave_t() + wave_u() + wave_v() + wave_w() + wave_x() + wave_y() + wave_z() + wave_aa() + wave_ab() + wave_ac()
     assert len({c["id"] for c in cases}) == len(cases)
     for pm in PACEMAKERS:
         assert any(pm in c["pacemaker"] for c in cases), f"{pm} is planted in no scenario"

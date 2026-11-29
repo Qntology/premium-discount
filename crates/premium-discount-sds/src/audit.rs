@@ -148,6 +148,30 @@ pub fn verify_file(path: &Path) -> Result<VerifyOk, VerifyError> {
     Ok(VerifyOk { lines: count, last_hash: prev })
 }
 
+/// Verifies `path` against an anchor held outside the log folder (another app's copy of `(seq, hash)` for this session).
+///
+/// `verify_dir` compares a log with the `anchors.json` beside it; an attacker who cuts the tail and rewrites that file as well passes
+/// it. A cross-app anchor is not in their reach: the chain must reach `seq` and its hash at `seq` must equal `hash`. Lines after `seq`
+/// are allowed (the log grew after the anchor was taken). On a cut log the error's `line_no` is the first missing line.
+pub fn verify_with_anchor(path: &Path, seq: u64, hash: &str) -> Result<VerifyOk, VerifyError> {
+    let ok = verify_file(path)?;
+    let text = std::fs::read_to_string(path).map_err(|e| VerifyError { line_no: 0, reason: format!("read: {e}") })?;
+    let at_seq = text
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .filter_map(|l| serde_json::from_str::<FileLine>(l).ok())
+        .find(|fl| fl.line.seq == seq)
+        .map(|fl| fl.hash);
+    match at_seq {
+        None => Err(VerifyError {
+            line_no: ok.lines + 1,
+            reason: format!("cut: the chain ends at seq {} but the anchor holds seq {seq}", ok.lines),
+        }),
+        Some(h) if h != hash => Err(VerifyError { line_no: seq as usize, reason: "the hash at the anchored seq differs from the anchor".into() }),
+        Some(_) => Ok(ok),
+    }
+}
+
 pub fn verify_dir(log_dir: &Path, sds_digests: Option<&BTreeMap<String, String>>) -> Vec<SessionVerifyReport> {
     let anchors = load_anchors(log_dir);
     let mut files: Vec<PathBuf> = std::fs::read_dir(log_dir)
@@ -414,6 +438,36 @@ impl Drop for AuditLog {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_cut_tail_with_a_rewritten_anchor_file_is_caught_by_the_cross_app_anchor() {
+        let dir = std::env::temp_dir().join(format!("pd_audit_xanchor_{}_{}", std::process::id(), now_ms()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut log = AuditLog::open(&dir, "worm", 64).unwrap();
+        for k in 0..40 {
+            log.info("audit", format!("entry {k}"));
+        }
+        let (path, seq, head) = (log.path().unwrap().to_path_buf(), log.last_seq(), log.last_hash().to_string());
+        drop(log);
+        assert_eq!(verify_with_anchor(&path, seq, &head).map(|o| o.lines), Ok(40));
+        // the tail is cut and anchors.json rewritten to the new head: the folder alone looks clean
+        let txt = std::fs::read_to_string(&path).unwrap();
+        let kept: Vec<&str> = txt.lines().take(30).collect();
+        std::fs::write(&path, kept.join("\n") + "\n").unwrap();
+        let cut = verify_file(&path).unwrap();
+        save_anchor(&dir, AnchorEntry { session: "worm".into(), file: "worm.jsonl".into(), seq: 30, hash: cut.last_hash.clone(), updated_ms: now_ms() }).unwrap();
+        assert!(verify_dir(&dir, None).iter().all(|r| r.chain_ok && r.anchor_ok == Some(true)), "the folder's own anchor was rewritten");
+        let err = verify_with_anchor(&path, seq, &head).unwrap_err();
+        assert_eq!(err.line_no, 31, "{err:?}");
+        // an earlier anchor still matches a log that grew after it
+        assert!(verify_with_anchor(&path, 20, &{
+            let t = std::fs::read_to_string(&path).unwrap();
+            serde_json::from_str::<FileLine>(t.lines().nth(19).unwrap()).unwrap().hash
+        })
+        .is_ok());
+        assert!(verify_with_anchor(&path, 20, "0000").is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     fn tmpdir(tag: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("pd_audit_{tag}_{}_{}", std::process::id(), now_ms()));

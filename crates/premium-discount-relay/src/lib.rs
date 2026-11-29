@@ -2046,6 +2046,52 @@ pub fn merge3_paragraphs(base: &[&str], mine: &[&str], theirs: &[&str]) -> Optio
     Some(out)
 }
 
+/// 문서의 고친 흔적 표시 (OOXML `<w:del>` · `<w:ins>` · `<w:strike>`, HWPX 의 변경 추적)
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RevisionMark {
+    /// 보통 글
+    None,
+    /// 지운 글 (변경 추적의 삭제)
+    Deleted,
+    /// 넣은 글 (변경 추적의 삽입)
+    Inserted,
+    /// 취소선을 그은 글 (옛 값을 남겨 둔 것)
+    Struck,
+}
+
+/// 고친 흔적이 붙은 글 토막
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RevisionRun {
+    pub text: String,
+    pub mark: RevisionMark,
+}
+
+/// 고친 흔적을 가른 글: 지금 유효한 글(보통 · 넣은 글)과, 따로 알릴 지운 글 · 취소선 글 · 넣은 글
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct RevisionLayers {
+    pub current: String,
+    /// 지운 글과 취소선 글 (옛 값: 합산하지 않는다)
+    pub removed: Vec<String>,
+    pub inserted: Vec<String>,
+}
+
+/// 변경 추적 · 취소선 토막을 가른다. 지운 글 · 취소선 글은 지금 유효한 글에서 빼고 따로 모은다(옛 단가를 새 단가와 함께 합산하는 사고를
+/// 막는다). 넣은 글은 지금 유효한 글에 들고, 따로도 모은다(은닉 인상을 알린다)
+pub fn revision_layers(runs: &[RevisionRun]) -> RevisionLayers {
+    let mut out = RevisionLayers::default();
+    for r in runs {
+        match r.mark {
+            RevisionMark::None => out.current.push_str(&r.text),
+            RevisionMark::Inserted => {
+                out.current.push_str(&r.text);
+                out.inserted.push(r.text.clone());
+            }
+            RevisionMark::Deleted | RevisionMark::Struck => out.removed.push(r.text.clone()),
+        }
+    }
+    out
+}
+
 /// Git 병합 충돌 표지(`<<<<<<<` · `|||||||` · `=======` · `>>>>>>>`)로 나뉜 덩어리 하나. `start` · `end` 는 표지 줄 번호(0부터)
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConflictBlock {
@@ -3143,6 +3189,25 @@ mod tests {
         assert!(pins.contains(&3), "polarity/negation paragraph must be pinned: {pins:?}");
         assert!(!pins.contains(&1), "plain prose need not be pinned: {pins:?}");
         assert!(!pins.contains(&4), "plain prose need not be pinned: {pins:?}");
+    }
+
+    #[test]
+    fn deleted_and_struck_values_are_kept_apart_from_the_current_text() {
+        let run = |text: &str, mark: RevisionMark| RevisionRun { text: text.into(), mark };
+        let order = [
+            run("발주 금액 ", RevisionMark::None),
+            run("1,000,000원", RevisionMark::Deleted),
+            run("1,500,000원", RevisionMark::Inserted),
+            run(", 단가 ", RevisionMark::None),
+            run("18,000원", RevisionMark::Struck),
+            run(" 12,000원", RevisionMark::None),
+        ];
+        let l = revision_layers(&order);
+        assert_eq!(l.current, "발주 금액 1,500,000원, 단가  12,000원");
+        assert_eq!(l.removed, vec!["1,000,000원".to_string(), "18,000원".to_string()]);
+        assert_eq!(l.inserted, vec!["1,500,000원".to_string()]);
+        let tokens: Vec<i64> = l.current.split_whitespace().filter_map(|t| strict_amount(t.trim_end_matches(','))).collect();
+        assert_eq!(tokens, vec![1_500_000, 12_000]);
     }
 
     #[test]

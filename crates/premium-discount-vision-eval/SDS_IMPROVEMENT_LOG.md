@@ -1438,3 +1438,90 @@ louis-vision 엔진 결함 4건(L1 ~ L4)은 호스트 기대로 적고 재고정
   - 대화상자 맨 위 배너를 먼저 낭독 (raon-zena brief.rs · louis-vision lv-screen)
   - 중복 크레이트 · 핀 역전 구조 요약과 [patch] 줄 점프 (raon-zena brief.rs · louis-vision lv-doc)
   - ZZD1 화소 차분으로 영역이 놓친 변화 더하기 (louis-vision lv-doc vision/delta.rs)
+
+## 2026-11-29 · Wave AC (BN-225 ~ BN-232) 1회차 — 엔터프라이즈 포렌식 감사 스튜디오(Docs Studio) · 5년 WORM 원장
+
+8종 · 판정 38개가 통과했다. 호스트 몫 기대 11개는 따로 적었고, 원장은 60줄 · 위반 0이다. 누적은 120종(1회차 범위 전부) ·
+판정 707개 · 원장 674줄이다.
+
+- 엔진 결함 2건(E69 relay · E70 sds)은 판정을 짜면서 찾았다(그 일을 할 함수가 없었다).
+- 이 묶음은 louis-vision Docs Studio(데스크탑 앱)의 5관문 · 자동 종결 정책 · SQL AST 가드 · 보존 등급 · DSLI 가 대부분이라 그 몫은 호스트 기대로
+  적었다. louis-vision 엔진 크레이트(lv-doc 타일 · lv-domain 식별 · 연결자 추적)는 직접 불렀다.
+- 첫 하네스 실행에서 BN-226 이 실패했다. 하네스가 lv-doc `covering` 의 뜻을 잘못 썼다(H15).
+- 시험 범위의 빈틈 하나를 메웠다: sds 의 `audit` 모듈은 `audit` 기능 뒤에 있어 지금까지의 전체 회귀가 그 시험을 돌리지 않았다.
+  이번 회귀부터 `--features premium-discount-sds/audit` 를 켰다.
+
+### E69. 문서의 고친 흔적(삭제 · 삽입 · 취소선)을 갈라 읽을 함수가 없었다 (relay)
+- ① BN-225: 발주서에는 `<w:del>1,000,000원</w:del>` → `<w:ins>1,500,000원</w:ins>` 은닉 인상이 있다. 합의서에는 `<w:strike>18,000원</w:strike>` 옛 단가가
+  남았다 (`crates/premium-discount-relay/src/lib.rs`).
+  - 글을 그대로 이어 읽으면 옛 값까지 더해진다.
+- ② `revision_layers(runs) -> RevisionLayers { current, removed, inserted }` 와 `RevisionRun` · `RevisionMark { None, Deleted, Inserted, Struck }` 를 넣었다.
+  - 지운 글 · 취소선 글은 지금 유효한 글에서 빼고 따로 모은다.
+  - 넣은 글은 지금 글에 들고, 은닉 인상을 알리도록 따로도 모은다.
+- ③ 단위 시험: 지금 글 · 옛 값 · 넣은 값을 가르고, 지금 글의 금액은 E60 으로 [1,500,000, 12,000] 을 읽는다.
+- ④ BN-225: 다섯 줄의 합계가 2,217,000원으로 맞는다(옛 값 셋을 빼고). 그대로 이어 읽으면 3,330,000원이 된다. 넣은 값 1,500,000원은 은닉 인상으로 따로 알린다.
+- ⑤ .docx · .hwpx 에서 고친 흔적 토막을 뽑는 것은 louis-vision lv-doc(docs-io) 몫이다.
+
+### E70. 원장 폴더 밖의 앵커와 견주어 검증할 함수가 없었다 (sds)
+- ① BN-231: `verify_dir` 은 원장 옆의 `anchors.json` 과만 견준다 (`crates/premium-discount-sds/src/audit.rs`).
+  - 꼬리를 자르고 그 파일까지 새 머리로 고쳐 쓰면 폴더만 보고는 깨끗하다.
+  - 명세의 '크로스앱 앵커 절단 공격' 이 이것이다.
+- ② `verify_with_anchor(path, seq, hash)` 를 넣었다. 사슬이 바깥 앵커의 seq 까지 닿아야 하고, 그 seq 의 해시가 앵커와 같아야 한다.
+  - 앵커 뒤에 줄이 더 붙은 것은 괜찮다(앵커를 뜬 뒤 원장이 자랐다).
+  - 잘린 원장은 첫 빠진 줄 번호로 알린다.
+- ③ 단위 시험: 40줄을 30줄로 자르고 anchors.json 을 고쳐 쓰면 `verify_dir` 은 통과한다. 그러나 바깥 앵커는 31행을 짚는다.
+  더 앞선 앵커는 자란 원장과도 맞고, 틀린 해시는 거부한다.
+- ④ BN-231: 400줄 원장에 대한 공격 넷을 모두 잡았다. 성한 원장은 400줄 그대로 통과하고, 판정은 GateExit::AuditError(2)다.
+  - 1바이트 변조: 213행.
+  - 재배열: 120행.
+  - 꼬리 절단: 앵커 불일치.
+  - 절단 + 앵커 파일 위조: 폴더는 통과, 바깥 앵커는 371행.
+- ⑤ 보존 등급(1,825일 · 365일)과 앵커 사본을 다른 앱에 두는 일은 louis-vision lv-sds 몫이다. 바깥 앵커가 원장과 함께 털리면 이 검사도 소용없다.
+
+### H15. BN-226 첫 실행에서 하네스가 lv-doc `covering` 을 잘못 썼다 (하네스)
+- 하네스는 `covering(타일, 상자)` 를 '이 상자가 변경 타일에 드는가' 로 썼다.
+  - 실제 뜻은 '이 상자를 통째로 읽을 타일' 이다. 한 타일이 상자를 다 품으면 그 타일 하나다.
+  - 10 % 겹침 때문에 경계에 걸친 밸브 XV-1203 은 바뀌지 않은 이웃 타일이 다 품는다. 그래서 변경 타일의 설비 목록에서 빠졌다.
+- 실제 흐름대로 고쳤다.
+  - 변경 타일을 다시 읽으면 그 타일에 닿은 설비가 보인다(`Tile::touches`).
+  - 가장자리에서 잘린 상자는 `covering` 이 짚은 타일로 통째로 다시 읽는다.
+- 판정 기준(경계 설비 포함 · VLM 타일 75 % 이상 절감)은 그대로다. 결과: 변경 타일 2개 + 경계 재읽기 2개로 닿은 설비 9개를 모두 통째로
+  읽고(75.0 % 절감), 밸브도 들어간다.
+
+### 그 밖의 수치 (Wave AC)
+- BN-225: 모순 잠금(확정)은 코스에 남는다.
+- BN-226:
+  - 경보 ALARM-07 에서 OPC-103-101 을 건너 1홉 FT-77, 2홉 XV-1203(고착 밸브)에 닿는다. 3홉의 TK-1 과 다른 경보 계통은 들지 않는다.
+  - 변경 타일 순회 우회 코스는 Quota D 생존 1.0 이고, P5 의 런은 Premium 이다.
+  - VLM 타일 절감은 정확히 75 % 로 기준선에 걸친다(경계 재읽기 2개 때문).
+- BN-227:
+  - 쌍둥이 펌프(3.9 대 3.5, 차 0.40)는 lv-domain 이 PendingOfficer(ambiguous_gap_below_1_0)로 기권한다.
+  - 두 후보는 그림 유사도 하나만 다르다고 알린다.
+  - 남은 꼬리표(101A)가 보이면 같은 엔진이 5.4 대 3.5(차 1.9)로 바로 가린다(늘 기권하지는 않는다).
+- BN-228:
+  - 셀렉터가 RejectNotice 로 바뀐 것과 overridden 배지가 생긴 것을 E68 화면 차이로 알린다.
+  - 수동 금액 90,000,000원(한도 85,000,000원 초과)은 증액 차단, 80,000,000원은 감액 허용, 꼴이 어긋난 85,000,0000원은 다시 입력이다.
+  - 마찰 함정으로 ApprovalNotice 가 #1 에서 #3(맨 뒤)으로 간다.
+- BN-229:
+  - 소명 패널을 볼 때마다 채우지 않은 요건을 셋 → 둘 → 하나 → 없음으로 알린다. 마지막 변화(팀장 공동서명 서명됨)도 E68 로 짚는다.
+  - P3 의 '법령 예외로... 바꾸고 · 근거 붙여 줘' 는 한 발화다(E58 이 '예외로' 에서 기다린다).
+  - 예외 코스는 P1 · P3 모두 공동서명 단계만 귀책이다.
+- BN-230: 집계 표 질문 24개가 모두 제 칸에 닿았고(틀린 칸 0), 승인선 50,000,000원 바로 밑의 청구 셋을 읽는다. SQL 도움말을 보고 돌아온 것은 감점하지 않는다.
+- BN-231: WORM 뷰어 개편 뒤 검증 코스는 drift_z 2.04 로 반감기가 8.5일로 줄었다.
+- BN-232:
+  - 문서 50건(같은 것이 다시 온 10건은 화면 해시로 건너뜀)마다 번호를 한 번씩 매겼다. 프레임당 번호 매김 p50 52 µs · 최대 90 µs 로 2,000 µs 안이다.
+  - 처분 확정은 P1 · P2 · P3 · P5 · P6 · P7 모두 코스에 남는다.
+
+### 남은 한계 (Wave AC)
+- host_checks 11개:
+  - G2RejectContradictionLock 과 Auto 모드 불이익 처분의 PendingOfficer (louis-vision lv-agent gates.rs · policy.rs · apps/louis)
+  - 고친 흔적 epistemic_plane 배지와 15 % 패딩 크롭 다시 읽기 (louis-vision lv-doc · apps/louis, D1 · D9)
+  - ZZD1 변경 타일 고르기와 표제란 TitleBlock 5/5 (louis-vision lv-doc vision/delta.rs · apps/louis, D12)
+  - #btn-opc-jump 로 다른 도면의 상류 밸브로 뷰포트 · 음성 초점 옮기기 (louis-vision apps/louis)
+  - Field-3D 재촬영 요청(SessionStatus::AwaitingField)과 7종 단서 기여도 낭독 (louis-vision apps/louis · lv-domain)
+  - G2BlockUnprovenEdit 증액 차단과 셀렉터 강제 스냅 (louis-vision lv-agent gates.rs · apps/louis, UI-L3)
+  - G3InterceptRubberStamp 와 team_lead_cosign (louis-vision lv-agent gates.rs · apps/louis, D2 · UI-L3)
+  - 5중 SQL AST 가드 0 ms 차단과 사유 낭독 (louis-vision apps/louis sql_guard.rs, UI-L2 · DataFusion)
+  - 보존 등급 배지 · 백업 세그먼트 대조 · 무결성 리포트 봉인 (louis-vision lv-sds · apps/louis, Phase 15)
+  - DSLI_18 <= 0.72 우선순위 큐 · CalmCompass (louis-vision lv-agent · apps/louis, D7)
+  - 결정론 10 % 사후감사 표집 (louis-vision lv-agent policy.rs post_audit_sample, D8)
