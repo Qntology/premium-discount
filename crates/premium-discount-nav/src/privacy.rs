@@ -673,6 +673,49 @@ pub fn secret_spans(text: &str) -> Vec<(usize, usize)> {
     merged
 }
 
+/// 익명 심사본에 남은 신원 하나 ([`identity_leaks`])
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IdentityLeak {
+    /// 그 글이 든 자리 (문서 속성 `Author` · 그림 대체 글 · 숨은 주석 …, 부르는 쪽이 붙인 이름)
+    pub field: String,
+    /// 그 자리 글을 접은 꼴(소문자, 빈칸 하나) 안의 바이트 범위
+    pub start: usize,
+    pub end: usize,
+}
+
+fn fold_case(s: &str) -> String {
+    s.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()
+}
+
+/// 익명 심사(Double-Blind) 제출본의 자리마다 저자 신원(`identity`: 이름 · 소속 · 메일 등, 부르는 쪽이 준다)과 메일 주소가 남았는지 본다.
+/// 대소문자 · 빈칸 수는 가리지 않는다. 메일 주소는 `identity` 에 없어도 잡는다
+pub fn identity_leaks(fields: &[(&str, &str)], identity: &[&str]) -> Vec<IdentityLeak> {
+    let mut out = Vec::new();
+    for (field, text) in fields {
+        let folded = fold_case(text);
+        let mut hits: Vec<(usize, usize)> = identity
+            .iter()
+            .map(|id| fold_case(id))
+            .filter(|id| !id.is_empty())
+            .flat_map(|id| folded.match_indices(&id).map(|(s, m)| (s, s + m.len())).collect::<Vec<_>>())
+            .collect();
+        let mut at = 0;
+        for word in folded.split(' ') {
+            let w = word.trim_matches(|c: char| "<>()[],;\"'".contains(c));
+            if w.split_once('@').is_some_and(|(u, d)| !u.is_empty() && d.contains('.')) {
+                if let Some(off) = folded[at..].find(w) {
+                    hits.push((at + off, at + off + w.len()));
+                }
+            }
+            at += word.len() + 1;
+        }
+        hits.sort_unstable();
+        hits.dedup();
+        out.extend(hits.into_iter().map(|(start, end)| IdentityLeak { field: (*field).to_string(), start, end }));
+    }
+    out
+}
+
 fn credential_table(regions: &[Region]) -> bool {
     regions.iter().filter(|r| !secret_spans(&r.name).is_empty()).count() >= CREDENTIAL_TABLE_MIN
 }
@@ -701,6 +744,20 @@ pub fn secret_zones(regions: &[Region]) -> Vec<InlineRedactionZone> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn identity_left_in_metadata_alt_text_and_comments_is_found() {
+        let fields = [
+            ("pdf:Author", "Jiwoo  Kim"),
+            ("figure-2:alt", "Setup by Kim lab, Hanbit University"),
+            ("tex-comment", "% TODO ask jiwoo.kim@hanbit.ac.kr before submission"),
+            ("body", "We thank the anonymous reviewers."),
+        ];
+        let leaks = identity_leaks(&fields, &["Jiwoo Kim", "Hanbit University"]);
+        let where_: Vec<&str> = leaks.iter().map(|l| l.field.as_str()).collect();
+        assert_eq!(where_, vec!["pdf:Author", "figure-2:alt", "tex-comment"], "{leaks:?}");
+        assert!(identity_leaks(&fields[3..], &["Jiwoo Kim", "Hanbit University"]).is_empty());
+    }
 
     #[test]
     fn names_lose_bidi_controls_and_zero_width_characters() {

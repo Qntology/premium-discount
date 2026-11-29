@@ -2004,6 +2004,73 @@ pub fn pinned_paragraph_indices_text(paragraphs: &[&str]) -> Vec<usize> {
     pinned_paragraph_indices(paragraphs, &[])
 }
 
+/// 위첨자 숫자 → 보통 숫자 (지수 자리에서만 읽는다)
+fn superscript_digit(c: char) -> Option<char> {
+    const MAP: [(char, char); 12] = [('⁰', '0'), ('¹', '1'), ('²', '2'), ('³', '3'), ('⁴', '4'), ('⁵', '5'), ('⁶', '6'), ('⁷', '7'), ('⁸', '8'), ('⁹', '9'), ('⁻', '-'), ('⁺', '+')];
+    MAP.iter().find(|(s, _)| *s == c).map(|(_, d)| *d)
+}
+
+/// `10` 바로 뒤의 지수: `^3` · `^-2` · 위첨자(`³` · `⁻²`) · 평탄해진 숫자(`3`, [`flattened_exponent`])
+fn exponent_after_ten(rest: &str) -> Option<i32> {
+    let (body, superscript) = match rest.strip_prefix('^') {
+        Some(r) => (r, false),
+        None => (rest, rest.chars().next().and_then(superscript_digit).is_some()),
+    };
+    let e: String = if superscript {
+        body.chars().map_while(superscript_digit).collect()
+    } else {
+        body.chars().take_while(|c| c.is_ascii_digit() || *c == '-' || *c == '+').collect()
+    };
+    e.parse().ok()
+}
+
+/// 글에 처음 나온 수를 과학 표기까지 읽는다: "1.0 × 10^3", "1.0x10^-2", "2.0 × 10²", "10³", "1.0E3", "3.5e-4", "1,200". 단위 · 비교
+/// 기호는 무시한다. 곱하기 뒤의 "10" 에 숫자가 바로 붙은 평탄한 꼴("1.0 × 103")도 10^3 으로 읽는다(과학 표기에서 × 103 을 뜻하는 일은
+/// 없다). 수가 없으면 None
+pub fn scientific_value(text: &str) -> Option<f64> {
+    let t = text.replace(',', "");
+    let chars: Vec<char> = t.chars().collect();
+    let start = chars.iter().position(|c| c.is_ascii_digit())?;
+    let mut i = start;
+    while i < chars.len() && (chars[i].is_ascii_digit() || chars[i] == '.') {
+        i += 1;
+    }
+    let mantissa: f64 = chars[start..i].iter().collect::<String>().parse().ok()?;
+    let rest: String = chars[i..].iter().collect();
+    let r = rest.trim_start();
+    let after_times = ['×', 'x', 'X', '*', '·'].iter().find_map(|m| r.strip_prefix(*m));
+    if let Some(e) = after_times.and_then(|a| a.trim_start().strip_prefix("10")).and_then(exponent_after_ten) {
+        return Some(mantissa * 10f64.powi(e));
+    }
+    if let Some(e) = r.strip_prefix(['e', 'E']).and_then(|x| x.chars().take_while(|c| c.is_ascii_digit() || *c == '-' || *c == '+').collect::<String>().parse::<i32>().ok()) {
+        return Some(mantissa * 10f64.powi(e));
+    }
+    // a bare "10^3" / "10³" (the mantissa stopped before the superscript)
+    if (mantissa - 10.0).abs() < f64::EPSILON && (rest.starts_with('^') || rest.chars().next().and_then(superscript_digit).is_some()) {
+        if let Some(e) = exponent_after_ten(&rest) {
+            return Some(10f64.powi(e));
+        }
+    }
+    Some(mantissa)
+}
+
+/// 위첨자 서식을 잃고 평탄해진 지수가 의심되는가: 수 뒤의 곱하기 기호 다음 `10` 에 `^` · 위첨자 없이 숫자가 바로 붙었다("1.0 × 103",
+/// "2.5x10-2"). 그러면 원문 서식(`<sup>`)을 다시 읽는다
+pub fn flattened_exponent(text: &str) -> bool {
+    let chars: Vec<char> = text.chars().collect();
+    (0..chars.len()).any(|i| {
+        if !matches!(chars[i], '×' | 'x' | 'X' | '*' | '·') {
+            return false;
+        }
+        let number_before = chars[..i].iter().rev().find(|c| **c != ' ').is_some_and(char::is_ascii_digit);
+        let mut j = i + 1;
+        while j < chars.len() && chars[j] == ' ' {
+            j += 1;
+        }
+        number_before && j + 2 < chars.len() && chars[j] == '1' && chars[j + 1] == '0' && (chars[j + 2].is_ascii_digit() || chars[j + 2] == '-')
+    })
+}
+
 /// 긴 글 천공 한 번의 결과 ([`select_perforated_paragraphs`])
 #[derive(Debug, Clone, PartialEq)]
 pub struct PerforatedText {
@@ -2913,6 +2980,22 @@ mod tests {
         assert!(pins.contains(&3), "polarity/negation paragraph must be pinned: {pins:?}");
         assert!(!pins.contains(&1), "plain prose need not be pinned: {pins:?}");
         assert!(!pins.contains(&4), "plain prose need not be pinned: {pins:?}");
+    }
+
+    #[test]
+    fn scientific_values_and_flattened_exponents() {
+        assert_eq!(scientific_value("<= 1.0 × 10^3 CFU/g"), Some(1_000.0));
+        assert_eq!(scientific_value("2.0 × 10² CFU/g"), Some(200.0));
+        let close = |v: Option<f64>, want: f64| v.is_some_and(|v| (v - want).abs() < 1e-12 * want.abs().max(1.0));
+        assert!(close(scientific_value("1.0x10^-2 mg"), 0.01));
+        assert_eq!(scientific_value("10³ copies"), Some(1_000.0));
+        assert!(close(scientific_value("3.5e-4"), 0.000_35));
+        assert_eq!(scientific_value("1.0 × 103 CFU/g"), Some(1_000.0));
+        assert_eq!(scientific_value("1,200 ppm"), Some(1_200.0));
+        assert_eq!(scientific_value("no number"), None);
+        // "1.0 × 103" is a lost superscript, not 103
+        assert!(flattened_exponent("1.0 × 103 CFU/g") && flattened_exponent("2.5x10-2"));
+        assert!(!flattened_exponent("1.0 × 10^3 CFU/g") && !flattened_exponent("1.0 × 10³") && !flattened_exponent("3 x 4 grid") && !flattened_exponent("box 105"));
     }
 
     #[test]

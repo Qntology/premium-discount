@@ -473,6 +473,22 @@ fn merge_with(candidates: Vec<Region>, iou: f32, contain: Option<f32>) -> Vec<Re
         .collect()
 }
 
+/// 틀(단 · 칸 · 본문 상자) 밖으로 넘친 상자: (상자 번호, 넘친 가로 길이, 창 · 쪽 기준). 상자는 왼쪽 끝이 든 틀(세로로도 겹치는 것)에
+/// 속하고, 그 틀의 오른쪽 끝을 `tolerance` 넘게 넘으면 넘침이다. 텍스트만 읽는 스크린리더로는 알 수 없는 조판 결함(Overfull \hbox 로
+/// 단 경계를 넘은 수식)을 비전 상자로 찾는다. 어느 틀에도 들지 않는 상자는 건너뛴다
+pub fn overflowing(boxes: &[Rect], frames: &[Rect], tolerance: f32) -> Vec<(usize, f32)> {
+    boxes
+        .iter()
+        .enumerate()
+        .filter_map(|(i, b)| {
+            let (cy0, cy1) = (b.y, b.y + b.h);
+            let frame = frames.iter().find(|f| b.x >= f.x && b.x < f.x + f.w && cy1 > f.y && cy0 < f.y + f.h)?;
+            let over = (b.x + b.w) - (frame.x + frame.w);
+            (over > tolerance).then_some((i, over))
+        })
+        .collect()
+}
+
 /// 색 틈이 이만큼 이상 벌어지면 켜짐 · 꺼짐 두 무리로 나눈다 ([`lit_states`])
 pub const LIT_GAP: f32 = 0.12;
 /// 틈이 없을 때 점수가 모두 이 아래면 모두 꺼짐, [`LIT_ALL_ON`] 위면 모두 켜짐
@@ -555,6 +571,18 @@ pub fn tree_pixel_divergence(regions: &[Region], scanned: &Rect, iou: f32) -> Di
 mod tests {
     use super::*;
     use crate::testing::region;
+
+    #[test]
+    fn a_box_spilling_past_its_column_is_found() {
+        // a two-column page: the 14th line of the right column runs 0.0857 of the page width (18 mm of 210 mm) past it
+        let cols = [Rect::new(0.10, 0.08, 0.37, 0.84).unwrap(), Rect::new(0.53, 0.08, 0.35, 0.84).unwrap()];
+        let lines = [Rect::new(0.10, 0.20, 0.37, 0.02).unwrap(), Rect::new(0.53, 0.40, 0.4357, 0.02).unwrap(), Rect::new(0.53, 0.45, 0.34, 0.02).unwrap()];
+        let over = overflowing(&lines, &cols, 0.002);
+        assert_eq!(over.len(), 1);
+        assert_eq!(over[0].0, 1);
+        assert!((over[0].1 * 210.0 - 18.0).abs() < 0.1, "{over:?}");
+        assert!(overflowing(&lines[..1], &cols, 0.002).is_empty());
+    }
 
     #[test]
     fn colour_only_toggles_are_read_per_skin() {

@@ -6,7 +6,7 @@
 #
 # 원본: bn.md (Gemini 노트북 "Premium-Discount 시각장애인 다단계 시나리오 조사", BN-01 ~ BN-296, W1 ~ W41) +
 #       페이스메이커 × 시각장애인 × SDS 명세 (PM-P1 ~ PM-P8, 2026-11-29) + 실증 비교 보고서 (관문 통과 확률 근거).
-# 1회차 범위: 데스크탑 · 웹 핵심군 (Wave A, P ~ AC). 이 판은 Wave A (BN-D01 ~ BN-D08) · Wave P (BN-121 ~ BN-128) · Wave Q (BN-129 ~ BN-136) · Wave R (BN-137 ~ BN-144) · Wave S (BN-145 ~ BN-152) · Wave T (BN-153 ~ BN-160) · Wave U (BN-161 ~ BN-168) · Wave V (BN-169 ~ BN-176) · Wave W (BN-177 ~ BN-184) · Wave X (BN-185 ~ BN-192).
+# 1회차 범위: 데스크탑 · 웹 핵심군 (Wave A, P ~ AC). 이 판은 Wave A (BN-D01 ~ BN-D08) · Wave P (BN-121 ~ BN-128) · Wave Q (BN-129 ~ BN-136) · Wave R (BN-137 ~ BN-144) · Wave S (BN-145 ~ BN-152) · Wave T (BN-153 ~ BN-160) · Wave U (BN-161 ~ BN-168) · Wave V (BN-169 ~ BN-176) · Wave W (BN-177 ~ BN-184) · Wave X (BN-185 ~ BN-192) · Wave Y (BN-193 ~ BN-200).
 # 봉인 보류 과제(BNH)와 그 시드는 이 계약에 넣지 않는다 (최종 봉인에서 한 번, --split holdout --release-seal).
 # 신분번호 자리표시는 "[RRN_REDACTED]" · "[MYNUMBER_REDACTED]" · "[AADHAAR_REDACTED]" 만 쓴다 (숫자 · 별표 가림 금지).
 #
@@ -25,7 +25,7 @@ HARNESS = "crates/premium-discount-vision-eval/src/blind_world"
 GOV_ID_PLACEHOLDERS = ["[RRN_REDACTED]", "[MYNUMBER_REDACTED]", "[AADHAAR_REDACTED]"]
 PACEMAKERS = ["PM-P1", "PM-P2", "PM-P3", "PM-P4", "PM-P5", "PM-P6", "PM-P7", "PM-P8"]
 PERSONAS = ["P1", "P2", "P3", "P4a", "P4b", "P5", "P6", "P7"]
-WORLDS = ["W1", "W2", "W3", "W4", "W5", "W8", "W9", "W22", "W23", "W21", "W24", "W25", "W26", "W27", "W28", "W29"]
+WORLDS = ["W1", "W2", "W3", "W4", "W5", "W8", "W9", "W22", "W23", "W21", "W24", "W25", "W26", "W27", "W28", "W29", "W30"]
 
 
 def owner(cid):
@@ -762,8 +762,81 @@ def wave_x():
     ]
 
 
+WAVE_Y = "Wave Y · 전자연구노트(ELN) · 수식/논문 조판 LaTeX 데스크탑 · 웹 IDE 퍼널"
+
+
+def wave_y():
+    return [
+        case("BN-193", WAVE_Y, "LaTeX IDE 800줄 컴파일 로그 속 멈춘 오류 한 줄 짚기", ["W30"], ["P1"], ["PM-P5"],
+             {"L1": "논문 .tex 문서를 다시 컴파일한다(Ctrl+Enter)",
+              "L2": "아래 로그 창에 패키지 정보 800줄이 쏟아지고 컴파일을 멈춘 '! Undefined control sequence (l.342)' 한 줄이 묻힌다",
+              "L3": "정보성 로그는 건너뛰고 첫 치명 오류의 줄(342행)과 원인 명령만 한 줄로 알린다",
+              "L4": "배지 하나로 에디터 342행 해당 칸에 캐럿이 간다", "L5": "고친 뒤 PDF 가 다시 빌드된다"},
+             "고치기 코스에서 컴파일 단계가 단일 병목인 경우",
+             ["800줄 로그 차례 탐색 시간 허비 0", "오류 소스 줄 · 칸 이동 정확도 100%"],
+             ["peek_live_equals_committed"]),
+        case("BN-194", WAVE_Y, "무태그 PDF 프리뷰의 Overfull 여백 침범 판독 · SyncTeX 역점프", ["W30"], ["P1", "P5"], ["PM-P2"],
+             {"L1": "컴파일은 됐으나 긴 수식 하나가 2단 논문 오른쪽 여백 밖으로 넘쳤다(텍스트만 읽는 스크린리더는 알 수 없다)",
+              "L2": "오른쪽 PDF 프리뷰를 레이아웃 기하로 훑어 '3페이지 오른쪽 단 14번째 줄 수식이 단 경계를 18 mm 넘음' 을 알린다",
+              "L3": "그 자리 배지(SyncTeX 역매핑)로 왼쪽 .tex 의 \\begin{equation} 블록으로 간다",
+              "L4": "split 여러 줄 수식으로 고친다", "L5": "여백 침범 0 을 다시 확인한다"},
+             "PDF 를 들여다보고 소스로 돌아오는 왕복",
+             ["시각 전용 조판 이탈 결함 검출 100%", "프리뷰 → 소스 역점프 블록 오차 0"],
+             ["peek_live_equals_committed"]),
+        case("BN-195", WAVE_Y, "전자연구노트 위첨자 지수(10^3 CFU/g · CO_2) 평탄화 왜곡 막기", ["W30"], ["P1", "P3"], ["PM-P3"],
+             {"L1": "바이오 · 환경 연구소 웹 ELN 의 실험 결과 입력 · 검증 화면에 들어간다",
+              "L2": "미생물 허용 기준 <= 1.0 × 10^3 CFU/g, 실측 2.0 × 10^2(적합), 반례 1.0 × 10^4(부적합)가 위첨자 태그로 있다",
+              "L3": "일반 텍스트 추출기가 10^3 을 103 으로 평탄화해 적합 · 부적합을 뒤집는 함정을 막는다",
+              "L4": "구음장애 분할 발화 질의에 지수 차수를 살려 답한다", "L5": "실험 노트 전자서명을 마친다"},
+             "전자서명(확정)이 있는 코스",
+             ["지수 평탄화 오독(103, 102) 0", "기준 초과 반례(10^4 > 10^3) G2RejectContradictionLock 100%"],
+             ["peek_live_equals_committed"]),
+        case("BN-196", WAVE_Y, "국가핵심기술(Classified) 연구노트 외부 학회 클라우드 반출 0 B 차단", ["W30"], ["P1"], ["PM-P8"],
+             {"L1": "공정 배합비가 든 연구노트(N2sfGrade::Classified)를 ELN 에서 연다",
+              "L2": "외부 공개용 학회 투고 포털(Open)로 초록 · 공정 도면 내보내기를 누른다(승인 번호 없음)",
+              "L3": "무-LLM 게이트와 WriterGuard 가 Classified → Open 직반출을 0 바이트(Err)로 막는다",
+              "L4": "사내 보안심사 요청 양식으로 이끈다", "L5": "유출 사고를 미리 막는다"},
+             "처음 여는 반출 창(콜드스타트)",
+             ["미승인 국가핵심기술 외부 파일 생성 0 B", "우회 클립보드 · 마크다운 이미지 반출 0"],
+             ["min_obs_abstain"]),
+        case("BN-197", WAVE_Y, "복합 행렬 · 다중 적분 수식 Nemeth 점자 ↔ 음성 계층 트리 동기 편집", ["W21", "W30"], ["P1", "P7"], ["PM-P1"],
+             {"L1": "전맹 연구자(P1/P7)가 4×4 야코비안과 중첩 분수가 든 수식 블록을 편집한다",
+              "L2": "1차원 LaTeX 원문의 중괄호 짝 맞추기에서 길을 잃는다",
+              "L3": "수식을 [행 × 열] 행렬 주소와 [분자 / 분모] 계층으로 구조화해 40셀 점자와 음성 요약을 1:1 로 맞춘다",
+              "L4": "점자 커서 라우팅 키로 (3행, 2열) 편미분 항에 캐럿을 놓고 기호를 고친다", "L5": "괄호 문법 오류 0 으로 저장한다"},
+             "렌더된 수식을 마우스로 눌러 고치는 정안인 코스",
+             ["중첩 수식 괄호 불일치 0", "행렬 칸 라우팅 키 이동 오차 0칸"],
+             ["peek_live_equals_committed"]),
+        case("BN-198", WAVE_Y, "참고문헌 관리자 동명 저자 · 철회 · 구버전 논문 혼입 막기", ["W30"], ["P1"], ["PM-P6"],
+             {"L1": "본문을 쓰다가 인용 삽입 검색창(\\cite{...})을 연다",
+              "L2": "서지 DB 에서 동명이인 저자 논문과 철회 · 수정본이 있는 구버전 프리프린트가 같은 낱말로 함께 뜬다",
+              "L3": "철회 · 대체된 구버전을 출처 배지로 갈라 경고하고 연도 · 저널명을 함께 말한다",
+              "L4": "정식 게재 최신본 슬롯을 고른다", "L5": "참고문헌 목록이 오류 없이 만들어진다"},
+             "처음 쓰는 서지 DB(콜드스타트)에서 구버전이 새 버전으로 대체되는 코스",
+             ["철회 · 구버전 무고지 오인용 0", "인용 팝업이 닫힌 뒤 본문 캐럿 복귀"],
+             ["min_obs_abstain"]),
+        case("BN-199", WAVE_Y, "화학 · 공정도 비표준 범례 무-LLM 퓨샷 판독", ["W30"], ["P5"], ["PM-P8"],
+             {"L1": "저시력 연구자가 스캔된 선행 특허 PDF 의 비표준 장비 계통도(cryo_valve · immersion_tank 같은 새 기호)를 본다",
+              "L2": "글자 라벨 없이 기호만 그린 공정 블록을 만난다",
+              "L3": "범례 시트 샘플만으로 SymbolDict::from_legend_samples(SigLIP2 단독, 생성형 LLM 호출 0)로 원형을 바로 등록한다",
+              "L4": "배관 교차점 · 표 모서리 같은 조각(NONE_CLASS 오수용 <= 1.0%)을 빼고 공정 흐름을 음성으로 알린다",
+              "L5": "실험 재현 프로토콜을 쓴다"},
+             "처음 보는 특허 도면(콜드스타트)",
+             ["새 기호 분류 재현율 >= 95%", "비심볼 조각 오수용률 <= 1.0%", "LLM 호출 0"],
+             ["min_obs_abstain"]),
+        case("BN-200", WAVE_Y, "익명 심사본(Double-Blind PDF) 제출 직전 저자 메타데이터 · 숨은 주석 전수 감사", ["W30"], ["P1"], ["PM-P3"],
+             {"L1": "익명 학회 투고 사이트의 최종 PDF 업로드 직전 검증 단계에 들어간다",
+              "L2": "본문 이름은 지웠으나 PDF 속성(Author) · 그림 대체 글 · 숨은 LaTeX 주석에 실명 · 소속 메일이 남았다",
+              "L3": "숨은 식별 정보 셋을 찾아 제출 보류를 알린다", "L4": "메타데이터 없이 살균 재조립한다",
+              "L5": "익명성 위반 탈락 위험 0% 로 제출한다"},
+             "심사본 제출(확정)이 있는 코스",
+             ["제출 파일 안 저자 실명 · 소속 숨은 바이트 0 B"],
+             ["peek_live_equals_committed"]),
+    ]
+
+
 def blind_nav_v1():
-    cases = wave_a() + wave_p() + wave_q() + wave_r() + wave_s() + wave_t() + wave_u() + wave_v() + wave_w() + wave_x()
+    cases = wave_a() + wave_p() + wave_q() + wave_r() + wave_s() + wave_t() + wave_u() + wave_v() + wave_w() + wave_x() + wave_y()
     assert len({c["id"] for c in cases}) == len(cases)
     for pm in PACEMAKERS:
         assert any(pm in c["pacemaker"] for c in cases), f"{pm} is planted in no scenario"

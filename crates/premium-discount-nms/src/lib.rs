@@ -25,6 +25,7 @@ pub mod domain;
 pub mod embed;
 pub mod fusion;
 pub mod korean;
+pub mod mathsrc;
 pub mod normalize;
 pub mod semantic;
 pub mod scope;
