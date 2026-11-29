@@ -382,6 +382,81 @@ fn position_words(rect: &Rect) -> &'static str {
     }
 }
 
+/// 그림 · 영상 파일의 확장자 (소문자)
+const MEDIA_EXTENSIONS: [&str; 17] = ["jpg", "jpeg", "png", "gif", "webp", "heic", "heif", "bmp", "tif", "tiff", "svg", "avif", "mp4", "mov", "avi", "webm", "mkv"];
+/// 대체 글이 아닌 자리표시 낱말 (뒤에 번호 · 날짜가 붙어도 같다)
+const PLACEHOLDER_WORDS: [&str; 18] = [
+    "image", "img", "photo", "picture", "pic", "untitled", "graphic", "figure", "thumbnail", "thumb", "screenshot", "screen shot", "그림", "사진", "이미지", "썸네일",
+    "제목 없음", "스크린샷",
+];
+
+/// 카메라 · 메신저가 붙인 일련번호: 글자 2 ~ 10개 + (`_` · `-`) + 숫자 4개 이상, 그 뒤 (`_` · `-`) + 글자 3개 이하 + 숫자 묶음
+/// (`dsc01234` · `pxl_20240102_103000123` · `kakaotalk_20240102_103000123` · `img-20240102-wa0003`)
+fn camera_serial(n: &str) -> bool {
+    let b = n.as_bytes();
+    let mut i = 0;
+    while i < b.len() && b[i].is_ascii_lowercase() {
+        i += 1;
+    }
+    if !(2..=10).contains(&i) {
+        return false;
+    }
+    if i < b.len() && matches!(b[i], b'_' | b'-') {
+        i += 1;
+    }
+    let d0 = i;
+    while i < b.len() && b[i].is_ascii_digit() {
+        i += 1;
+    }
+    if i - d0 < 4 {
+        return false;
+    }
+    while i < b.len() {
+        if !matches!(b[i], b'_' | b'-') {
+            return false;
+        }
+        i += 1;
+        let l0 = i;
+        while i < b.len() && b[i].is_ascii_lowercase() {
+            i += 1;
+        }
+        let g0 = i;
+        while i < b.len() && b[i].is_ascii_digit() {
+            i += 1;
+        }
+        if g0 - l0 > 3 || i == g0 {
+            return false;
+        }
+    }
+    true
+}
+
+/// 이름이 대체 글이 아니라 자리표시인가 (WCAG 실패 사례 F30: 파일 이름이나 'image' 같은 자리표시를 그림의 대체 글로 쓴 것). 그림 · 영상
+/// 파일 이름(`IMG_8841.jpg` · `봄 신상.png`), 카메라 · 메신저 일련번호(`DSC01234` · `KakaoTalk_20240102_103000123`), 자리표시 낱말과 그
+/// 번호 · 날짜(`image (3)` · `그림 1` · `Screenshot 2024-03-02 at 10.15.32`), 16진 · UUID 문자열이 그렇다. "Room 101" · "iPhone 15" ·
+/// "보고서.pdf" · "그림자 효과" 같은 보통 이름은 아니다
+pub fn placeholder_name(name: &str) -> bool {
+    let n = name.trim().to_lowercase();
+    if n.is_empty() {
+        return false;
+    }
+    if n.rsplit_once('.').is_some_and(|(stem, ext)| !stem.is_empty() && MEDIA_EXTENSIONS.contains(&ext)) {
+        return true;
+    }
+    if camera_serial(&n) {
+        return true;
+    }
+    let numbering = |rest: &str| {
+        let rest = rest.replace(" at ", " ").replace("오전", "").replace("오후", "");
+        rest.chars().all(|c| c.is_ascii_digit() || " _-()[].:#".contains(c))
+    };
+    if PLACEHOLDER_WORDS.iter().any(|w| n.strip_prefix(w).is_some_and(numbering)) {
+        return true;
+    }
+    let hex = n.chars().filter(char::is_ascii_hexdigit).count();
+    hex >= 16 && n.chars().all(|c| c.is_ascii_hexdigit() || c == '-')
+}
+
 /// 후보를 하나로 합친다. 겹친(IoU ≥ `iou`) 후보는 트리 > 비전 > 이벤트, 같은 출처면 확신이 높은 것 하나만 남긴다.
 /// 이벤트 후보는 남은 영역과 겹치면 그 영역에 `changed` 만 표시하고, 겹치는 영역이 없을 때만 "바뀐 영역"으로 남는다.
 /// 개인정보 화면([`sensitive_screen`])이면 트리 후보만 남긴다. 결과는 입력 순서를 따른다.
@@ -413,17 +488,19 @@ fn merge_with(candidates: Vec<Region>, iou: f32, contain: Option<f32>) -> Vec<Re
     });
     let mut kept: Vec<usize> = Vec::new();
     let mut changed = vec![false; candidates.len()];
-    // 이름 없는 트리 영역이 물려받은 비전 후보 (owner-drawn 트리 · 직접 그린 목록: UIA 가 역할만 주고 이름은 비운다)
+    // 이름 없는 트리 영역이 물려받은 비전 후보 (owner-drawn 트리 · 직접 그린 목록: UIA 가 역할만 주고 이름은 비운다). 파일 이름 같은
+    // 자리표시 이름([`placeholder_name`]: 대체 글 없는 그림에 화면 읽기가 읽어 주는 IMG_8841.jpg)도 이름이 없는 것으로 본다
     let mut named_by: Vec<Option<usize>> = vec![None; candidates.len()];
     // 역할 없는 트리 영역(클릭 처리기만 단 div: UIA 가 Group · Custom 으로 준다)이 물려받은 비전 후보
     let mut typed_by: Vec<Option<usize>> = vec![None; candidates.len()];
     for i in order {
         let c = &candidates[i];
         let overlap: Vec<usize> = kept.iter().copied().filter(|&k| candidates[k].rect.iou(&c.rect) >= iou).collect();
-        // 같은 자리를 비전이 읽은 이름이 있으면, 이름 없는 트리 영역이 그 이름을 받는다 (비전은 점수 높은 것부터 온다)
+        // 같은 자리를 비전이 읽은 이름이 있으면, 이름 없는(자리표시 이름의) 트리 영역이 그 이름을 받는다 (비전은 점수 높은 것부터 온다)
         if c.source == Source::Vision && !c.name.trim().is_empty() {
             for &k in &overlap {
-                if candidates[k].source == Source::Tree && candidates[k].name.trim().is_empty() && named_by[k].is_none() {
+                let unnamed = candidates[k].name.trim().is_empty() || placeholder_name(&candidates[k].name);
+                if candidates[k].source == Source::Tree && unnamed && named_by[k].is_none() {
                     named_by[k] = Some(i);
                 }
             }
@@ -487,6 +564,49 @@ pub fn overflowing(boxes: &[Rect], frames: &[Rect], tolerance: f32) -> Vec<(usiz
             (over > tolerance).then_some((i, over))
         })
         .collect()
+}
+
+/// 되돌릴 수 없는 동작의 이름에 드는 말 (소문자로 견준다)
+const DESTRUCTIVE_WORDS: [&str; 16] = [
+    "삭제", "즉시", "전체 배포", "배포", "초기화", "탈퇴", "영구", "덮어쓰기", "delete", "remove", "publish now", "deploy", "reset", "erase", "overwrite", "drop",
+];
+
+/// 되돌릴 수 없는 동작(삭제 · 즉시 배포 · 초기화 …)의 버튼 · 링크인가
+pub fn destructive(region: &Region) -> bool {
+    let name = region.name.to_lowercase();
+    matches!(region.role, Role::Button | Role::Link | Role::Menu) && DESTRUCTIVE_WORDS.iter().any(|w| name.contains(w))
+}
+
+/// 누르려는 영역(`target`) 바로 곁(중심 거리 `radius` 안, 창 기준)의 되돌릴 수 없는 버튼들 (후보 번호): 하나라도 있으면 그 누름은 확인을
+/// 한 번 거친다. 손떨림 · 좌표 오차로 옆 버튼을 누르는 사고(예약 저장 옆의 즉시 전체 배포)를 막는다
+pub fn destructive_neighbors(regions: &[Region], target: usize, radius: f32) -> Vec<usize> {
+    let Some(t) = regions.get(target) else {
+        return Vec::new();
+    };
+    (0..regions.len()).filter(|&i| i != target && destructive(&regions[i]) && regions[i].rect.center_distance(&t.rect) <= radius).collect()
+}
+
+/// WCAG 2 의 AA 기준 명도비 (보통 글자 4.5:1, 큰 글자 3:1)
+pub const WCAG_AA_NORMAL: f32 = 4.5;
+pub const WCAG_AA_LARGE: f32 = 3.0;
+
+/// sRGB 색의 상대 휘도 (WCAG 2)
+pub fn relative_luminance(c: [u8; 3]) -> f32 {
+    let lin = |v: u8| {
+        let s = f32::from(v) / 255.0;
+        if s <= 0.040_45 {
+            s / 12.92
+        } else {
+            ((s + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * lin(c[0]) + 0.7152 * lin(c[1]) + 0.0722 * lin(c[2])
+}
+
+/// 두 색의 명도비 (1 ~ 21): `(밝은 쪽 + 0.05) / (어두운 쪽 + 0.05)`
+pub fn contrast_ratio(a: [u8; 3], b: [u8; 3]) -> f32 {
+    let (la, lb) = (relative_luminance(a), relative_luminance(b));
+    (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
 }
 
 /// 색 틈이 이만큼 이상 벌어지면 켜짐 · 꺼짐 두 무리로 나눈다 ([`lit_states`])
@@ -582,6 +702,54 @@ mod tests {
         assert_eq!(over[0].0, 1);
         assert!((over[0].1 * 210.0 - 18.0).abs() < 0.1, "{over:?}");
         assert!(overflowing(&lines[..1], &cols, 0.002).is_empty());
+    }
+
+    #[test]
+    fn file_names_and_placeholder_words_are_not_names() {
+        for n in [
+            "IMG_8841.jpg", "DSC01234.JPG", "PXL_20240102_103000123.jpg", "KakaoTalk_20240102_103000123", "IMG-20240102-WA0003", "image (3)", "그림 1", "사진",
+            "Screenshot 2024-03-02 at 10.15.32", "스크린샷 2024-03-02 오후 3.15.32", "봄 신상 백팩.png", "3f2504e0-4f89-11d3-9a0c-0305e82c3301",
+        ] {
+            assert!(placeholder_name(n), "{n}");
+        }
+        for n in ["네이비 백팩 정면", "Room 101", "iPhone 15", "Q3 매출 보고서", "그림자 효과", "사진첩 열기", "photograph of a dog", "보고서.pdf", "Order 10234", ""] {
+            assert!(!placeholder_name(n), "{n}");
+        }
+    }
+
+    #[test]
+    fn a_file_name_takes_the_name_read_at_its_place() {
+        // a media library tile named by its file (WCAG F30) and one with a real caption
+        let regions = vec![
+            region("media>tile[0]", Role::Button, "IMG_8841.jpg", (0.10, 0.10, 0.20, 0.20), Source::Tree),
+            region("ink:tile0", Role::Image, "네이비 백팩 정면", (0.10, 0.10, 0.20, 0.20), Source::Vision),
+            region("media>tile[1]", Role::Button, "가을 화보", (0.40, 0.10, 0.20, 0.20), Source::Tree),
+            region("ink:tile1", Role::Image, "베이지 코트", (0.40, 0.10, 0.20, 0.20), Source::Vision),
+        ];
+        let names: Vec<String> = merge(regions, MERGE_IOU).into_iter().map(|r| r.name).collect();
+        assert_eq!(names, vec!["네이비 백팩 정면", "가을 화보"]);
+    }
+
+    #[test]
+    fn a_destructive_button_next_to_the_target_is_flagged() {
+        let regions = vec![
+            region("modal>save", Role::Button, "예약 저장", (0.55, 0.80, 0.12, 0.05), Source::Tree),
+            region("modal>publish", Role::Button, "즉시 전체 배포", (0.69, 0.80, 0.14, 0.05), Source::Tree),
+            region("modal>cancel", Role::Button, "취소", (0.40, 0.80, 0.10, 0.05), Source::Tree),
+            region("page>delete", Role::Button, "게시물 삭제", (0.05, 0.10, 0.10, 0.05), Source::Tree),
+        ];
+        assert_eq!(destructive_neighbors(&regions, 0, 0.18), vec![1]);
+        assert!(destructive_neighbors(&regions, 2, 0.12).is_empty());
+        assert!(destructive(&regions[3]) && !destructive(&regions[0]));
+    }
+
+    #[test]
+    fn contrast_ratio_follows_wcag() {
+        assert!((contrast_ratio([255, 255, 255], [0, 0, 0]) - 21.0).abs() < 0.01);
+        assert!((contrast_ratio([119, 119, 119], [255, 255, 255]) - 4.48).abs() < 0.02);
+        assert!(contrast_ratio([255, 255, 255], [255, 235, 59]) < 1.5);
+        assert!(contrast_ratio([255, 255, 255], [26, 35, 126]) > 7.0);
+        assert_eq!(contrast_ratio([10, 20, 30], [200, 210, 220]), contrast_ratio([200, 210, 220], [10, 20, 30]));
     }
 
     #[test]

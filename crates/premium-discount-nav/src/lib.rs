@@ -24,6 +24,7 @@ mod credit;
 mod dom;
 mod gesture;
 mod hash;
+mod ime;
 mod logscan;
 mod mark;
 mod navmap;
@@ -50,6 +51,7 @@ pub use gesture::{
     KeyVerdict, KinematicProfile, PointerKind, PointerSample, ScrollBurst, ScrollSample, Stroke, BACKSPACE_KEY, BASE_HOLD_MS, BOUNCE_RECOVERY_MS, HOLD_SHIFT_MARGIN_MS, KEY_BOUNCE_MS,
     MODIFIER_SLIP_RECOVERY_MS, SPASTIC_BOUNCE_MS,
 };
+pub use ime::{AgentAction, ImeDecision, ImeGate, IME_COMMIT_WAIT_MS, IME_MAX_PENDING};
 pub use logscan::{first_error, log_errors, LogHit};
 pub use hash::{app_hash, element_hash, hash_id, hash_message, page_hash, region_hash, screen_hash, structure_template, url_template};
 pub use mark::{
@@ -66,13 +68,15 @@ pub use portfolio::{
     PROTECTED_ACCESSIBLE_TRAITS, QUOTA_ACCESSIBLE, QUOTA_ELITE, QUOTA_ENTRY, QUOTA_POPULAR, TIME_TOKEN, VERSION_TOKEN,
 };
 pub use privacy::{
-    check_clipboard, evaluate_privacy, evaluate_privacy_inline, identity_leaks, privacy_triggers, IdentityLeak, scrub_anchor, scrub_name, secret_spans, secret_zones, split_pin_fields, virtual_keypad, ClipboardCheck,
+    check_clipboard, clean_paste, evaluate_privacy, evaluate_privacy_inline, identity_leaks, paste_hazards, PasteFinding, PasteHazard, PastedRun, PASTE_INVISIBLE_CONTRAST,
+    PASTE_MIN_SIZE_PT, privacy_triggers, IdentityLeak, scrub_anchor, scrub_name, secret_spans, secret_zones, split_pin_fields, virtual_keypad, ClipboardCheck,
     InlineRedactionZone, CREDENTIAL_TABLE_MIN,
     PrivacyProbeInput, PrivacyShield,
     PrivacyTrigger, RedactionKind, NAME_MAX_CHARS,
 };
 pub use region::{
-    above_layer, indent_tree, inside_modal, lit_states, merge, overflowing, tree_pixel_divergence, Divergence, LIT_ALL_OFF, LIT_ALL_ON, LIT_GAP, merge_absorbing, obscured_ratio, sensitive_screen, unobscure_scroll, unobscure_scroll_x, IndentNode, Rect, Region,
+    above_layer, contrast_ratio, destructive, destructive_neighbors, indent_tree, inside_modal, lit_states, merge, overflowing, placeholder_name, relative_luminance,
+    WCAG_AA_LARGE, WCAG_AA_NORMAL, tree_pixel_divergence, Divergence, LIT_ALL_OFF, LIT_ALL_ON, LIT_GAP, merge_absorbing, obscured_ratio, sensitive_screen, unobscure_scroll, unobscure_scroll_x, IndentNode, Rect, Region,
     Role, Source, CONTAIN_ABSORB, LAYER_BLOCKS, MERGE_IOU,
 };
 pub use resume::{

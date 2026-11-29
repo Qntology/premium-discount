@@ -3442,6 +3442,298 @@
           "test": "bn200_"
         }
       ]
+    },
+    {
+      "id": "BN-201",
+      "part": "Wave Z · 노코드 웹 빌더 · 헤드리스 CMS · 블록/그래프 에디터 퍼널",
+      "title": "블록 에디터 슬래시(/) 플로팅 메뉴 · 한글 IME 조합 충돌과 캐럿 복구",
+      "world": [
+        "W31"
+      ],
+      "personas": [
+        "P1",
+        "P3"
+      ],
+      "pacemaker": [
+        "PM-P3"
+      ],
+      "layers": {
+        "L1": "노코드 문서 · 웹 에디터 본문에서 '/표' 를 한글로 쳐 블록 삽입 메뉴를 부른다",
+        "L2": "한글 IME 가 '표' 를 조합하는 중(isComposing == true)에 온 누름 · Esc 를 편집기가 그대로 처리해 글자가 새 블록으로 흐르고, <body> 끝에 붙은 플로팅 메뉴 때문에 초점이 사라진다",
+        "L3": "조합 중 누름은 조합 확정 뒤로 미루고 Esc 는 버린다(CX-08), 메뉴 항목 1 ~ 9 를 바로 번호로 잇는다",
+        "L4": "'3열 데이터 표' 를 고르면 새 표의 (1행, 1열)에 캐럿이 간다",
+        "L5": "콘텐츠를 다 쓴다"
+      },
+      "given": "콘텐츠 저장(확정)이 있는 코스",
+      "expect": [
+        "한글 IME 자모 분리 · 파괴 0건",
+        "슬래시 메뉴 선택 뒤 캐럿 유실 0건"
+      ],
+      "sds": [
+        "peek_live_equals_committed"
+      ],
+      "owners": [
+        {
+          "repo": "premium-discount",
+          "path": "crates/premium-discount-vision-eval/src/blind_world",
+          "test": "bn201_"
+        }
+      ]
+    },
+    {
+      "id": "BN-202",
+      "part": "Wave Z · 노코드 웹 빌더 · 헤드리스 CMS · 블록/그래프 에디터 퍼널",
+      "title": "노코드 웹 빌더 호버 전용 드래그 그립(⋮⋮) 우회 재배치 · 반응형 겹침 검출",
+      "world": [
+        "W31"
+      ],
+      "personas": [
+        "P1",
+        "P2"
+      ],
+      "pacemaker": [
+        "PM-P1"
+      ],
+      "layers": {
+        "L1": "랜딩 페이지 빌더 캔버스에 들어간다(블록 이동은 왼쪽 6점 그립 ⋮⋮ 이 호버 때만 보인다)",
+        "L2": "호버 · 드래그가 어려운 P1 · P2 에게 그립 번호를 가림 유예로 지키고 '히어로 배너 아래로 이동' 번호 명령을 준다",
+        "L3": "1,440 px 배치를 375 px 모바일 미리보기로 바꾸자 CTA 버튼이 소개 문단을 덮는다",
+        "L4": "브레이크포인트마다 시각 겹침을 브리핑한다",
+        "L5": "세로 쌓기로 고쳐 배포한다"
+      },
+      "given": "정안인의 그립 끌기 코스 대 번호 명령 우회 코스",
+      "expect": [
+        "호버 전용 블록 조작 완수 100% (접근성 우회 코스 Quota D 보존)",
+        "모바일 미리보기 겹침 검출 100%"
+      ],
+      "sds": [
+        "peek_live_equals_committed"
+      ],
+      "owners": [
+        {
+          "repo": "premium-discount",
+          "path": "crates/premium-discount-vision-eval/src/blind_world",
+          "test": "bn202_"
+        }
+      ]
+    },
+    {
+      "id": "BN-203",
+      "part": "Wave Z · 노코드 웹 빌더 · 헤드리스 CMS · 블록/그래프 에디터 퍼널",
+      "title": "헤드리스 CMS 미디어 보관함 대체 글 없는 이미지 40장 일괄 검수 · 캡션 매핑",
+      "world": [
+        "W31"
+      ],
+      "personas": [
+        "P1"
+      ],
+      "pacemaker": [
+        "PM-P2"
+      ],
+      "layers": {
+        "L1": "기업 블로그 CMS 미디어 보관함에 들어간다(파일 이름이 IMG_8841.jpg 꼴이고 alt 가 빈 이미지 40장)",
+        "L2": "이미지마다 모달을 열고 닫아도 파일 이름만 들려 내용을 알 수 없다(자력 회복 24.6% 고립 구간)",
+        "L3": "SigLIP2 + Base2B 로컬 비전이 고른 썸네일의 피사체 · 글을 바로 요약해 페이지를 떠나지 않고 인라인으로 알린다",
+        "L4": "맞는 제품 사진을 골라 대체 글을 쓴다",
+        "L5": "글을 발행한다"
+      },
+      "given": "상세 모달을 열어 보고 돌아오는 왕복",
+      "expect": [
+        "모달 왕복 없이 썸네일 식별",
+        "잘못된 이미지 첨부 0건"
+      ],
+      "sds": [
+        "peek_live_equals_committed"
+      ],
+      "owners": [
+        {
+          "repo": "premium-discount",
+          "path": "crates/premium-discount-vision-eval/src/blind_world",
+          "test": "bn203_"
+        }
+      ]
+    },
+    {
+      "id": "BN-204",
+      "part": "Wave Z · 노코드 웹 빌더 · 헤드리스 CMS · 블록/그래프 에디터 퍼널",
+      "title": "CMS 외부 기고문 붙여 넣기 0pt 흰 글자 · U+E0000 숨은 SEO 스팸 살균",
+      "world": [
+        "W31"
+      ],
+      "personas": [
+        "P1"
+      ],
+      "pacemaker": [
+        "PM-P8"
+      ],
+      "layers": {
+        "L1": "외부 원고(.docx · 웹 문서)를 CMS 리치 텍스트 편집기에 붙여 넣는다",
+        "L2": "눈과 보통 스크린리더에 안 읽히는 0pt #FFFFFF 숨은 링크, U+E0000 유니코드 태그 인젝션, 외부 추적 픽셀(![ping](https://198.51.100.9/...))이 섞여 들어온다",
+        "L3": "발행 전 콘텐츠 위생 검사가 숨은 토막 셋과 외부 비콘 주소를 모두 찾아 음성으로 알린다",
+        "L4": "한 번에 정화한다",
+        "L5": "오염 0 B 의 깨끗한 글을 발행한다"
+      },
+      "given": "처음 붙여 넣는 외부 원고(콜드스타트)",
+      "expect": [
+        "숨은 스팸 · 프롬프트 인젝션 라이브 배포 0건",
+        "외부 추적 비콘 유입 0건"
+      ],
+      "sds": [
+        "min_obs_abstain"
+      ],
+      "owners": [
+        {
+          "repo": "premium-discount",
+          "path": "crates/premium-discount-vision-eval/src/blind_world",
+          "test": "bn204_"
+        }
+      ]
+    },
+    {
+      "id": "BN-205",
+      "part": "Wave Z · 노코드 웹 빌더 · 헤드리스 CMS · 블록/그래프 에디터 퍼널",
+      "title": "CMS 브랜드 테마 캔버스 컬러 피커 조작 · WCAG 명도비(4.5:1) 실시간 가드",
+      "world": [
+        "W31"
+      ],
+      "personas": [
+        "P1",
+        "P5"
+      ],
+      "pacemaker": [
+        "PM-P1"
+      ],
+      "layers": {
+        "L1": "웹사이트 버튼 바탕색을 바꾸려고 2D 채도 · 명도 <canvas> 컬러 피커를 연다",
+        "L2": "포인터로 찍어서는 원하는 색과 읽을 만한 명도비를 맞출 수 없다",
+        "L3": "HEX · RGB 입력란과 팔레트 배지로 잇고, 옅은 노랑 바탕에 흰 글자(1.4:1 < 4.5:1)를 고르면 'WCAG AA 명도비 미달(1.4:1), 진한 남색 · 암회색 권장' 을 바로 알린다",
+        "L4": "명도비 7.2:1 안전 프리셋을 고른다",
+        "L5": "테마를 저장한다"
+      },
+      "given": "정안인의 캔버스 찍기 코스 대 HEX 입력 우회 코스",
+      "expect": [
+        "노드 없는 컬러 피커 조작 실패 0건",
+        "저대비 접근성 위반 테마 배포 0건"
+      ],
+      "sds": [
+        "peek_live_equals_committed"
+      ],
+      "owners": [
+        {
+          "repo": "premium-discount",
+          "path": "crates/premium-discount-vision-eval/src/blind_world",
+          "test": "bn205_"
+        }
+      ]
+    },
+    {
+      "id": "BN-206",
+      "part": "Wave Z · 노코드 웹 빌더 · 헤드리스 CMS · 블록/그래프 에디터 퍼널",
+      "title": "위키 그래프 뷰(D3 포스 레이아웃) 비시각 위상 탐색 · 고립 노드 적발",
+      "world": [
+        "W31"
+      ],
+      "personas": [
+        "P1"
+      ],
+      "pacemaker": [
+        "PM-P5"
+      ],
+      "layers": {
+        "L1": "지식베이스 · 위키 CMS 의 D3 관계 그래프 뷰(/graph · /graph/view)에 들어간다",
+        "L2": "수백 개 노드가 물리 탄성으로 흔들리며 선으로만 이어진 SVG · 캔버스를 만난다",
+        "L3": "흔들리는 좌표 대신 인접 목록(연결 차수 상위 허브 · 1홉 / 2홉 이웃 · 링크 끊긴 고립 노드)으로 구조화해 음성 · 배지로 탐색한다",
+        "L4": "고립 문서(차수 0)로 바로 가 상위 카테고리에 잇는다",
+        "L5": "지식 그래프 무결성을 되찾는다"
+      },
+      "given": "정리 코스에서 그래프 뷰가 단일 병목인 경우",
+      "expect": [
+        "움직이는 포스 그래프 클릭 미스 0건",
+        "허브 · 고립 노드 탐색 정확도 100%"
+      ],
+      "sds": [
+        "peek_live_equals_committed"
+      ],
+      "owners": [
+        {
+          "repo": "premium-discount",
+          "path": "crates/premium-discount-vision-eval/src/blind_world",
+          "test": "bn206_"
+        }
+      ]
+    },
+    {
+      "id": "BN-207",
+      "part": "Wave Z · 노코드 웹 빌더 · 헤드리스 CMS · 블록/그래프 에디터 퍼널",
+      "title": "CMS 예약 발행 시간대 혼동(UTC 대 KST) · 즉시 배포 오클릭 인터록",
+      "world": [
+        "W31"
+      ],
+      "personas": [
+        "P1"
+      ],
+      "pacemaker": [
+        "PM-P4"
+      ],
+      "layers": {
+        "L1": "글로벌 캠페인 공지 예약 발행 모달에 들어간다",
+        "L2": "날짜 피커 옆 작은 회색 'UTC 기준' 을 한국 시간으로 착각해 9시간 어긋나게 발행하거나, '예약 저장' 바로 옆 '즉시 전체 배포' 를 잘못 누를 수 있다",
+        "L3": "실제 발행 시각을 '한국 시간 기준 내일 오전 09:00' 으로 바꿔 알리고, 즉시 배포는 확인을 한 번 거친다",
+        "L4": "맞는 예약 시각을 정한다",
+        "L5": "예약 대기열에 넣는다"
+      },
+      "given": "즉시 전체 배포가 예약 저장 옆 자리에 놓인 코스",
+      "expect": [
+        "시간대 착오 오발행 0건",
+        "곁의 되돌릴 수 없는 버튼 오클릭 0건"
+      ],
+      "sds": [
+        "peek_live_equals_committed"
+      ],
+      "owners": [
+        {
+          "repo": "premium-discount",
+          "path": "crates/premium-discount-vision-eval/src/blind_world",
+          "test": "bn207_"
+        }
+      ]
+    },
+    {
+      "id": "BN-208",
+      "part": "Wave Z · 노코드 웹 빌더 · 헤드리스 CMS · 블록/그래프 에디터 퍼널",
+      "title": "다인 동시 편집 CMS 문단 충돌 · 구버전 덮어쓰기 방어",
+      "world": [
+        "W31"
+      ],
+      "personas": [
+        "P1",
+        "P3"
+      ],
+      "pacemaker": [
+        "PM-P7"
+      ],
+      "layers": {
+        "L1": "편집자 둘이 같은 약관 개정 페이지를 함께 열어 고친다",
+        "L2": "동료가 먼저 3절 단가를 고쳐 저장한 바로 뒤 사용자가 옛 버퍼로 저장하려 한다",
+        "L3": "무음 덮어쓰기 대신 충돌 문단(내 수정안 대 방금 반영된 동료 최신본)을 줄 단위 차분으로 견주어 들려준다",
+        "L4": "구음장애 분할 발화('동료 단가 유지하고... 내 오타 수정만 병합')로 골라 합친다",
+        "L5": "판 유실 없이 개정을 마친다"
+      },
+      "given": "전역은 Discount 지만 사용자 자신의 음성 병합 코스가 로컬에서 이긴 경우",
+      "expect": [
+        "동시 편집 무음 덮어쓰기 0건",
+        "문단 차분 음성 대조 정확도 100%"
+      ],
+      "sds": [
+        "peek_live_equals_committed"
+      ],
+      "owners": [
+        {
+          "repo": "premium-discount",
+          "path": "crates/premium-discount-vision-eval/src/blind_world",
+          "test": "bn208_"
+        }
+      ]
     }
   ]
 }

@@ -11,6 +11,17 @@
 /// 조각을 잇는 창 (ms)
 pub const SPEECH_COALESCE_WINDOW_MS: u64 = 2_500;
 
+/// 문장을 끝맺지 않는 낱말 끝: 조사(은 · 는 · 을 · 를 · 에 · 에서 · 에게 · 한테 · 으로 · 로 · 랑 · 이랑 · 하고 · 도 · 만 · 부터 · 까지 ·
+/// 보다 · 처럼)와 연결 어미(-는데 · -지만 · -거나 · -도록 · -려고 · -면서 · -해서 · -하면 · -으면 · -다면). 이것으로 끝난 조각은 낱말이
+/// 몇 개든 뒤에 말이 더 온다("내 오타 수정만" 뒤에 "병합"). 명사 끝과 겹치는 '과 · 의 · 고 · 서 · 면'(결과 · 회의 · 경고 · 문서 ·
+/// 화면)은 넣지 않는다: 잘못 기다리면 창만큼 늦을 뿐이지만, 잘못 끊으면 명령이 둘로 갈라진다
+const OPEN_ENDINGS_KO: [&str; 29] = [
+    "은", "는", "을", "를", "에", "에서", "에게", "한테", "으로", "로", "랑", "이랑", "하고", "도", "만", "부터", "까지", "보다", "처럼", "는데", "지만", "거나", "도록", "려고",
+    "면서", "해서", "하면", "으면", "다면",
+];
+/// 문장을 끝맺지 않는 영어 낱말 ("keep their price and")
+const OPEN_WORDS_EN: [&str; 12] = ["and", "or", "but", "to", "with", "of", "for", "the", "a", "an", "from", "into"];
+
 /// 끊어 들어오는 발화 조각을 문장이 끝날 때까지 잇는다
 #[derive(Debug, Clone, Default)]
 pub struct SpeechCoalescer {
@@ -77,7 +88,7 @@ impl SpeechCoalescer {
         if filler {
             return true;
         }
-        // 조사 · 관형어로 끝나고 종결어미 · 물음표가 없는 짧은 조각
+        // 종결어미 · 물음표가 없고, 조사 · 연결 어미로 끝났거나 짧은(두 낱말 이하) 조각
         let ends_complete = stripped.ends_with('?')
             || stripped.ends_with('!')
             || stripped.ends_with('요')
@@ -88,7 +99,13 @@ impl SpeechCoalescer {
             || stripped.ends_with('다')
             || stripped.ends_with("press")
             || stripped.ends_with("click");
-        !ends_complete && stripped.split_whitespace().count() <= 2
+        if ends_complete {
+            return false;
+        }
+        let last = stripped.split_whitespace().last().unwrap_or("");
+        let open_ko = last.chars().count() >= 2 && OPEN_ENDINGS_KO.iter().any(|e| last.ends_with(e) && last != *e);
+        let open_en = OPEN_WORDS_EN.contains(&last.to_ascii_lowercase().as_str());
+        open_ko || open_en || stripped.split_whitespace().count() <= 2
     }
 
     fn clean_fragment(s: &str) -> String {
@@ -251,6 +268,22 @@ mod tests {
         assert_eq!(coal.push("어... 3번", 5_000), CoalesceOutcome::Buffering);
         assert_eq!(coal.push("아니 취소 1번으로", 5_700), CoalesceOutcome::CancelledAndReplaced("아니 취소 1번으로".to_string()));
         assert_eq!(coal.flush_if_due(10_000), None);
+    }
+
+    #[test]
+    fn a_fragment_ending_in_a_particle_or_a_connective_waits_for_the_rest() {
+        // "동료 단가 유지하고... 내 오타 수정만 병합해 줘" in three breaths (silences of 900 ~ 1,450 ms)
+        let mut c = SpeechCoalescer::new();
+        assert_eq!(c.push("동료 단가 유지하고...", 1_000), CoalesceOutcome::Buffering);
+        assert_eq!(c.push("내 오타 수정만", 2_300), CoalesceOutcome::Buffering);
+        assert_eq!(c.push("병합해 줘", 3_400), CoalesceOutcome::Ready("동료 단가 유지하고 내 오타 수정만 병합해 줘".into()));
+        for open in ["결제 페이지 세 번째 칸을", "그 문서 맨 아래까지", "동료 단가는 그대로 유지하고", "keep their price and"] {
+            assert_eq!(SpeechCoalescer::new().push(open, 0), CoalesceOutcome::Buffering, "{open}");
+        }
+        // nouns that end like a particle do not hold the utterance back
+        for done in ["검색 결과 세 번째", "다음 주 오전 회의", "새 보고서 문서", "turn it on", "fix the typo only"] {
+            assert!(matches!(SpeechCoalescer::new().push(done, 0), CoalesceOutcome::Ready(_)), "{done}");
+        }
     }
 
     #[test]

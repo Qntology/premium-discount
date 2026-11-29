@@ -2004,6 +2004,48 @@ pub fn pinned_paragraph_indices_text(paragraphs: &[&str]) -> Vec<usize> {
     pinned_paragraph_indices(paragraphs, &[])
 }
 
+/// 문단 단위 세 갈래 합치기의 결과 ([`merge3_paragraphs`])
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Merge3 {
+    /// 합친 문단 (충돌 문단은 동료 최신본을 둔다: 무음 덮어쓰기를 하지 않는다)
+    pub merged: Vec<String>,
+    /// 나만 바꾼 문단 · 동료만 바꾼 문단 · 둘 다 다르게 바꾼 문단 (번호)
+    pub mine: Vec<usize>,
+    pub theirs: Vec<usize>,
+    pub conflicts: Vec<usize>,
+}
+
+/// 같은 문서를 둘이 동시에 고칠 때 문단을 맞춰 세 갈래로 합친다(`base` 는 내가 열 때의 판, `theirs` 는 동료가 먼저 저장한 판).
+/// 한쪽만 바꾼 문단은 그쪽을, 둘이 같게 바꾼 문단은 그것을 쓰고, 둘이 다르게 바꾼 문단은 충돌로 둔다(동료 판을 남긴다).
+/// 문단 수가 셋 모두 같을 때만 맞춘다(문단을 넣거나 뺀 판은 None: 줄 단위 차분으로 따로 본다)
+pub fn merge3_paragraphs(base: &[&str], mine: &[&str], theirs: &[&str]) -> Option<Merge3> {
+    if base.len() != mine.len() || base.len() != theirs.len() {
+        return None;
+    }
+    let mut out = Merge3 { merged: Vec::with_capacity(base.len()), mine: Vec::new(), theirs: Vec::new(), conflicts: Vec::new() };
+    for i in 0..base.len() {
+        let (b, m, t) = (base[i], mine[i], theirs[i]);
+        let take = if m == t {
+            if m != b {
+                out.mine.push(i);
+                out.theirs.push(i);
+            }
+            t
+        } else if m == b {
+            out.theirs.push(i);
+            t
+        } else if t == b {
+            out.mine.push(i);
+            m
+        } else {
+            out.conflicts.push(i);
+            t
+        };
+        out.merged.push(take.to_string());
+    }
+    Some(out)
+}
+
 /// 위첨자 숫자 → 보통 숫자 (지수 자리에서만 읽는다)
 fn superscript_digit(c: char) -> Option<char> {
     const MAP: [(char, char); 12] = [('⁰', '0'), ('¹', '1'), ('²', '2'), ('³', '3'), ('⁴', '4'), ('⁵', '5'), ('⁶', '6'), ('⁷', '7'), ('⁸', '8'), ('⁹', '9'), ('⁻', '-'), ('⁺', '+')];
@@ -2980,6 +3022,21 @@ mod tests {
         assert!(pins.contains(&3), "polarity/negation paragraph must be pinned: {pins:?}");
         assert!(!pins.contains(&1), "plain prose need not be pinned: {pins:?}");
         assert!(!pins.contains(&4), "plain prose need not be pinned: {pins:?}");
+    }
+
+    #[test]
+    fn three_way_merge_keeps_both_sides_and_flags_real_conflicts() {
+        let base = ["1절 목적", "2절 정으의", "3절 단가 1,200원", "4절 기간"];
+        let theirs = ["1절 목적", "2절 정으의", "3절 단가 1,350원", "4절 기간"];
+        let mine = ["1절 목적", "2절 정의", "3절 단가 1,200원", "4절 기간"];
+        let m = merge3_paragraphs(&base, &mine, &theirs).unwrap();
+        assert_eq!(m.merged, vec!["1절 목적", "2절 정의", "3절 단가 1,350원", "4절 기간"]);
+        assert_eq!((m.mine.clone(), m.theirs.clone(), m.conflicts.clone()), (vec![1], vec![2], vec![]));
+        // both changed the price differently: a conflict, the colleague's latest stays
+        let mine2 = ["1절 목적", "2절 정의", "3절 단가 1,300원", "4절 기간"];
+        let m2 = merge3_paragraphs(&base, &mine2, &theirs).unwrap();
+        assert_eq!((m2.conflicts.clone(), m2.merged[2].as_str()), (vec![2], "3절 단가 1,350원"));
+        assert!(merge3_paragraphs(&base, &mine[..3], &theirs).is_none());
     }
 
     #[test]

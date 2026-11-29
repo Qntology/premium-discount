@@ -24,6 +24,7 @@ pub mod analyze;
 pub mod domain;
 pub mod embed;
 pub mod fusion;
+pub mod graph;
 pub mod korean;
 pub mod mathsrc;
 pub mod normalize;
