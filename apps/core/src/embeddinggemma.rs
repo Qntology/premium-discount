@@ -11,12 +11,14 @@ use candle_core::{DType, Device, Tensor};
 use candle_nn::VarBuilder;
 use lv_core::gemma_audio::AudioTower;
 use lv_core::gemma_embed::{
-    select_perforated_document_text, GemmaEmbedder, GemmaPart, GemmaTextConfig, GemmaTextModel,
+    GemmaEmbedder, GemmaPart, GemmaTextConfig, GemmaTextModel,
     GemmaTokenTable, BOA_ID, BOI_ID, BOS_ID, EOA_ID, EOI_ID, EOS_ID, LONG_DOC_PERFORATE_THRESHOLD,
 };
 use lv_core::gemma_vision::{RgbImage, VisionTower};
 use lv_core::qcache::{cache_path, Fingerprint, QCache};
 use lv_core::quant::{Bits, Kernel, QuantEncoder, QuantRecipe, TowerQuant, TowerQuantPlan};
+// 긴 글 천공의 문단 고르기: 낱말 단위 조건 · 금액과 nms 부정 절 (lv-core 의 부분 문자열 고르기는 "회원" · "원하는" 도 금액으로 남긴다)
+use premium_discount_relay::select_perforated_paragraphs;
 use tokenizers::Tokenizer;
 
 use crate::embedding::Embedder;
@@ -24,7 +26,7 @@ use crate::error::AppError;
 use crate::residency::{Modalities, ResidencyReport, SystemMemory, TowerError, Towers};
 
 pub use lv_core::gemma_embed::{
-    attention_kind, weights_file, with_prompt, EmbedMode, GemmaAttention as Attention,
+    attention_kind, weights_file, with_prompt, EmbedIntent, EmbedMode, GemmaAttention as Attention,
     GemmaQuantCache as QuantCache, Role, FULL_ATTENTION_LAYERS, IMAGE_TOKENS, MAX_INPUT_TOKENS,
     MODEL_ID, OUTPUT_DIM, PROMPT_DOCUMENT, PROMPT_QUERY, PROMPT_SIMILARITY, ROPE_THETA_FULL,
     ROPE_THETA_SLIDING, SLIDING_WINDOW, TEXT_GLOBAL_HEAD_DIM, TEXT_GLOBAL_KV_HEADS, TEXT_HEAD_DIM,
@@ -293,13 +295,53 @@ impl EmbeddingGemma {
     }
 
     /// 지정한 [`EmbedMode`]로 텍스트·이미지·비디오·오디오 조각 목록을 768차원 정규 벡터로 임베딩한다.
+    /// 용도 없이 들어온 `EmbedMode::Auto` 는 `CanonicalFull` 로 돈다 ([`EmbeddingGemma::embed_parts_auto`] 가 용도를 받는다).
     pub fn embed_parts_with_mode(&self, parts: &[Part], mode: EmbedMode) -> Result<Vec<f32>, AppError> {
+        self.embed_parts_with_modes(parts, &vec![mode; parts.len()])
+    }
+
+    /// `intent` 를 밝힌 `EmbedMode::Auto` 를 조각마다 푼다 (lv-core `EmbedMode::resolve` 와 같은 규칙): 글은 제 토큰 수와 `role`,
+    /// 오디오는 유성 청크, 이미지 · 비디오는 늘 전체. 돌려주는 모드는 실제로 입력을 덜어 낸 조각이 있을 때만 `LocalPerforated`
+    /// (SDS `Scope.secondary` 의 `+perf` 지문이 전체 경로 벡터에 붙지 않게)
+    pub fn embed_parts_auto(&self, parts: &[Part], intent: EmbedIntent, role: Role) -> Result<(Vec<f32>, EmbedMode), AppError> {
+        let is_cpu = self.device.is_cpu();
+        let mut modes = Vec::with_capacity(parts.len());
+        for part in parts {
+            modes.push(match part {
+                Part::Text(text) => {
+                    let len = self
+                        .tokenizer
+                        .encode(*text, false)
+                        .map_err(|e| AppError::Embed(format!("토큰화 실패: {e}")))?
+                        .get_ids()
+                        .len();
+                    let m = EmbedMode::Auto.resolve(intent, role, is_cpu, len, None, false);
+                    if m == EmbedMode::LocalPerforated && !select_perforated_paragraphs(text, 0.65).perforated() {
+                        EmbedMode::CanonicalFull
+                    } else {
+                        m
+                    }
+                }
+                Part::Audio(_) => EmbedMode::Auto.resolve(intent, role, is_cpu, 0, None, true),
+                Part::Image(_) | Part::Video(_) => EmbedMode::CanonicalFull,
+            });
+        }
+        let ran = if modes.contains(&EmbedMode::LocalPerforated) {
+            EmbedMode::LocalPerforated
+        } else {
+            EmbedMode::CanonicalFull
+        };
+        Ok((self.embed_parts_with_modes(parts, &modes)?, ran))
+    }
+
+    /// `parts[i]` 를 `modes[i]` 로 (`Auto` 는 `CanonicalFull`)
+    fn embed_parts_with_modes(&self, parts: &[Part], modes: &[EmbedMode]) -> Result<Vec<f32>, AppError> {
         if parts.is_empty() {
             return Err(AppError::InvalidInput("임베딩할 입력이 없습니다".into()));
         }
         let mut segments = Vec::with_capacity(parts.len() + 2);
         segments.push(self.special(BOS_ID)?);
-        for part in parts {
+        for (part, &mode) in parts.iter().zip(modes) {
             match part {
                 Part::Text(text) => segments.push(self.text_with_mode(text, mode)?),
                 Part::Image(image) => {
@@ -321,7 +363,7 @@ impl EmbeddingGemma {
                 Part::Audio(samples) => {
                     let audio = self.audio()?;
                     let features = match mode {
-                        EmbedMode::CanonicalFull => audio
+                        EmbedMode::CanonicalFull | EmbedMode::Auto => audio
                             .encode_pcm(samples)
                             .map_err(embed_error("오디오 임베딩 실패"))?,
                         EmbedMode::LocalPerforated => audio
@@ -361,7 +403,7 @@ impl EmbeddingGemma {
         if mode == EmbedMode::LocalPerforated
             && encoding.get_ids().len() > LONG_DOC_PERFORATE_THRESHOLD
         {
-            let perf = select_perforated_document_text(text, 0.65);
+            let perf = select_perforated_paragraphs(text, 0.65).text;
             let enc_perf = self
                 .tokenizer
                 .encode(perf.as_str(), false)
@@ -431,24 +473,38 @@ impl SymmetricGemmaEmbedder {
         self.embed_with_mode(parts, EmbedMode::LocalPerforated)
     }
 
-    pub fn embed_with_mode(&self, parts: &[Part], mode: EmbedMode) -> Result<Vec<f32>, AppError> {
+    /// 로컬 탐색 용도를 밝힌 `EmbedMode::Auto`: 서버 제출(`CanonicalShared`) · 짧은 글 · 모든 질의 · 이미지는 전체 경로,
+    /// 512토큰 넘는 문서와 오디오만 천공. 둘째 값(실제로 돈 경로)의 `sds_mode_suffix()` 가 로컬 SDS 지문이다
+    pub fn embed_auto(&self, parts: &[Part], intent: EmbedIntent, role: Role) -> Result<(Vec<f32>, EmbedMode), AppError> {
         match &self.backend {
-            SymmetricBackend::Live(g) => g.embed_parts_with_mode(parts, mode),
+            SymmetricBackend::Live(g) => g.embed_parts_auto(parts, intent, role),
             SymmetricBackend::Deterministic(g) => {
-                let lv_parts: Vec<GemmaPart<'_>> = parts
-                    .iter()
-                    .map(|p| match p {
-                        Part::Text(t) => GemmaPart::Text(t),
-                        Part::Image(img) => GemmaPart::Image(img),
-                        Part::Video(v) => GemmaPart::Video(v),
-                        Part::Audio(a) => GemmaPart::Audio(a),
-                    })
-                    .collect();
-                g.embed_parts_with_mode(&lv_parts, mode)
-                    .map_err(|e| AppError::Embed(e.to_string()))
+                let lv_parts = lv_parts(parts);
+                g.embed_parts_auto(&lv_parts, intent, role).map_err(|e| AppError::Embed(e.to_string()))
             }
         }
     }
+
+    pub fn embed_with_mode(&self, parts: &[Part], mode: EmbedMode) -> Result<Vec<f32>, AppError> {
+        match &self.backend {
+            SymmetricBackend::Live(g) => g.embed_parts_with_mode(parts, mode),
+            SymmetricBackend::Deterministic(g) => g
+                .embed_parts_with_mode(&lv_parts(parts), mode)
+                .map_err(|e| AppError::Embed(e.to_string())),
+        }
+    }
+}
+
+fn lv_parts<'a>(parts: &'a [Part<'a>]) -> Vec<GemmaPart<'a>> {
+    parts
+        .iter()
+        .map(|p| match p {
+            Part::Text(t) => GemmaPart::Text(t),
+            Part::Image(img) => GemmaPart::Image(img),
+            Part::Video(v) => GemmaPart::Video(v),
+            Part::Audio(a) => GemmaPart::Audio(a),
+        })
+        .collect()
 }
 
 impl Embedder for SymmetricGemmaEmbedder {
@@ -599,6 +655,27 @@ mod tests {
             .unwrap();
         check_contract(&v_local).unwrap();
         assert!(sym.token_count(&q).unwrap().unwrap() >= 3);
+    }
+
+    #[test]
+    fn auto_mode_perforates_only_local_long_documents_and_audio() {
+        let sym = SymmetricGemmaEmbedder::deterministic_for_tests(2026);
+        let long = std::iter::once("머리말".to_string())
+            .chain((1..=20).map(|i| format!("문단 {i} {}", "낱말 ".repeat(40))))
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        let ran = |parts: &[Part], intent, role| sym.embed_auto(parts, intent, role).unwrap().1;
+        assert_eq!(ran(&[Part::Text(&long)], EmbedIntent::LocalExplore, Role::Document), EmbedMode::LocalPerforated);
+        // server submit (Outbox / Vectorize): always the canonical vector
+        assert_eq!(ran(&[Part::Text(&long)], EmbedIntent::CanonicalShared, Role::Document), EmbedMode::CanonicalFull);
+        let (v, mode) = sym.embed_auto(&[Part::Text(&long)], EmbedIntent::CanonicalShared, Role::Document).unwrap();
+        assert_eq!((v, mode.sds_mode_suffix()), (sym.embed_canonical(&[Part::Text(&long)]).unwrap(), ""));
+        // a query is never perforated, nor a short memo
+        assert_eq!(ran(&[Part::Text(&long)], EmbedIntent::LocalExplore, Role::Query), EmbedMode::CanonicalFull);
+        assert_eq!(ran(&[Part::Text("짧은 메모")], EmbedIntent::LocalExplore, Role::Document), EmbedMode::CanonicalFull);
+        let pcm = vec![0.1f32; 16_000];
+        assert_eq!(ran(&[Part::Text("소리"), Part::Audio(&pcm)], EmbedIntent::LocalExplore, Role::Query), EmbedMode::LocalPerforated);
+        assert_eq!(EmbedMode::LocalPerforated.sds_mode_suffix(), "+perf");
     }
 }
 

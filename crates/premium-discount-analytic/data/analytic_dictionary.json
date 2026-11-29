@@ -241,6 +241,14 @@
     "winkelwagen",
     "košík",
     "سلة"
+   ],
+   "pd_exact_match": [
+    "košíku",
+    "košíkem",
+    "košíky",
+    "košíků",
+    "košíkům",
+    "košících"
    ]
   },
   "buy_now": {
@@ -320,6 +328,16 @@
     "قسيمة",
     "قسائم",
     "كوبون"
+   ],
+   "pd_exact_match": [
+    "kupónu",
+    "kupónem",
+    "kupóny",
+    "kupónů",
+    "kuponu",
+    "kuponem",
+    "kupony",
+    "kuponů"
    ]
   }
  },

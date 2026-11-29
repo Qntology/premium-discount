@@ -3,8 +3,11 @@
 //!
 //! 부르는 쪽이 타이머(프레임)마다 지난 시간으로 [`dock_step`] 을 불러 나온 위치로 창을 옮기고, `done` 이면 멈춘다.
 //! 위치는 물리 픽셀이다.
+//!
+//! [`dock_clear_of`] 는 제자리가 캐럿 · 확대 중인 곳을 가리면 그것을 비켜 선 다른 모서리를 고른다 (고배율 확대 · 편집 중).
 
-use crate::stage::Position;
+use crate::stage::{dock_position, js_round, place_window, saturate, Anchor, Position, Size, WorkArea, DOCK_MARGIN};
+use crate::surface::PxRect;
 use std::time::Duration;
 
 /// 돌아가는 데 걸리는 시간.
@@ -38,9 +41,73 @@ pub fn dock_step(
     (Position::new(mix(from.x, to.x), mix(from.y, to.y)), false)
 }
 
+/// 가리면 안 되는 곳(캐럿 줄 · 고치는 칸 · 확대기가 따라가는 곳, 물리 픽셀)을 비켜 선 제자리. 작업 영역의 네 모서리에
+/// [`DOCK_MARGIN`] 을 두고 놓아 보고, 피할 곳과 겹친 넓이의 합이 가장 작은 모서리를 고른다. 같으면 오른쪽 아래 → 왼쪽 아래 →
+/// 오른쪽 위 → 왼쪽 위 순서다. 피할 곳이 없거나 제자리와 겹치지 않으면 [`crate::dock_position`] 과 같다.
+/// 크기는 논리, 작업 영역 · 결과는 물리 픽셀이고 [`place_window`] 와 같은 반올림 · 자르기를 쓴다
+pub fn dock_clear_of(size: Size, area: WorkArea, scale: f64, avoid: &[PxRect]) -> Position {
+    let s = if scale.is_finite() && scale > 0.0 { scale } else { 1.0 };
+    let w = js_round(size.width as f64 * s) as i64;
+    let h = js_round(size.height as f64 * s) as i64;
+    let m = js_round(DOCK_MARGIN as f64 * s) as i64;
+    let (ax, ay) = (area.x as i64, area.y as i64);
+    let (far_x, far_y) = (ax + area.width as i64, ay + area.height as i64);
+    let corner = |right: i64, bottom: i64| Anchor { right: saturate(right), bottom: saturate(bottom) };
+    let corners = [
+        corner(far_x - m, far_y - m),
+        corner(ax + m + w, far_y - m),
+        corner(far_x - m, ay + m + h),
+        corner(ax + m + w, ay + m + h),
+    ];
+    let covered = |p: &Position| -> i64 {
+        let overlay = PxRect::new(p.x, p.y, saturate(p.x as i64 + w), saturate(p.y as i64 + h));
+        avoid.iter().filter_map(|a| overlay.intersect(*a)).map(PxRect::area).sum()
+    };
+    corners
+        .into_iter()
+        .map(|a| place_window(size, area, scale, Some(a), DOCK_MARGIN))
+        .min_by_key(covered)
+        .unwrap_or_else(|| dock_position(size, area, scale))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const HD: WorkArea = WorkArea { x: 0, y: 0, width: 1920, height: 1040 };
+
+    fn rect_of(p: Position, size: Size, scale: f64) -> PxRect {
+        let (w, h) = ((size.width as f64 * scale).round() as i32, (size.height as f64 * scale).round() as i32);
+        PxRect::new(p.x, p.y, p.x + w, p.y + h)
+    }
+
+    #[test]
+    fn the_dock_steps_aside_from_the_caret_it_would_cover() {
+        let pill = Size::new(360, 56);
+        assert_eq!(dock_clear_of(pill, HD, 1.5, &[]), dock_position(pill, HD, 1.5), "nothing to avoid: the usual dock");
+        let home = rect_of(dock_position(pill, HD, 1.5), pill, 1.5);
+        // the caret line under the usual (bottom-right) dock: bottom-left
+        let caret = PxRect::new(1500, 950, 1880, 990);
+        assert!(home.intersects(caret));
+        let p = dock_clear_of(pill, HD, 1.5, &[caret]);
+        assert!(!rect_of(p, pill, 1.5).intersects(caret), "{p:?}");
+        assert_eq!(p, Position::new(24, 1040 - 24 - 84));
+        // both bottom corners busy (a wide edited row): top-right
+        let row = PxRect::new(0, 940, 1920, 1000);
+        let p = dock_clear_of(pill, HD, 1.5, &[row]);
+        assert_eq!(p, Position::new(1920 - 24 - 540, 24));
+        // everything busy: the least covered corner, and it stays inside the work area
+        let left_column = PxRect::new(0, 0, 700, 1040);
+        let p = dock_clear_of(pill, HD, 1.5, &[row, left_column, PxRect::new(1300, 0, 1920, 200)]);
+        let r = rect_of(p, pill, 1.5);
+        assert!(r.left >= 0 && r.top >= 0 && r.right <= 1920 && r.bottom <= 1040, "{r:?}");
+        // a left monitor at negative coordinates, 250 %
+        let left = WorkArea { x: -2560, y: 0, width: 2560, height: 1400 };
+        let caret = PxRect::new(-1100, 1250, -10, 1330);
+        let p = dock_clear_of(pill, left, 2.5, &[caret]);
+        let r = rect_of(p, pill, 2.5);
+        assert!(!r.intersects(caret) && r.left >= -2560 && r.right <= 0, "{r:?}");
+    }
 
     #[test]
     fn ease_endpoints_and_shape() {

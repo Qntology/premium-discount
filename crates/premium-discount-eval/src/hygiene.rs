@@ -109,9 +109,96 @@ pub fn verify_contract_sha256(primary: &Path, mirror: Option<&Path>, expected_he
     Ok(())
 }
 
+/// One copy of a crate in `cargo tree --duplicates` output.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CrateCopy {
+    pub version: String,
+    /// The source in parentheses (`https://...?rev=...#...`, a path); empty for crates.io.
+    pub source: String,
+    /// The `rev=` of a git source, when given.
+    pub rev: Option<String>,
+    /// The crate that pulls this copy in (the first child line).
+    pub pulled_by: Option<String>,
+}
+
+/// A crate that appears in more than one copy.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DuplicateCrate {
+    pub name: String,
+    pub copies: Vec<CrateCopy>,
+}
+
+fn tree_entry(line: &str) -> Option<(String, String, String)> {
+    let t = line.trim_start_matches(|c: char| c.is_whitespace() || matches!(c, '├' | '└' | '│' | '─'));
+    let mut it = t.split_whitespace();
+    let name = it.next()?.to_string();
+    let version = it.next().filter(|v| v.starts_with('v'))?.to_string();
+    let source = t
+        .find(" (")
+        .and_then(|p| t[p + 2..].find(')').map(|e| t[p + 2..p + 2 + e].to_string()))
+        .filter(|s| s != "*" && s != "proc-macro")
+        .unwrap_or_default();
+    Some((name, version, source))
+}
+
+/// Parses `cargo tree --duplicates` output: the crates whose name starts with one of the `in_house` prefixes and that appear in more
+/// than one copy (version or source). A second copy of an in-house crate means two `TypeId`s for the same types (a pin left behind);
+/// third-party duplicates are left out.
+pub fn cargo_tree_duplicates(text: &str, in_house: &[&str]) -> Vec<DuplicateCrate> {
+    let lines: Vec<&str> = text.lines().collect();
+    let mut found: Vec<DuplicateCrate> = Vec::new();
+    for (i, line) in lines.iter().enumerate() {
+        if line.is_empty() || line.starts_with(|c: char| c.is_whitespace() || matches!(c, '├' | '└' | '│')) {
+            continue;
+        }
+        let Some((name, version, source)) = tree_entry(line) else {
+            continue;
+        };
+        if !in_house.iter().any(|p| name.starts_with(p)) {
+            continue;
+        }
+        let rev = source.split_once("rev=").map(|(_, r)| r.split(['#', '&']).next().unwrap_or(r).to_string());
+        let pulled_by = lines.get(i + 1).filter(|l| l.trim_start().starts_with(['├', '└'])).and_then(|l| tree_entry(l)).map(|e| e.0);
+        let copy = CrateCopy { version, source, rev, pulled_by };
+        match found.iter_mut().find(|d| d.name == name) {
+            Some(d) => {
+                if !d.copies.iter().any(|c| c.version == copy.version && c.source == copy.source) {
+                    d.copies.push(copy);
+                }
+            }
+            None => found.push(DuplicateCrate { name, copies: vec![copy] }),
+        }
+    }
+    found.retain(|d| d.copies.len() > 1);
+    found
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_in_house_crate_pinned_twice_is_reported_with_who_pulls_each_copy() {
+        let out = "premium-discount-nav v0.1.0 (https://github.com/Qntology/premium-discount?rev=7810fdc#7810fdc8)\n\
+                   └── lv-core v0.1.0 (https://github.com/Qntology/louis-vision?rev=a2dd50a#a2dd50a6)\n\
+                   \x20   └── premium-discount-app v0.1.0 (C:\\work\\apps\\core)\n\
+                   \n\
+                   premium-discount-nav v0.1.0 (https://github.com/Qntology/premium-discount?rev=71a4745#71a47452)\n\
+                   └── premium-discount-app v0.1.0 (C:\\work\\apps\\core)\n\
+                   \n\
+                   rand v0.8.5\n\
+                   └── lancedb v0.41.0\n\
+                   rand v0.9.0\n\
+                   └── candle-core v0.11.0\n";
+        let d = cargo_tree_duplicates(out, &["premium-discount-", "lv-"]);
+        assert_eq!(d.len(), 1, "{d:?}");
+        assert_eq!(d[0].name, "premium-discount-nav");
+        let revs: Vec<Option<&str>> = d[0].copies.iter().map(|c| c.rev.as_deref()).collect();
+        assert_eq!(revs, vec![Some("7810fdc"), Some("71a4745")]);
+        let by: Vec<Option<&str>> = d[0].copies.iter().map(|c| c.pulled_by.as_deref()).collect();
+        assert_eq!(by, vec![Some("lv-core"), Some("premium-discount-app")]);
+        assert!(cargo_tree_duplicates("rand v0.8.5\nrand v0.9.0\n", &["premium-discount-"]).is_empty());
+    }
 
     #[test]
     fn ident_boundary_ignores_substrings_and_catches_exact_tokens() {

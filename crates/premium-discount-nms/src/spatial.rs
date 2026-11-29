@@ -182,10 +182,260 @@ pub fn soft_checkpoint_bridge(
         .collect()
 }
 
+/// One cell of a multi-level table addressed by `[row × column × role]`: cells that share a label ("total",
+/// "amount") under different headers get distinct addresses and distinct embedding texts, so requests no longer
+/// tie across them.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash, Serialize, serde::Deserialize)]
+pub struct TableCellContext {
+    pub table_title: String,
+    pub row_header: String,
+    pub col_header: String,
+    /// What the cell holds (value, unit, note …); part of the address so a value and its note never collide.
+    pub cell_role: String,
+    /// The text in the cell's own label position.
+    pub raw_label: String,
+}
+
+fn address_part(s: &str) -> String {
+    s.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()
+}
+
+impl TableCellContext {
+    /// Structural key `cell|<row_header>|<col_header>|<role>` (each part trimmed, inner whitespace collapsed, lower case).
+    pub fn address_key(&self) -> String {
+        format!(
+            "cell|{}|{}|{}",
+            address_part(&self.row_header),
+            address_part(&self.col_header),
+            address_part(&self.cell_role)
+        )
+    }
+
+    /// 64-bit FNV-1a of [`address_key`](Self::address_key).
+    pub fn address(&self) -> u64 {
+        crate::embed::fnv1a_64(&self.address_key())
+    }
+
+    /// Embedding input `"{row_header} / {col_header}: {raw_label}"`; empty headers are left out. A role other than the plain
+    /// value (`""` or `"value"`) joins the headers (`"{row_header} / {col_header} / {cell_role}: {raw_label}"`), so a unit, a note,
+    /// a struck old figure or one attendee's slot never shares the embedding of the value beside it.
+    pub fn embed_text(&self) -> String {
+        let role = self.cell_role.trim();
+        let role = (!role.is_empty() && !role.eq_ignore_ascii_case("value")).then_some(role);
+        let headers: Vec<&str> = [Some(self.row_header.trim()), Some(self.col_header.trim()), role].into_iter().flatten().filter(|h| !h.is_empty()).collect();
+        let label = self.raw_label.trim();
+        match (headers.is_empty(), label.is_empty()) {
+            (true, _) => label.to_string(),
+            (false, true) => headers.join(" / "),
+            (false, false) => format!("{}: {label}", headers.join(" / ")),
+        }
+    }
+}
+
+/// Fewest requests for which a cell's mean over the requests is taken as that cell's hubness ([`assign_table_cells`])
+pub const MIN_REQUESTS_FOR_CELL_CENTERING: usize = 4;
+
+fn is_value_role(role: &str) -> bool {
+    let r = role.trim();
+    r.is_empty() || r.eq_ignore_ascii_case("value")
+}
+
+/// Requests ↔ table cells, one to one, on the cells' 2D context. Each cell is embedded from
+/// [`TableCellContext::embed_text`]; the cosine matrix `[request][cell]` is double-centred
+/// ([`double_center_guarded`](premium_discount_sds::matrix::double_center_guarded)) and assigned with the noise-margin
+/// gate of [`exclusive_assign_adaptive`](premium_discount_sds::matrix::exclusive_assign_adaptive), which holds back any
+/// request whose best cells form a flat tie ([`TieKind::Flat`](premium_discount_sds::TieKind)) instead of guessing.
+/// With fewer than [`MIN_REQUESTS_FOR_CELL_CENTERING`] requests only each request's own mean is removed: a cell's mean over
+/// two or three questions measures how the questions relate (two questions about the same row lift that row's cells), not
+/// how generic the cell is, and removing it would steer each question away from the row it shares.
+/// `margin` is raised to a positive value, so an exact tie never wins by a margin of 0.
+/// Returns per request `(cell index, raw cosine, centred margin)` and the gate's diagnostics.
+pub fn assign_table_cells(
+    requests: &[Vec<f32>],
+    cells: &[TableCellContext],
+    embedder: &dyn crate::embed::TextEmbedder,
+    residual: f32,
+    margin: f32,
+) -> (Vec<Option<(usize, f32, f32)>>, Vec<premium_discount_sds::AssignDiag>) {
+    assign_table_cells_inner(requests, None, cells, embedder, residual, margin)
+}
+
+/// [`assign_table_cells`] where each request names the cell role it asks for (`""` or `"value"` for the plain value, else
+/// `"unit"`, `"struck"`, `"note"` …): a request only competes for cells of that role. A plain price question never lands on
+/// the struck old figure in the same cell, even after a near-identical row's question took the value it wanted.
+/// `roles` has one entry per request
+pub fn assign_table_cells_by_role(
+    requests: &[Vec<f32>],
+    roles: &[&str],
+    cells: &[TableCellContext],
+    embedder: &dyn crate::embed::TextEmbedder,
+    residual: f32,
+    margin: f32,
+) -> (Vec<Option<(usize, f32, f32)>>, Vec<premium_discount_sds::AssignDiag>) {
+    assert_eq!(roles.len(), requests.len(), "one role per request");
+    assign_table_cells_inner(requests, Some(roles), cells, embedder, residual, margin)
+}
+
+fn assign_table_cells_inner(
+    requests: &[Vec<f32>],
+    roles: Option<&[&str]>,
+    cells: &[TableCellContext],
+    embedder: &dyn crate::embed::TextEmbedder,
+    residual: f32,
+    margin: f32,
+) -> (Vec<Option<(usize, f32, f32)>>, Vec<premium_discount_sds::AssignDiag>) {
+    use premium_discount_sds::matrix::{double_center_guarded, exclusive_assign_adaptive, ABSENT};
+    use premium_discount_sds::TieKind;
+    if requests.is_empty() || cells.is_empty() {
+        return (vec![None; requests.len()], Vec::new());
+    }
+    let texts: Vec<String> = cells.iter().map(TableCellContext::embed_text).collect();
+    let refs: Vec<&str> = texts.iter().map(String::as_str).collect();
+    let cell_vecs = embedder.embed_batch(&refs);
+    let wants = |i: usize, cell: &TableCellContext| {
+        roles.is_none_or(|r| {
+            let (asked, held) = (r[i].trim(), cell.cell_role.trim());
+            if is_value_role(asked) {
+                is_value_role(held)
+            } else {
+                asked.eq_ignore_ascii_case(held)
+            }
+        })
+    };
+    let raw: Vec<Vec<f32>> = requests
+        .iter()
+        .enumerate()
+        .map(|(i, q)| cell_vecs.iter().zip(cells).map(|(c, cell)| if wants(i, cell) { cosine(q, c).max(0.0) } else { ABSENT }).collect())
+        .collect();
+    let centred = if requests.len() >= MIN_REQUESTS_FOR_CELL_CENTERING {
+        double_center_guarded(&raw)
+    } else {
+        raw.iter()
+            .map(|row| {
+                let present: Vec<f32> = row.iter().copied().filter(|v| *v >= 0.0).collect();
+                let mean = if present.len() > 1 { present.iter().sum::<f32>() / present.len() as f32 } else { 0.0 };
+                row.iter().map(|v| if *v >= 0.0 { v - mean } else { ABSENT }).collect()
+            })
+            .collect()
+    };
+    let margin = margin.max(1e-6);
+    let (assigned, diags) = exclusive_assign_adaptive(&centred, residual, margin, |_, _, tie| tie != TieKind::Flat);
+    let out = assigned
+        .into_iter()
+        .enumerate()
+        .map(|(i, a)| a.map(|(j, _, m)| (j, raw[i][j], m)))
+        .collect();
+    (out, diags)
+}
+
+
+/// 플레임 차트의 막대 하나 (깊이 0 이 뿌리, 가로 구간 `[start, end)`: 창 기준이든 픽셀이든 한 단위면 된다)
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FlameBar {
+    pub depth: u16,
+    pub start: f32,
+    pub end: f32,
+}
+
+/// 막대마다 자기 시간(Self Time) 폭: 제 폭에서, 바로 아래 깊이의 막대들이 제 구간 안에서 덮은 길이(겹침은 한 번)를 뺀 것.
+/// 접근성 노드가 없는 `<canvas>` 플레임 차트를 비전이 막대로 읽었을 때, 막대마다 마우스를 올려 보지 않고 병목을 고르는 데 쓴다
+pub fn flame_self_widths(bars: &[FlameBar]) -> Vec<f32> {
+    let mut by_depth: std::collections::BTreeMap<u16, Vec<(f32, f32)>> = std::collections::BTreeMap::new();
+    for b in bars.iter().filter(|b| b.end > b.start) {
+        by_depth.entry(b.depth).or_default().push((b.start, b.end));
+    }
+    for v in by_depth.values_mut() {
+        v.sort_by(|a, b| a.0.total_cmp(&b.0));
+    }
+    bars.iter()
+        .map(|b| {
+            let width = (b.end - b.start).max(0.0);
+            let Some(children) = b.depth.checked_add(1).and_then(|d| by_depth.get(&d)) else {
+                return width;
+            };
+            let upto = children.partition_point(|c| c.0 < b.end);
+            let (mut covered, mut cur): (f32, Option<(f32, f32)>) = (0.0, None);
+            for &(s, e) in &children[..upto] {
+                let (s, e) = (s.max(b.start), e.min(b.end));
+                if e <= s {
+                    continue;
+                }
+                cur = match cur {
+                    Some((cs, ce)) if s <= ce => Some((cs, ce.max(e))),
+                    Some((cs, ce)) => {
+                        covered += ce - cs;
+                        Some((s, e))
+                    }
+                    None => Some((s, e)),
+                };
+            }
+            if let Some((cs, ce)) = cur {
+                covered += ce - cs;
+            }
+            (width - covered).max(0.0)
+        })
+        .collect()
+}
+
+/// OCR 글 토막 가운데 문서 워터마크(사번 · 이름 · 시각 · IP 를 비스듬히 되풀이해 깐 반투명 글)의 조각: 기울기가 본문 기울기
+/// (`body_angle_deg`, 쪽 기울기 보정 값)와 `max_skew_deg` 넘게 다르고, 빈칸을 뺀 글이 워터마크 글(되풀이되므로 두 번 이어 붙인 것)
+/// 안에 든다. 비스듬하지 않은 본문 숫자는 워터마크 글에 같은 숫자가 있어도("10") 남고, 비스듬해도 워터마크 글이 아닌 도장 · 손글씨
+/// ("승인")는 남는다. 글 · 기울기는 부르는 쪽(OCR 의 글 상자)이 넘긴다. 토막 번호를 낸다
+pub fn watermark_fragments(texts: &[&str], angles_deg: &[f32], watermark: &str, body_angle_deg: f32, max_skew_deg: f32) -> Vec<usize> {
+    let squeeze = |s: &str| s.chars().filter(|c| !c.is_whitespace()).collect::<String>().to_lowercase();
+    let mark = squeeze(watermark);
+    if mark.is_empty() {
+        return Vec::new();
+    }
+    let twice = format!("{mark}{mark}");
+    texts
+        .iter()
+        .zip(angles_deg)
+        .enumerate()
+        .filter(|(_, (t, a))| {
+            let piece = squeeze(t);
+            let skew = (**a - body_angle_deg + 180.0).rem_euclid(360.0) - 180.0;
+            !piece.is_empty() && skew.abs() > max_skew_deg && twice.contains(&piece)
+        })
+        .map(|(i, _)| i)
+        .collect()
+}
+
+/// 자기 시간 폭이 큰 막대 `k` 개: (막대 번호, 자기 폭 / 뿌리 막대 폭의 합). 큰 순, 같으면 번호 순
+pub fn top_self_time(bars: &[FlameBar], k: usize) -> Vec<(usize, f32)> {
+    let own = flame_self_widths(bars);
+    let root: f32 = bars.iter().filter(|b| b.depth == 0).map(|b| (b.end - b.start).max(0.0)).sum();
+    let mut order: Vec<usize> = (0..bars.len()).collect();
+    order.sort_by(|&a, &b| own[b].total_cmp(&own[a]).then(a.cmp(&b)));
+    order.into_iter().take(k).map(|i| (i, if root > 0.0 { own[i] / root } else { 0.0 })).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::embed::{HashedNgramEmbedder, TextEmbedder};
+
+    #[test]
+    fn diagonal_watermark_pieces_are_told_from_body_text() {
+        let mark = "CONFIDENTIAL 홍길동 2026-11-28 10.20.30.40";
+        let texts = ["1,200,000원", "10.20", "홍길동 2026", "승인", "10", "40 CONFI", "합계"];
+        let angles = [0.4, -31.5, -32.0, -28.0, 0.0, -30.5, -0.3];
+        // the upright "10" is body text even though the watermark holds it; the slanted stamp "승인" is not the watermark
+        assert_eq!(watermark_fragments(&texts, &angles, mark, 0.0, 10.0), vec![1, 2, 5]);
+        assert!(watermark_fragments(&texts, &angles, "", 0.0, 10.0).is_empty());
+    }
+
+    #[test]
+    fn flame_self_time_subtracts_the_children_once() {
+        let bar = |depth: u16, start: f32, end: f32| FlameBar { depth, start, end };
+        // main [0, 100) -> a [0, 60) -> a1 [0, 20) and a2 [10, 30) overlapping; b [60, 90)
+        let bars = [bar(0, 0.0, 100.0), bar(1, 0.0, 60.0), bar(2, 0.0, 20.0), bar(2, 10.0, 30.0), bar(1, 60.0, 90.0)];
+        let own = flame_self_widths(&bars);
+        assert_eq!(own, vec![10.0, 30.0, 20.0, 20.0, 30.0], "{own:?}");
+        let top = top_self_time(&bars, 2);
+        assert_eq!(top, vec![(1, 0.30), (4, 0.30)]);
+        assert!(flame_self_widths(&[]).is_empty() && top_self_time(&[bar(0, 5.0, 5.0)], 1) == vec![(0, 0.0)]);
+    }
 
     fn cand(e: &HashedNgramEmbedder, label: &str, b: (f32, f32, f32, f32), theta: f32) -> BoxCand {
         BoxCand {
@@ -289,5 +539,137 @@ mod tests {
         ];
         let vis_match = soft_checkpoint_bridge(&g_vis, &l_vis, 0.78, 0.08);
         assert_eq!(vis_match[0].map(|x| x.0), Some(1));
+    }
+
+    fn table_4x5(label: &str, headers: bool) -> Vec<TableCellContext> {
+        let rows = ["row a", "row b", "row c", "row d"];
+        let cols = ["col 1", "col 2", "col 3", "col 4", "col 5"];
+        rows.iter()
+            .flat_map(|r| {
+                cols.iter().map(move |c| TableCellContext {
+                    table_title: "t".into(),
+                    row_header: if headers { r.to_string() } else { String::new() },
+                    col_header: if headers { c.to_string() } else { String::new() },
+                    cell_role: "value".into(),
+                    raw_label: label.into(),
+                })
+            })
+            .collect()
+    }
+
+    #[test]
+    fn twenty_same_label_cells_separate_by_their_headers() {
+        use premium_discount_sds::TieKind;
+        use std::collections::HashSet;
+        let e = HashedNgramEmbedder::default();
+        let cells = table_4x5("total", true);
+        assert_eq!(cells.len(), 20);
+        assert_eq!(cells.iter().map(TableCellContext::address).collect::<HashSet<_>>().len(), 20);
+        assert_eq!(cells[7].address_key(), "cell|row b|col 3|value");
+        assert_eq!(cells[7].embed_text(), "row b / col 3: total");
+        // requests worded from the two headers, half of them in another order
+        let requests: Vec<Vec<f32>> = cells
+            .iter()
+            .enumerate()
+            .map(|(i, c)| {
+                let text = if i % 2 == 0 {
+                    format!("{} / {}: total", c.row_header, c.col_header)
+                } else {
+                    format!("total in {} under {}", c.row_header, c.col_header)
+                };
+                e.embed(&text)
+            })
+            .collect();
+        let (got, _) = assign_table_cells(&requests, &cells, &e, 0.0, 0.02);
+        let right = got.iter().enumerate().filter(|(i, a)| a.map(|x| x.0) == Some(*i)).count();
+        let wrong = got.iter().enumerate().filter(|(i, a)| a.is_some_and(|x| x.0 != *i)).count();
+        assert_eq!((right, wrong), (20, 0), "{got:?}");
+        // the same cells by label alone: every column alike, every line a flat tie, nothing assigned, nothing wrong
+        let bare = table_4x5("total", false);
+        assert_eq!(bare.iter().map(TableCellContext::address).collect::<HashSet<_>>().len(), 1);
+        let (got_bare, diags) = assign_table_cells(&requests, &bare, &e, 0.0, 0.0);
+        assert!(got_bare.iter().all(Option::is_none), "{got_bare:?}");
+        assert!(diags.iter().all(|d| d.tie == TieKind::Flat && !d.accepted), "{diags:?}");
+        let bare_vec = e.embed(&bare[0].embed_text());
+        let raw: Vec<Vec<f32>> = requests.iter().map(|q| vec![cosine(q, &bare_vec).max(0.0); bare.len()]).collect();
+        let centred = premium_discount_sds::matrix::double_center_guarded(&raw);
+        for line in 0..bare.len() {
+            assert_eq!(premium_discount_sds::matrix::line_tie_shape(&centred, line, -1.0).map(|s| s.0), Some(TieKind::Flat));
+        }
+        assert_eq!(assign_table_cells(&[], &cells, &e, 0.0, 0.02).0.len(), 0);
+    }
+
+    #[test]
+    fn two_questions_about_one_row_both_land_on_that_row() {
+        // rows told apart by one letter; both questions ask about row C
+        let e = HashedNgramEmbedder::default();
+        let cols = ["엘리베이터", "역까지 도보", "주차", "층", "관리비"];
+        let mut cells = Vec::new();
+        for (r, row) in ["매물 A", "매물 B", "매물 C", "매물 D", "매물 E", "매물 F"].iter().enumerate() {
+            for (c, col) in cols.iter().enumerate() {
+                let label = [if r % 2 == 0 { "있음" } else { "없음" }.to_string(), format!("도보 {}분", 3 + 2 * r), format!("{}대", 1 + r % 2), format!("{}층", 3 + r), format!("{}만 원", 12 + 3 * r)][c].clone();
+                cells.push(TableCellContext { table_title: "조건".into(), row_header: (*row).into(), col_header: (*col).into(), cell_role: "value".into(), raw_label: label });
+            }
+        }
+        let requests = vec![e.embed("매물 C 엘리베이터 유무"), e.embed("매물 C 역까지 도보 시간")];
+        let (got, _) = assign_table_cells(&requests, &cells, &e, 0.0, 0.02);
+        assert_eq!(got.iter().map(|g| g.map(|x| x.0)).collect::<Vec<_>>(), [Some(10), Some(11)], "{got:?}");
+    }
+
+    #[test]
+    fn a_plain_question_never_takes_the_struck_figure_beside_its_value() {
+        // two rows whose names collide once '+' is dropped; each price cell also holds a struck old price
+        let e = HashedNgramEmbedder::default();
+        let mut cells = Vec::new();
+        for (r, row) in ["phone s25", "phone s25+", "tablet x"].iter().enumerate() {
+            cells.push(TableCellContext { table_title: "compare".into(), row_header: (*row).into(), col_header: "price".into(), cell_role: "value".into(), raw_label: format!("{}", 790 + 70 * r) });
+            cells.push(TableCellContext { table_title: "compare".into(), row_header: (*row).into(), col_header: "price".into(), cell_role: "struck".into(), raw_label: format!("{}", 1_050 + 70 * r) });
+        }
+        let requests: Vec<Vec<f32>> = ["phone s25 price", "phone s25+ price", "tablet x price"].iter().map(|q| e.embed(q)).collect();
+        let (got, _) = assign_table_cells_by_role(&requests, &["value"; 3], &cells, &e, 0.0, 0.02);
+        assert!(got.iter().all(|g| g.is_none_or(|x| cells[x.0].cell_role == "value")), "{got:?}");
+        assert_eq!(got[2].map(|x| x.0), Some(4));
+        // asking for the old price by its role finds it
+        let (old, _) = assign_table_cells_by_role(&[e.embed("tablet x price struck")], &["struck"], &cells, &e, 0.0, 0.02);
+        assert_eq!(old[0].map(|x| x.0), Some(5));
+    }
+
+    #[test]
+    fn a_value_its_unit_and_a_struck_old_figure_under_the_same_headers_stay_apart() {
+        let e = HashedNgramEmbedder::default();
+        let items = ["steel", "cement", "gravel", "sand"];
+        let cols = ["qty", "price", "amount"];
+        let mut cells = Vec::new();
+        for (r, item) in items.iter().enumerate() {
+            for (c, col) in cols.iter().enumerate() {
+                for role in ["value", "unit"] {
+                    cells.push(TableCellContext {
+                        table_title: "materials".into(),
+                        row_header: (*item).into(),
+                        col_header: (*col).into(),
+                        cell_role: role.into(),
+                        raw_label: if role == "unit" { "million won".into() } else { format!("{}", 3 + 5 * r + 7 * c) },
+                    });
+                }
+            }
+        }
+        let struck = cells.len();
+        cells.push(TableCellContext { table_title: "materials".into(), row_header: "gravel".into(), col_header: "price".into(), cell_role: "struck".into(), raw_label: "5".into() });
+        assert_eq!(cells[0].embed_text(), "steel / qty: 3", "a plain value keeps its text");
+        assert_eq!(cells[1].embed_text(), "steel / qty / unit: million won");
+        // a value is asked by its headers, a unit by its headers and the word for the role
+        let wanted: Vec<usize> = (0..struck).collect();
+        let requests: Vec<Vec<f32>> = wanted
+            .iter()
+            .map(|&i| {
+                let c = &cells[i];
+                let role = if c.cell_role == "unit" { " unit" } else { "" };
+                e.embed(&format!("{} {}{role}", c.row_header, c.col_header))
+            })
+            .collect();
+        let (got, _) = assign_table_cells(&requests, &cells, &e, 0.0, 0.02);
+        let right = got.iter().zip(&wanted).filter(|(g, w)| g.map(|x| x.0) == Some(**w)).count();
+        assert_eq!(right, wanted.len(), "{got:?}");
+        assert!(got.iter().all(|g| g.is_none_or(|x| x.0 != struck)), "no request lands on the struck figure");
     }
 }

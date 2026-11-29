@@ -20,40 +20,74 @@
 //! 모델(SigLIP2 · granite) · 저장소(LanceDB) · HTTP 에 의존하지 않는다. 벡터는 앱이 임베딩해서 넘긴다.
 
 mod behavior;
+mod capture;
+mod credit;
+mod diffview;
 mod dom;
 mod gesture;
 mod hash;
+mod ime;
+mod logscan;
 mod mark;
 mod navmap;
 mod order;
+mod portfolio;
 mod privacy;
 mod region;
 mod resume;
+mod speech;
 mod trial;
 
 pub use behavior::{
     reading_grace_ms, split_episodes, split_episodes_with_freezes, BehaviorParams, Decision, Episode, Event, FrictionAlertStage, FrictionBaselines, Judgement, LiveEpisodeWindow, LiveFrictionReading,
     LiveParams, LiveProbeContext, Signal, UniversalChoiceBook, UniversalChoiceEntry, UniversalChoiceKind, Welford, CROSS_BOUNDARY_BOUNCE_WINDOW_MS, CROSS_BOUNDARY_HOP_DECAY, IDLE_AFK_CUTOFF_MS,
-    PRIVACY_PURGE_MS, READING_MS_PER_CHAR,
+    PEEK_RETURN_MAX_MS, PRIVACY_PURGE_MS, READING_MS_PER_CHAR, STALLED_WAIT_FACTOR, STALLED_WAIT_MIN_MS,
 };
+pub use capture::{black_frame, CaptureGuard, CaptureVerdict, BLACKOUT_FRAMES, BLACK_FRAME_RATIO, BLACK_LUMA_MAX};
+pub use credit::{
+    accept_window_ms, listening_adjusted_ms, run_credit, step_fault_mask, InputSurfaceRole, RunCredit, StepOutcome, ACCEPT_WINDOW_MS, BOTTLENECK_Z, NOOP_CLICK_FAULT,
+    SCREEN_READER_ACCEPT_WINDOW_MS,
+};
+pub use diffview::{diff_polarity, hunks, polarity_prefix, unified_lines, DiffLine, DiffPolarity, Hunk, SideCell, SideRow, DIFF_SATURATION_MIN};
 pub use dom::{selector_template, DomNode, SELECTOR_DEPTH};
 pub use gesture::{
-    classify_stroke, classify_stroke_adaptive, filter_spastic_bounces, rage_presses, rage_presses_adaptive, scroll_bursts, Gesture, GestureParams, KinematicProfile, PointerKind, PointerSample,
-    ScrollBurst, ScrollSample, Stroke, BASE_HOLD_MS, HOLD_SHIFT_MARGIN_MS, SPASTIC_BOUNCE_MS,
+    classify_stroke, classify_stroke_adaptive, filter_keyboard_bounces, filter_spastic_bounces, rage_presses, rage_presses_adaptive, scroll_bursts, Gesture, GestureParams, KeyPress,
+    KeyVerdict, KinematicProfile, PointerKind, PointerSample, ScrollBurst, ScrollSample, Stroke, BACKSPACE_KEY, BASE_HOLD_MS, BOUNCE_RECOVERY_MS, HOLD_SHIFT_MARGIN_MS, KEY_BOUNCE_MS,
+    MODIFIER_SLIP_RECOVERY_MS, SPASTIC_BOUNCE_MS,
 };
+pub use ime::{AgentAction, ImeDecision, ImeGate, IME_COMMIT_WAIT_MS, IME_MAX_PENDING};
+pub use logscan::{first_error, log_errors, LogHit};
 pub use hash::{app_hash, element_hash, hash_id, hash_message, page_hash, region_hash, screen_hash, structure_template, url_template};
 pub use mark::{
     canonical_space_dims, canonical_vision_space, dequantize_unit_i8, is_uploadable_space, quantize_unit_i8, region_label, screen_label, CanonicalSpace, MarkError, MarkType, MarkVector, NavMark,
     CANONICAL_SPACES, HASH_NGRAM_SPACE, LABEL_SPACE, MARK_SCHEMA, VISION_SPACE_RAON_VE, VISION_SPACE_SIGLIP2_HF,
 };
 pub use navmap::{MapRegion, NavMap, NAVMAP_SCHEMA};
-pub use order::{grid_subrect, number, FrameContext, Numbered, SlotOrigin, StickyConfig, StickyNumberer, MAX_NUMBERED};
-pub use privacy::{evaluate_privacy, privacy_triggers, scrub_anchor, scrub_name, split_pin_fields, virtual_keypad, PrivacyProbeInput, PrivacyShield, PrivacyTrigger, NAME_MAX_CHARS};
-pub use region::{merge, merge_absorbing, sensitive_screen, Rect, Region, Role, Source, CONTAIN_ABSORB, MERGE_IOU};
-pub use resume::{
-    frozen_overlap_ms, merge_frozen_spans, payment_route, receipt_finish_page, receipt_route, PrivacyPhase, PrivacyStateMachine, ResumeStepOutcome, SurfaceSignature, ZeroPixelProbe, BRIDGE_TTL_MS,
-    GRACE_MS, GRACE_TICKS, POST_PAYMENT_ARM_MS,
+pub use order::{
+    grid_subrect, hold_confirm_after_shift, number, snap_move, FrameContext, Numbered, SlotOrigin, StickyConfig, StickyNumberer,
+    MAX_NUMBERED, SNAP_MOVE_HOLD,
 };
+pub use portfolio::{
+    is_course_superseded_preserving_traits, scrub_workspace_identity, select_stratified_portfolio, PaceScale, PortfolioCourse, BRANCH_TOKEN, PATH_TOKEN, PER_GOAL_CAP,
+    PROTECTED_ACCESSIBLE_TRAITS, QUOTA_ACCESSIBLE, QUOTA_ELITE, QUOTA_ENTRY, QUOTA_POPULAR, TIME_TOKEN, VERSION_TOKEN,
+};
+pub use privacy::{
+    bidi_spoofed_extension, check_clipboard, clean_paste, evaluate_privacy, evaluate_privacy_inline, homoglyph_of, identity_leaks, paste_hazards, PasteFinding, PasteHazard, PastedRun, PASTE_INVISIBLE_CONTRAST,
+    PASTE_MIN_SIZE_PT, privacy_triggers, IdentityLeak, scrub_anchor, scrub_name, secret_spans, secret_zones, split_pin_fields, virtual_keypad, ClipboardCheck,
+    InlineRedactionZone, CREDENTIAL_TABLE_MIN,
+    PrivacyProbeInput, PrivacyShield,
+    PrivacyTrigger, RedactionKind, NAME_MAX_CHARS,
+};
+pub use region::{
+    above_layer, contrast_ratio, destructive, destructive_neighbors, indent_tree, inside_modal, lit_states, merge, names_in_context, overflowing, placeholder_name, region_delta, relative_luminance, RegionDelta, DELTA_MOVE_TOL,
+    WCAG_AA_LARGE, WCAG_AA_NORMAL, tree_pixel_divergence, Divergence, LIT_ALL_OFF, LIT_ALL_ON, LIT_GAP, merge_absorbing, obscured_ratio, sensitive_screen, unobscure_scroll, unobscure_scroll_x, IndentNode, Rect, Region,
+    Role, Source, CONTAIN_ABSORB, LAYER_BLOCKS, MERGE_IOU,
+};
+pub use resume::{
+    frozen_overlap_ms, merge_frozen_spans, payment_route, receipt_finish_page, receipt_route, PrivacyPhase, PrivacyStateMachine, PrivacyTransitionCue, ResumeStepOutcome, StepContext,
+    SurfaceSignature, ZeroPixelProbe, BRIDGE_TTL_MS, GRACE_MS, GRACE_TICKS, POST_PAYMENT_ARM_MS,
+};
+pub use speech::{group_repeats, repeat_template, CoalesceOutcome, RepeatGroup, SpeechChunkMerger, SpeechCoalescer, SPEECH_COALESCE_WINDOW_MS};
 pub use trial::{
     checkpoint_id, compute_interaction_traits, contextual_ghost_utility, course_chain, course_hash, dead_end_mark_if_eligible, ghost_utility, ghost_utility_v3, is_course_superseded,
     reduce_course_points, route_marks, route_marks_v2, selection_gesture, shortcut_wins, shortcut_wins_v2, tier, AbandonContext, AccessibilityRoutePrefs, Added, Checkpoint, CheckpointTally,

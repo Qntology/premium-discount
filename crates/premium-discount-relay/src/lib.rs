@@ -29,6 +29,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use premium_discount_nms::embed::{cosine, TextEmbedder};
 use premium_discount_nms::korean::{hangul_tail_agrees, NOMINAL_TAILS};
+use premium_discount_nms::normalize::Word;
 use premium_discount_sds::{matrix, Moments};
 
 /// Stanza 낱말 하나 (UD 표기)
@@ -92,6 +93,213 @@ pub enum KeyKind {
     Symbol,
     /// 복합 명사 (`compound` · `flat` 으로 이어진 명사 덩어리)
     Compound,
+    /// 기술 기호 ([`TechnicalToken`]): 문장 키는 그 계열(`-O2` → `-O`), 체크포인트 키는 정규 꼴 그대로
+    TechnicalToken,
+}
+
+/// 키 조합의 수식 키 (대소문자 무시)
+const CHORD_MODIFIERS: &[&str] = &["ctrl", "control", "ctl", "alt", "option", "opt", "shift", "cmd", "command", "meta", "win", "super", "fn"];
+
+/// 통째로 지키는 기술 기호 하나: 키 조합(`Ctrl+Shift+B`), 명령줄 옵션(`-O2`, `-j`, `--release`, `--jobs=4`), 거듭제곱(`10^4`),
+/// 표의 열 · 행 참조(`C 열`, `row 3`). 2글자 미만 조각을 버리기 전에 먼저 박제한다.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct TechnicalToken {
+    /// 정규 꼴: 키 조합은 소문자(`ctrl+shift+b`), 옵션은 쓴 그대로(`-O2` 와 `-o2` 는 뜻이 다르다), 열 · 행은 `col:C` · `row:3`
+    pub canonical: String,
+    /// 무엇을 정하는가 (단계 · 인자를 뺀 꼴): `-O2` → `-O`, `--jobs=4` → `--jobs`, 키 조합 → `chord`, `10^4` → `10^`,
+    /// `C 열` → `col`. 같은 것을 정하는 두 글은 이 키를 나누고, 정규 꼴은 값으로 견준다
+    pub family: String,
+}
+
+/// 낱말 앞뒤 문장 부호를 떼고, 한글 조사 등 ASCII 가 아닌 꼬리 앞까지 (`-O2로` → `-O2`)
+fn ascii_core(word: &str) -> &str {
+    let w = word.trim_matches(|c: char| matches!(c, ',' | '.' | ';' | ':' | '!' | '?' | '(' | ')' | '[' | ']' | '{' | '}' | '"' | '\'' | '`'));
+    let end = w.char_indices().find(|(_, c)| !c.is_ascii()).map_or(w.len(), |(i, _)| i);
+    w[..end].trim_end_matches(|c: char| matches!(c, ',' | '.' | ';' | ':' | '!' | '?' | ')' | ']' | '}' | '"' | '\''))
+}
+
+/// 낱말 하나가 기술 기호이면 그 꼴 (열 · 행 참조는 두 낱말이라 [`technical_tokens`] 가 본다)
+pub fn technical_token(word: &str) -> Option<TechnicalToken> {
+    let w = ascii_core(word);
+    if w.is_empty() || w.len() > 48 {
+        return None;
+    }
+    let name_ok = |n: &str| n.starts_with(|c: char| c.is_ascii_alphabetic()) && n.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
+    if let Some(body) = w.strip_prefix("--") {
+        let name = body.split_once('=').map_or(body, |(n, _)| n);
+        return (name_ok(name) && name.len() <= 32).then(|| TechnicalToken { canonical: w.to_string(), family: format!("--{name}") });
+    }
+    if let Some(body) = w.strip_prefix('-') {
+        let name = body.split_once('=').map_or(body, |(n, _)| n);
+        if !name_ok(name) || name.len() > 16 || name.contains('-') {
+            return None;
+        }
+        let stem = name.trim_end_matches(|c: char| c.is_ascii_digit());
+        return Some(TechnicalToken { canonical: w.to_string(), family: format!("-{stem}") });
+    }
+    if w.contains('+') {
+        let parts: Vec<&str> = w.split('+').collect();
+        let (key, mods) = parts.split_last()?;
+        let chord = !mods.is_empty()
+            && mods.iter().all(|m| CHORD_MODIFIERS.contains(&m.to_ascii_lowercase().as_str()))
+            && (1..=12).contains(&key.len())
+            && key.chars().all(|c| c.is_ascii_alphanumeric());
+        return chord.then(|| TechnicalToken { canonical: w.to_ascii_lowercase(), family: "chord".into() });
+    }
+    if let Some((base, exp)) = w.split_once('^') {
+        let digits = |s: &str| !s.is_empty() && s.chars().all(|c| c.is_ascii_digit());
+        let exp_ok = digits(exp.strip_prefix('-').unwrap_or(exp));
+        return (digits(base) && exp_ok).then(|| TechnicalToken { canonical: w.to_string(), family: format!("{base}^") });
+    }
+    None
+}
+
+/// 글 속의 기술 기호 (나온 순서, 중복 없이): 낱말마다 [`technical_token`], 그리고 두 낱말짜리 열 · 행 참조
+/// (`C 열` · `C열` · `3 행` · `col C` · `column B` · `row 3`)
+pub fn technical_tokens(text: &str) -> Vec<TechnicalToken> {
+    let words: Vec<&str> = text.split_whitespace().collect();
+    let label = |s: &str| -> Option<String> {
+        let s = ascii_core(s);
+        let letters = (1..=3).contains(&s.len()) && s.chars().all(|c| c.is_ascii_alphabetic());
+        let digits = (1..=4).contains(&s.len()) && s.chars().all(|c| c.is_ascii_digit());
+        (letters || digits).then(|| s.to_ascii_uppercase())
+    };
+    // 한국어 "열" · "행" (조사가 붙어도: "열의", "행에")
+    let ko_axis = |s: &str| -> Option<&'static str> {
+        match premium_discount_nms::korean::noun_lemma(s.trim_matches(|c: char| c.is_ascii_punctuation())).as_str() {
+            "열" => Some("col"),
+            "행" => Some("row"),
+            _ => None,
+        }
+    };
+    let mut out: Vec<TechnicalToken> = Vec::new();
+    let mut push = |t: TechnicalToken| {
+        if !out.contains(&t) {
+            out.push(t);
+        }
+    };
+    for (i, w) in words.iter().enumerate() {
+        if let Some(t) = technical_token(w) {
+            push(t);
+            continue;
+        }
+        let axis_ref = |axis: &str, x: String| TechnicalToken { canonical: format!("{axis}:{x}"), family: axis.to_string() };
+        // "C열" (붙여 씀)
+        let head = ascii_core(w);
+        if !head.is_empty() && w.starts_with(head) && head.len() < w.len() {
+            if let (Some(x), Some(axis)) = (label(head), ko_axis(&w[head.len()..])) {
+                push(axis_ref(axis, x));
+                continue;
+            }
+        }
+        if let Some(next) = words.get(i + 1) {
+            if let (Some(x), Some(axis)) = (label(w), ko_axis(next)) {
+                push(axis_ref(axis, x));
+                continue;
+            }
+            let en = match ascii_core(w).to_ascii_lowercase().as_str() {
+                "col" | "column" => Some("col"),
+                "row" => Some("row"),
+                _ => None,
+            };
+            // 영어 꼴은 대문자 · 숫자 이름만 ("row 3", "column B"; "a row of" 는 아님)
+            let named = ascii_core(next);
+            let strict = !named.is_empty() && (named.chars().all(|c| c.is_ascii_uppercase()) || named.chars().all(|c| c.is_ascii_digit()));
+            if let (Some(axis), Some(x), true) = (en, label(next), strict) {
+                push(axis_ref(axis, x));
+            }
+        }
+    }
+    out
+}
+
+/// 한 작업에서 자주 짝을 이루는 창 종류
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum WorkSurface {
+    Terminal,
+    Ide,
+    Browser,
+    Docs,
+    Other,
+}
+
+/// 창을 바꾼 뒤 대명사가 앞 창의 대화를 가리킬 수 있는 시간 (밀리초)
+pub const ANAPHORA_BRIDGE_MS: u64 = 15_000;
+
+/// 창을 바꾼 직후의 대명사("그 에러", "이거")가 앞 창 대화의 주제를 가리켜도 되는가. 짝 전환(터미널 ⇄ IDE, 브라우저 ⇄
+/// 문서)이고, 바꾼 지 [`ANAPHORA_BRIDGE_MS`] 안이고, 두 창이 정밀한 키(식별자 · 기호 · 따옴표 이름 · 기술 기호 — 오류 코드나
+/// 파일 이름)를 하나 이상 나눌 때만 참이다. 그 밖에는 무관한 창 전환의 단절(토픽 가중치 0.0)을 그대로 지킨다.
+pub fn anaphora_bridge_allowed(from: WorkSurface, to: WorkSurface, since_switch_ms: u64, shared: &[RelayKey]) -> bool {
+    use WorkSurface::*;
+    let paired = matches!((from, to), (Terminal, Ide) | (Ide, Terminal) | (Browser, Docs) | (Docs, Browser));
+    paired
+        && since_switch_ms <= ANAPHORA_BRIDGE_MS
+        && shared
+            .iter()
+            .any(|k| matches!(k.kind, KeyKind::Identifier | KeyKind::Symbol | KeyKind::Quoted | KeyKind::TechnicalToken))
+}
+
+/// 문서 사이 사건 간선의 신뢰 등급
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EdgeTrust {
+    /// 원본과 일치하거나, 광학 열화(스캔 · 촬영) 판독이 그림자 판독과 교차 확인됨: 사건이 성립하고 정합성도 인정한다
+    Certified,
+    /// 디지털 원본에서 검사 숫자 · 승인 번호가 어긋남: 사건을 따라가는 데만 쓰고, 자동 승인의 근거로는 쓰지 않는다
+    FaultTracingOnly,
+}
+
+impl EdgeTrust {
+    /// 이 간선을 근거로 자동 승인해도 되는가
+    pub fn may_auto_approve(self) -> bool {
+        self == EdgeTrust::Certified
+    }
+}
+
+/// 사건 간선의 역할
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EdgeRole {
+    /// 한 사건의 서류들을 한 봉투로 합치고(union), 반려되면 다시 나눈다(de-union)
+    CaseBinding,
+    /// 여러 사건이 함께 쓰는 운반자(용기 번호 · 설비 코드 · 공용 계좌 …): 거꾸로 찾아가는 데만 지나고, 다른 사건을 합치지 않는다
+    CarrierTraversal,
+}
+
+impl EdgeRole {
+    /// 이 간선이 두 끝을 한 사건으로 합치는가
+    pub fn merges_cases(self) -> bool {
+        self == EdgeRole::CaseBinding
+    }
+}
+
+/// 사건 간선 하나: 두 끝의 64비트 개체 키 ([`entity_key_u64`]), 역할, 신뢰. 방향을 뒤집어도 같은 간선이다
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub struct CaseEdge {
+    pub from: u64,
+    pub to: u64,
+    pub role: EdgeRole,
+    pub trust: EdgeTrust,
+}
+
+impl CaseEdge {
+    pub fn reversed(self) -> CaseEdge {
+        CaseEdge { from: self.to, to: self.from, ..self }
+    }
+
+    /// 방향 없는 비교용 꼴 (작은 키가 앞)
+    pub fn undirected(self) -> CaseEdge {
+        if self.from <= self.to {
+            self
+        } else {
+            self.reversed()
+        }
+    }
+}
+
+/// 개체 키의 64비트 해시: 앞뒤 공백을 떼고 소문자로 바꾼 키의 FNV-1a 64. 여러 문서 묶음이 한 결속 엔진을 써도 충돌이 드물다
+pub fn entity_key_u64(key: &str) -> u64 {
+    premium_discount_nms::embed::fnv1a_64(&lower(key))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -180,9 +388,18 @@ pub fn relay_keys(s: &Sentence) -> Vec<RelayKey> {
     for q in quoted_spans(&s.text) {
         out.insert(RelayKey { key: q, kind: KeyKind::Quoted });
     }
+    // 두 낱말짜리 열 · 행 참조 ("C 열"): 낱말 하나씩으로는 보이지 않는다
+    for tt in technical_tokens(&s.text).into_iter().filter(|t| t.family == "col" || t.family == "row") {
+        out.insert(RelayKey { key: tt.family, kind: KeyKind::TechnicalToken });
+    }
     for t in &s.tokens {
         let surface = t.text.trim();
         if surface.is_empty() {
+            continue;
+        }
+        // 기술 기호는 계열을 주제 키로 (정규 꼴은 주장의 값: `-O2` → `-O3` 가 대체로 잡힌다)
+        if let Some(tt) = technical_token(surface) {
+            out.insert(RelayKey { key: tt.family, kind: KeyKind::TechnicalToken });
             continue;
         }
         if t.upos == "PROPN" {
@@ -685,6 +902,11 @@ pub fn claim(s: &Sentence) -> Claim {
         if conditions.contains(&i) || pol.particles.contains(&i) {
             continue;
         }
+        // 기술 기호는 값이다 (`-O2`, `ctrl+shift+b`, `10^4`)
+        if let Some(tt) = technical_token(t.text.trim()) {
+            c.values.push(tt.canonical);
+            continue;
+        }
         let rel = rel_of(t);
         let is_root = pol.root == Some(i) || rel == "root";
         let digits = t.text.chars().any(|ch| ch.is_ascii_digit());
@@ -714,6 +936,9 @@ pub fn claim(s: &Sentence) -> Claim {
         if content && (is_root || matches!(rel, "nsubj" | "obj" | "dislocated")) {
             c.core.insert(positive.unwrap_or_else(|| lemma_or_text(t)));
         }
+    }
+    for tt in technical_tokens(&s.text).into_iter().filter(|t| t.family == "col" || t.family == "row") {
+        c.values.push(tt.canonical);
     }
     c.values.sort();
     c
@@ -1183,6 +1408,10 @@ pub fn lift_checkpoint_relay_keys(meta: &CheckpointMeta<'_>) -> Vec<RelayKey> {
         }
         for q in quoted_spans(trimmed) {
             out.insert(RelayKey { key: q, kind: KeyKind::Quoted });
+        }
+        // 기술 기호는 쪼개기 전에 정규 꼴 그대로 (`-j` · `C 열` 은 쪼개면 2글자 미만으로 사라진다)
+        for tt in technical_tokens(trimmed) {
+            out.insert(RelayKey { key: tt.canonical, kind: KeyKind::TechnicalToken });
         }
         for tok in trimmed.split(|c: char| c.is_whitespace() || matches!(c, '|' | '/' | '-' | '·' | ',' | '(' | ')' | '[' | ']')) {
             let clean = tok.trim_matches(|c: char| matches!(c, '.' | '!' | '?' | '"' | '\'' | ':' | ';'));
@@ -1775,6 +2004,437 @@ pub fn pinned_paragraph_indices_text(paragraphs: &[&str]) -> Vec<usize> {
     pinned_paragraph_indices(paragraphs, &[])
 }
 
+/// 문단 단위 세 갈래 합치기의 결과 ([`merge3_paragraphs`])
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Merge3 {
+    /// 합친 문단 (충돌 문단은 동료 최신본을 둔다: 무음 덮어쓰기를 하지 않는다)
+    pub merged: Vec<String>,
+    /// 나만 바꾼 문단 · 동료만 바꾼 문단 · 둘 다 다르게 바꾼 문단 (번호)
+    pub mine: Vec<usize>,
+    pub theirs: Vec<usize>,
+    pub conflicts: Vec<usize>,
+}
+
+/// 같은 문서를 둘이 동시에 고칠 때 문단을 맞춰 세 갈래로 합친다(`base` 는 내가 열 때의 판, `theirs` 는 동료가 먼저 저장한 판).
+/// 한쪽만 바꾼 문단은 그쪽을, 둘이 같게 바꾼 문단은 그것을 쓰고, 둘이 다르게 바꾼 문단은 충돌로 둔다(동료 판을 남긴다).
+/// 문단 수가 셋 모두 같을 때만 맞춘다(문단을 넣거나 뺀 판은 None: 줄 단위 차분으로 따로 본다)
+pub fn merge3_paragraphs(base: &[&str], mine: &[&str], theirs: &[&str]) -> Option<Merge3> {
+    if base.len() != mine.len() || base.len() != theirs.len() {
+        return None;
+    }
+    let mut out = Merge3 { merged: Vec::with_capacity(base.len()), mine: Vec::new(), theirs: Vec::new(), conflicts: Vec::new() };
+    for i in 0..base.len() {
+        let (b, m, t) = (base[i], mine[i], theirs[i]);
+        let take = if m == t {
+            if m != b {
+                out.mine.push(i);
+                out.theirs.push(i);
+            }
+            t
+        } else if m == b {
+            out.theirs.push(i);
+            t
+        } else if t == b {
+            out.mine.push(i);
+            m
+        } else {
+            out.conflicts.push(i);
+            t
+        };
+        out.merged.push(take.to_string());
+    }
+    Some(out)
+}
+
+/// 문서의 고친 흔적 표시 (OOXML `<w:del>` · `<w:ins>` · `<w:strike>`, HWPX 의 변경 추적)
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RevisionMark {
+    /// 보통 글
+    None,
+    /// 지운 글 (변경 추적의 삭제)
+    Deleted,
+    /// 넣은 글 (변경 추적의 삽입)
+    Inserted,
+    /// 취소선을 그은 글 (옛 값을 남겨 둔 것)
+    Struck,
+}
+
+/// 고친 흔적이 붙은 글 토막
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RevisionRun {
+    pub text: String,
+    pub mark: RevisionMark,
+}
+
+/// 고친 흔적을 가른 글: 지금 유효한 글(보통 · 넣은 글)과, 따로 알릴 지운 글 · 취소선 글 · 넣은 글
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct RevisionLayers {
+    pub current: String,
+    /// 지운 글과 취소선 글 (옛 값: 합산하지 않는다)
+    pub removed: Vec<String>,
+    pub inserted: Vec<String>,
+}
+
+/// 변경 추적 · 취소선 토막을 가른다. 지운 글 · 취소선 글은 지금 유효한 글에서 빼고 따로 모은다(옛 단가를 새 단가와 함께 합산하는 사고를
+/// 막는다). 넣은 글은 지금 유효한 글에 들고, 따로도 모은다(은닉 인상을 알린다)
+pub fn revision_layers(runs: &[RevisionRun]) -> RevisionLayers {
+    let mut out = RevisionLayers::default();
+    for r in runs {
+        match r.mark {
+            RevisionMark::None => out.current.push_str(&r.text),
+            RevisionMark::Inserted => {
+                out.current.push_str(&r.text);
+                out.inserted.push(r.text.clone());
+            }
+            RevisionMark::Deleted | RevisionMark::Struck => out.removed.push(r.text.clone()),
+        }
+    }
+    out
+}
+
+/// Git 병합 충돌 표지(`<<<<<<<` · `|||||||` · `=======` · `>>>>>>>`)로 나뉜 덩어리 하나. `start` · `end` 는 표지 줄 번호(0부터)
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConflictBlock {
+    pub start: usize,
+    pub end: usize,
+    /// 지금 브랜치(HEAD) 쪽 줄
+    pub mine: Vec<String>,
+    /// 공통 조상 줄 (diff3 꼴일 때)
+    pub base: Option<Vec<String>>,
+    /// 들어오는 쪽 줄
+    pub theirs: Vec<String>,
+}
+
+/// 충돌 덩어리를 푸는 고름
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConflictPick {
+    Mine,
+    Theirs,
+    /// 내 쪽 다음에 들어오는 쪽
+    Both,
+}
+
+fn marker(line: &str, m: &str) -> bool {
+    let l = line.trim_end_matches('\r');
+    l.strip_prefix(m).is_some_and(|rest| rest.is_empty() || rest.starts_with(' '))
+}
+
+/// 글 안의 Git 병합 충돌 덩어리. 닫히지 않은 덩어리는 덩어리로 보지 않는다
+pub fn conflict_blocks(text: &str) -> Vec<ConflictBlock> {
+    let lines: Vec<&str> = text.split('\n').collect();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < lines.len() {
+        if !marker(lines[i], "<<<<<<<") {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        let (mut mine, mut base, mut theirs): (Vec<String>, Option<Vec<String>>, Vec<String>) = (Vec::new(), None, Vec::new());
+        let mut part = 0u8;
+        let mut j = i + 1;
+        let mut closed = false;
+        while j < lines.len() {
+            let l = lines[j];
+            if marker(l, "|||||||") && part == 0 {
+                base = Some(Vec::new());
+                part = 1;
+            } else if marker(l, "=======") && part < 2 {
+                part = 2;
+            } else if marker(l, ">>>>>>>") && part == 2 {
+                closed = true;
+                break;
+            } else {
+                let s = l.trim_end_matches('\r').to_string();
+                match part {
+                    0 => mine.push(s),
+                    1 => base.get_or_insert_with(Vec::new).push(s),
+                    _ => theirs.push(s),
+                }
+            }
+            j += 1;
+        }
+        if closed {
+            out.push(ConflictBlock { start, end: j, mine, base, theirs });
+            i = j + 1;
+        } else {
+            i += 1;
+        }
+    }
+    out
+}
+
+/// 충돌 덩어리를 고른 쪽으로 풀어 표지 없는 글을 낸다. 덩어리 수와 고름 수가 다르면 None
+pub fn resolve_conflicts(text: &str, picks: &[ConflictPick]) -> Option<String> {
+    let blocks = conflict_blocks(text);
+    if blocks.len() != picks.len() {
+        return None;
+    }
+    let lines: Vec<&str> = text.split('\n').collect();
+    let mut out: Vec<String> = Vec::new();
+    let mut i = 0;
+    for (b, pick) in blocks.iter().zip(picks) {
+        out.extend(lines[i..b.start].iter().map(|l| l.to_string()));
+        match pick {
+            ConflictPick::Mine => out.extend(b.mine.iter().cloned()),
+            ConflictPick::Theirs => out.extend(b.theirs.iter().cloned()),
+            ConflictPick::Both => out.extend(b.mine.iter().chain(&b.theirs).cloned()),
+        }
+        i = b.end + 1;
+    }
+    out.extend(lines[i.min(lines.len())..].iter().map(|l| l.to_string()));
+    Some(out.join("\n"))
+}
+
+/// 위첨자 숫자 → 보통 숫자 (지수 자리에서만 읽는다)
+fn superscript_digit(c: char) -> Option<char> {
+    const MAP: [(char, char); 12] = [('⁰', '0'), ('¹', '1'), ('²', '2'), ('³', '3'), ('⁴', '4'), ('⁵', '5'), ('⁶', '6'), ('⁷', '7'), ('⁸', '8'), ('⁹', '9'), ('⁻', '-'), ('⁺', '+')];
+    MAP.iter().find(|(s, _)| *s == c).map(|(_, d)| *d)
+}
+
+/// `10` 바로 뒤의 지수: `^3` · `^-2` · 위첨자(`³` · `⁻²`) · 평탄해진 숫자(`3`, [`flattened_exponent`])
+fn exponent_after_ten(rest: &str) -> Option<i32> {
+    let (body, superscript) = match rest.strip_prefix('^') {
+        Some(r) => (r, false),
+        None => (rest, rest.chars().next().and_then(superscript_digit).is_some()),
+    };
+    let e: String = if superscript {
+        body.chars().map_while(superscript_digit).collect()
+    } else {
+        body.chars().take_while(|c| c.is_ascii_digit() || *c == '-' || *c == '+').collect()
+    };
+    e.parse().ok()
+}
+
+/// 금액 글을 엄격히 읽는다: "1,200,000원" · "₩1,200,000" · "KRW 1,200,000" · "1200000원" · "-35,000원". 천 단위 쉼표가 있으면 첫
+/// 묶음은 1 ~ 3자리, 나머지 묶음은 꼭 3자리다. 묶음이 어긋나면("1,2002600,000원" · "12,00,000원") None 이다: OCR 이 워터마크 숫자를
+/// 끼워 넣었거나 글자를 잃은 것이므로 원문을 다시 읽게 하고, 어림해 읽지 않는다. 수 말고 다른 글자가 섞여도 None 이다
+pub fn strict_amount(text: &str) -> Option<i64> {
+    let mut t = text.trim();
+    for prefix in ["₩", "￦", "KRW", "krw"] {
+        t = t.strip_prefix(prefix).unwrap_or(t).trim_start();
+    }
+    for suffix in ["원", "KRW", "krw"] {
+        t = t.strip_suffix(suffix).unwrap_or(t).trim_end();
+    }
+    let (negative, body) = match t.strip_prefix(['-', '−']) {
+        Some(rest) => (true, rest.trim_start()),
+        None => (false, t),
+    };
+    if body.is_empty() || !body.chars().all(|c| c.is_ascii_digit() || c == ',') {
+        return None;
+    }
+    let groups: Vec<&str> = body.split(',').collect();
+    let well_grouped = groups.len() == 1 || ((1..=3).contains(&groups[0].len()) && groups[1..].iter().all(|g| g.len() == 3));
+    if !well_grouped || body.len() > 20 {
+        return None;
+    }
+    let v: i64 = groups.concat().parse().ok()?;
+    Some(if negative { -v } else { v })
+}
+
+/// 글에 처음 나온 수를 과학 표기까지 읽는다: "1.0 × 10^3", "1.0x10^-2", "2.0 × 10²", "10³", "1.0E3", "3.5e-4", "1,200". 단위 · 비교
+/// 기호는 무시한다. 곱하기 뒤의 "10" 에 숫자가 바로 붙은 평탄한 꼴("1.0 × 103")도 10^3 으로 읽는다(과학 표기에서 × 103 을 뜻하는 일은
+/// 없다). 수가 없으면 None
+pub fn scientific_value(text: &str) -> Option<f64> {
+    let t = text.replace(',', "");
+    let chars: Vec<char> = t.chars().collect();
+    let start = chars.iter().position(|c| c.is_ascii_digit())?;
+    let mut i = start;
+    while i < chars.len() && (chars[i].is_ascii_digit() || chars[i] == '.') {
+        i += 1;
+    }
+    let mantissa: f64 = chars[start..i].iter().collect::<String>().parse().ok()?;
+    let rest: String = chars[i..].iter().collect();
+    let r = rest.trim_start();
+    let after_times = ['×', 'x', 'X', '*', '·'].iter().find_map(|m| r.strip_prefix(*m));
+    if let Some(e) = after_times.and_then(|a| a.trim_start().strip_prefix("10")).and_then(exponent_after_ten) {
+        return Some(mantissa * 10f64.powi(e));
+    }
+    if let Some(e) = r.strip_prefix(['e', 'E']).and_then(|x| x.chars().take_while(|c| c.is_ascii_digit() || *c == '-' || *c == '+').collect::<String>().parse::<i32>().ok()) {
+        return Some(mantissa * 10f64.powi(e));
+    }
+    // a bare "10^3" / "10³" (the mantissa stopped before the superscript)
+    if (mantissa - 10.0).abs() < f64::EPSILON && (rest.starts_with('^') || rest.chars().next().and_then(superscript_digit).is_some()) {
+        if let Some(e) = exponent_after_ten(&rest) {
+            return Some(10f64.powi(e));
+        }
+    }
+    Some(mantissa)
+}
+
+/// 위첨자 서식을 잃고 평탄해진 지수가 의심되는가: 수 뒤의 곱하기 기호 다음 `10` 에 `^` · 위첨자 없이 숫자가 바로 붙었다("1.0 × 103",
+/// "2.5x10-2"). 그러면 원문 서식(`<sup>`)을 다시 읽는다
+pub fn flattened_exponent(text: &str) -> bool {
+    let chars: Vec<char> = text.chars().collect();
+    (0..chars.len()).any(|i| {
+        if !matches!(chars[i], '×' | 'x' | 'X' | '*' | '·') {
+            return false;
+        }
+        let number_before = chars[..i].iter().rev().find(|c| **c != ' ').is_some_and(char::is_ascii_digit);
+        let mut j = i + 1;
+        while j < chars.len() && chars[j] == ' ' {
+            j += 1;
+        }
+        number_before && j + 2 < chars.len() && chars[j] == '1' && chars[j + 1] == '0' && (chars[j + 2].is_ascii_digit() || chars[j + 2] == '-')
+    })
+}
+
+/// 긴 글 천공 한 번의 결과 ([`select_perforated_paragraphs`])
+#[derive(Debug, Clone, PartialEq)]
+pub struct PerforatedText {
+    /// 임베딩할 글: 남긴 문단을 빈 줄로 이은 것. 덜어 내지 않았으면(짧은 글 · 예산 초과) 원문 그대로
+    pub text: String,
+    /// 빈 줄로 나눈 문단 수
+    pub paragraphs: usize,
+    /// 제 내용 때문에 남긴 문단 (부정 · 조건 · 금액 · 네 자리 이상 숫자 · 기술 기호), 오름차순
+    pub anchors: Vec<usize>,
+    /// 남긴 문단 전부 (머리말 · 제목 · 표 줄, 고정 문단과 그 앞뒤 한 문단씩), 오름차순
+    pub kept: Vec<usize>,
+    /// 남긴 문단이 예산을 넘어 원문 전체를 한 번에 돈다 (SDS `budget_fallback_full`)
+    pub fallback_full: bool,
+}
+
+impl PerforatedText {
+    /// 실제로 글을 덜어 냈다
+    pub fn perforated(&self) -> bool {
+        !self.fallback_full && self.kept.len() < self.paragraphs
+    }
+
+    /// 남기려던 문단 비율 (문단이 없으면 1)
+    pub fn kept_ratio(&self) -> f32 {
+        if self.paragraphs == 0 {
+            1.0
+        } else {
+            self.kept.len() as f32 / self.paragraphs as f32
+        }
+    }
+}
+
+/// 조건 · 예외 · 한도 명사 (조사를 뗀 꼴과 견준다: "경우에는" → 경우)
+const KO_CONDITION_NOUNS: &[&str] = &["경우", "조건", "단서", "예외", "제외", "불가", "불가능", "금지", "이상", "이하", "미만", "초과"];
+/// 조사 목록에 없는 뒷말 ("이상인", "이상일", "경우엔")
+const KO_CONDITION_FOLLOWERS: &[&str] = &["인", "일", "엔"];
+/// 뒤에 "하다 · 되다" 가 붙어도 조건인 명사 ("제외한", "금지됩니다", "초과하면", "불가합니다"). 문턱 명사 이상 · 이하 · 미만은
+/// 빠진다: "이상한" 은 '이상하다'(낯설다)다
+const KO_CONDITION_VERBAL: &[&str] = &["제외", "금지", "초과", "불가", "불가능", "한정"];
+/// "한하다" ("회원에 한하여", "한해서", "한한다")
+const KO_LIMITED_TO: &[&str] = &["한하", "한해서", "한한"];
+const KO_LIGHT_VERB_HEADS: &[&str] = &["하", "한", "해", "했", "할", "함", "합", "되", "된", "됩", "될", "돼", "됐", "됨"];
+const EN_CONDITION_WORDS: &[&str] =
+    &["unless", "except", "exception", "exceptions", "excluding", "exclude", "excludes", "excluded", "prohibited", "void"];
+const EN_CONDITION_PAIRS: &[(&str, &str)] = &[("only", "if"), ("provided", "that"), ("subject", "to")];
+/// 금액 단위: 숫자 뒤에서만 금액이다 ("회원" · "원하는" 의 원, "we won" 의 won 은 아니다)
+const CURRENCY_UNITS: &[&str] =
+    &["원", "달러", "엔", "유로", "위안", "krw", "usd", "eur", "jpy", "cny", "won", "dollar", "dollars", "euro", "euros", "yen"];
+const CURRENCY_SYMBOLS: &[char] = &['$', '€', '£', '¥', '₩'];
+/// 한자어 수 ("오만 원", "삼천 원")와 그 끝 자리
+const KO_NUMERALS: &str = "일이삼사오육칠팔구십백천만억영공";
+const KO_NUMERAL_PLACES: &str = "십백천만억";
+
+fn condition_word(words: &[Word], i: usize) -> bool {
+    let w = &words[i];
+    let s = w.surface.as_str();
+    let lemma = w.lemma.as_str();
+    EN_CONDITION_WORDS.contains(&s)
+        || words.get(i + 1).is_some_and(|next| EN_CONDITION_PAIRS.iter().any(|(a, b)| *a == s && *b == next.surface))
+        || KO_CONDITION_NOUNS
+            .iter()
+            .any(|c| lemma == *c || lemma.strip_prefix(c).is_some_and(|rest| KO_CONDITION_FOLLOWERS.contains(&rest)))
+        || KO_LIMITED_TO.iter().any(|h| s.starts_with(h))
+        || KO_CONDITION_VERBAL
+            .iter()
+            .any(|stem| s.strip_prefix(stem).is_some_and(|rest| KO_LIGHT_VERB_HEADS.iter().any(|h| rest.starts_with(h))))
+}
+
+fn numeric_word(s: &str) -> bool {
+    s.chars().any(|c| c.is_ascii_digit())
+        || (!s.is_empty() && s.chars().all(|c| KO_NUMERALS.contains(c)) && s.chars().last().is_some_and(|c| KO_NUMERAL_PLACES.contains(c)))
+}
+
+/// 금액 낱말: 숫자에 붙은 단위("5000원", "5만원", "30달러에", "20usd") 또는 숫자 낱말 뒤의 단위("5만 원", "오만 원", "50 dollars")
+fn amount_word(words: &[Word], i: usize) -> bool {
+    let s = words[i].surface.as_str();
+    let rest = s.trim_start_matches(|c: char| c.is_ascii_digit());
+    let glued = rest.len() < s.len() && {
+        let unit = rest.trim_start_matches(|c: char| KO_NUMERAL_PLACES.contains(c));
+        CURRENCY_UNITS.contains(&premium_discount_nms::korean::noun_lemma(unit).as_str())
+    };
+    glued || (i > 0 && numeric_word(&words[i - 1].surface) && CURRENCY_UNITS.contains(&words[i].lemma.as_str()))
+}
+
+/// 기호 금액 ("$49", "€20", "49 $", "₩39,000"): 기호 바로 앞뒤(앞은 빈칸 하나까지)에 숫자
+fn symbol_amount(p: &str) -> bool {
+    let cs: Vec<char> = p.chars().collect();
+    cs.iter().enumerate().any(|(k, c)| {
+        CURRENCY_SYMBOLS.contains(c)
+            && (cs.get(k + 1).is_some_and(char::is_ascii_digit)
+                || (k > 0 && cs[k - 1].is_ascii_digit())
+                || (k > 1 && cs[k - 1] == ' ' && cs[k - 2].is_ascii_digit()))
+    })
+}
+
+/// 첫 패스가 반드시 볼 문단인가 ([`select_perforated_paragraphs`])
+fn paragraph_must_stay(p: &str) -> bool {
+    use premium_discount_nms::analyze::{clauses, Analyzer, RuleAnalyzer};
+    let mut n = premium_discount_nms::normalize::normalize(p);
+    RuleAnalyzer.analyze(&mut n);
+    let w = &n.words;
+    clauses(w).iter().any(|c| c.negators > 0)
+        || (0..w.len()).any(|i| condition_word(w, i) || amount_word(w, i))
+        || symbol_amount(p)
+        || p.chars().filter(char::is_ascii_digit).count() >= 4
+        || !technical_tokens(p).is_empty()
+}
+
+/// 장문(빈 줄로 나눈 문단 넷 이상) 천공의 문단 고르기: 첫 패스가 반드시 볼 문단을 남기고 나머지를 덜어 낸다.
+///
+/// * 머리말(0번)과 마크다운 제목(`#`) · 표 줄(`|`)은 그 문단만 남긴다.
+/// * 부정이 든 절이 있는 문단(premium-discount-nms 절 분석), 조건 · 예외 · 한도 낱말(경우 · 조건 · 단서 · 예외 · 제외 · 불가 · 금지 ·
+///   이상 · 이하 · 미만 · 초과 · 한하여, unless · except · only if · provided that · subject to · excluded · void), 금액(숫자 + 원 ·
+///   달러 · USD …, $ · € …), 네 자리 이상 숫자(식별자 · 날짜), 기술 기호([`technical_tokens`])가 든 문단은 앞뒤 한 문단과 함께 남긴다.
+/// * 낱말 단위로 견준다: "회원" · "직원" · "원하는" 의 "원", "이상한"(이상하다)의 "이상", "exceptional" 의 "except", "avoid" 의
+///   "void" 는 조건 · 금액이 아니다.
+/// * 남긴 문단 비율이 `max_ratio`(SDS `PERFORATION_BUDGET` 0.65)를 넘으면 원문 전체를 한 번에 돈다 (`fallback_full`).
+///
+/// louis-vision lv-core `select_perforated_document_text` 와 같은 자리다. 그쪽은 낱말 목록을 부분 문자열로 견주어 "회원" · "직원" ·
+/// "원하는" 이 든 문단까지 금액으로 남긴다.
+pub fn select_perforated_paragraphs(text: &str, max_ratio: f32) -> PerforatedText {
+    let paras: Vec<&str> = text.split("\n\n").map(str::trim).filter(|p| !p.is_empty()).collect();
+    let n = paras.len();
+    let whole = |anchors: Vec<usize>, kept: Vec<usize>, fallback_full: bool| PerforatedText {
+        text: text.to_string(),
+        paragraphs: n,
+        anchors,
+        kept,
+        fallback_full,
+    };
+    if n <= 3 {
+        return whole(Vec::new(), (0..n).collect(), false);
+    }
+    let mut keep = vec![false; n];
+    keep[0] = true;
+    let mut anchors = Vec::new();
+    for (i, p) in paras.iter().enumerate() {
+        if p.starts_with('#') || p.starts_with('|') {
+            keep[i] = true;
+        }
+        if paragraph_must_stay(p) {
+            anchors.push(i);
+            for k in keep.iter_mut().take(i + 2).skip(i.saturating_sub(1)) {
+                *k = true;
+            }
+        }
+    }
+    let kept: Vec<usize> = (0..n).filter(|&i| keep[i]).collect();
+    let over = kept.len() as f32 / n as f32 > max_ratio;
+    if over || kept.len() == n {
+        return whole(anchors, kept, over);
+    }
+    let out = kept.iter().map(|&i| paras[i]).collect::<Vec<_>>().join("\n\n");
+    PerforatedText { text: out, paragraphs: n, anchors, kept, fallback_full: false }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1831,6 +2491,118 @@ mod tests {
         assert!(has("Surface lost", KeyKind::Quoted), "{keys:?}");
         assert!(has("malenia 보스", KeyKind::Compound), "{keys:?}");
         assert_eq!(quoted_spans("「보스」와 “Malenia” 그리고 'E0425'"), vec!["보스", "Malenia", "E0425"]);
+    }
+
+    #[test]
+    fn technical_tokens_stay_whole_and_name_their_family() {
+        let got: Vec<(String, String)> = technical_tokens(
+            "빌드는 Ctrl+Shift+B, 실행은 Alt+F5. cargo build -O2로 --release -j 1 --jobs=4 그리고 C 열, D열의 값은 10^4; row 3, a row of x",
+        )
+        .into_iter()
+        .map(|t| (t.canonical, t.family))
+        .collect();
+        let want: Vec<(String, String)> = [
+            ("ctrl+shift+b", "chord"),
+            ("alt+f5", "chord"),
+            ("-O2", "-O"),
+            ("--release", "--release"),
+            ("-j", "-j"),
+            ("--jobs=4", "--jobs"),
+            ("col:C", "col"),
+            ("col:D", "col"),
+            ("10^4", "10^"),
+            ("row:3", "row"),
+        ]
+        .iter()
+        .map(|(c, f)| (c.to_string(), f.to_string()))
+        .collect();
+        assert_eq!(got, want);
+        for plain in ["-3", "C++", "E0425", "-", "--", "A+B", "v1.4", "3,000원", "x^2", "-이다", "re-run"] {
+            assert!(technical_token(plain).is_none(), "{plain}");
+        }
+        assert_eq!(technical_token("-O2").unwrap().canonical, "-O2", "옵션은 대소문자를 지킨다");
+        assert_ne!(technical_token("-O2"), technical_token("-o2"));
+    }
+
+    /// "Build release with -O2" 를 손으로 분석한 문장 (옵션만 바꿔 쓴다)
+    fn flag_tip(flag: &str) -> Sentence {
+        Sentence {
+            text: format!("Build release with {flag}"),
+            tokens: vec![
+                tok("Build", "build", "VERB", "root", 0),
+                tok("release", "release", "NOUN", "obj", 1),
+                tok("with", "with", "ADP", "case", 4),
+                tok(flag, flag, "X", "obl", 1),
+            ],
+        }
+    }
+
+    #[test]
+    fn a_changed_command_line_flag_supersedes_the_old_tip() {
+        let e = HashedNgramEmbedder::default();
+        let cfg = RelayConfig::default();
+        let old = Record { sentences: vec![flag_tip("-O2")], at_ms: 1_000 };
+        let new = Record { sentences: vec![flag_tip("-O3")], at_ms: 2_000 };
+        // 주제 키는 계열 하나, 정규 꼴은 값
+        assert_eq!(relay_keys(&old.sentences[0]), vec![RelayKey { key: "-O".into(), kind: KeyKind::TechnicalToken }]);
+        assert_eq!(claim(&old.sentences[0]).values, vec!["-O2".to_string()]);
+        let all: Vec<RelayKey> = [&old, &new].iter().flat_map(|r| r.sentences.iter().flat_map(relay_keys)).collect();
+        let keys = cluster_keys(&all, &e, &cfg);
+        let (rel, cmp) = compare(&old, &new, &keys, &e, &cfg);
+        match rel {
+            Relation::Supersedes { changes, containment } => {
+                assert_eq!((changes[0].old_values.clone(), changes[0].new_values.clone()), (vec!["-O2".to_string()], vec!["-O3".to_string()]));
+                assert!(containment >= 0.99, "{containment}");
+            }
+            other => panic!("{other:?} {cmp:?}"),
+        }
+    }
+
+    #[test]
+    fn checkpoints_keep_short_flags_and_column_references() {
+        let meta = CheckpointMeta {
+            tab_title: Some("Terminal - cargo build -j 1 -O2"),
+            screen_label: Some("C 열 값 확인"),
+            badge_labels: &["Ctrl+B"],
+            ..CheckpointMeta::default()
+        };
+        let keys = lift_checkpoint_relay_keys(&meta);
+        let tech: Vec<&str> = keys.iter().filter(|k| k.kind == KeyKind::TechnicalToken).map(|k| k.key.as_str()).collect();
+        for want in ["-j", "-O2", "col:C", "ctrl+b"] {
+            assert!(tech.contains(&want), "{want} in {keys:?}");
+        }
+        let hidden = CheckpointMeta { sensitive_or_incognito: true, ..meta };
+        assert!(lift_checkpoint_relay_keys(&hidden).is_empty());
+    }
+
+    #[test]
+    fn pronouns_bridge_only_paired_recent_switches_sharing_a_precise_key() {
+        use WorkSurface::*;
+        let err = [RelayKey { key: "e0425".into(), kind: KeyKind::Identifier }];
+        let topic = [RelayKey { key: "boss".into(), kind: KeyKind::Proper }];
+        assert!(anaphora_bridge_allowed(Terminal, Ide, 9_000, &err));
+        assert!(anaphora_bridge_allowed(Docs, Browser, ANAPHORA_BRIDGE_MS, &err));
+        assert!(!anaphora_bridge_allowed(Terminal, Ide, ANAPHORA_BRIDGE_MS + 1, &err), "too late");
+        assert!(!anaphora_bridge_allowed(Terminal, Browser, 1_000, &err), "not a paired switch");
+        assert!(!anaphora_bridge_allowed(Terminal, Ide, 1_000, &topic), "a loose topic name is not a precise key");
+        assert!(!anaphora_bridge_allowed(Terminal, Ide, 1_000, &[]), "nothing shared keeps the cut at 0.0");
+        assert!(!anaphora_bridge_allowed(Other, Ide, 1_000, &err));
+    }
+
+    #[test]
+    fn case_edges_are_reversible_and_their_grades_serialize_in_snake_case() {
+        let a = entity_key_u64("  Doc-0042 ");
+        assert_eq!(a, entity_key_u64("doc-0042"), "trimmed and lower-cased");
+        assert_ne!(a, entity_key_u64("doc-0043"));
+        let e = CaseEdge { from: a, to: entity_key_u64("doc-0043"), role: EdgeRole::CaseBinding, trust: EdgeTrust::FaultTracingOnly };
+        assert_eq!(e.reversed().reversed(), e);
+        assert_eq!(e.undirected(), e.reversed().undirected());
+        assert!(EdgeRole::CaseBinding.merges_cases() && !EdgeRole::CarrierTraversal.merges_cases());
+        assert!(EdgeTrust::Certified.may_auto_approve() && !EdgeTrust::FaultTracingOnly.may_auto_approve());
+        assert_eq!(serde_json::to_string(&EdgeTrust::FaultTracingOnly).unwrap(), "\"fault_tracing_only\"");
+        assert_eq!(serde_json::to_string(&EdgeRole::CarrierTraversal).unwrap(), "\"carrier_traversal\"");
+        let back: CaseEdge = serde_json::from_str(&serde_json::to_string(&e).unwrap()).unwrap();
+        assert_eq!(back, e);
     }
 
     #[test]
@@ -2417,5 +3189,123 @@ mod tests {
         assert!(pins.contains(&3), "polarity/negation paragraph must be pinned: {pins:?}");
         assert!(!pins.contains(&1), "plain prose need not be pinned: {pins:?}");
         assert!(!pins.contains(&4), "plain prose need not be pinned: {pins:?}");
+    }
+
+    #[test]
+    fn deleted_and_struck_values_are_kept_apart_from_the_current_text() {
+        let run = |text: &str, mark: RevisionMark| RevisionRun { text: text.into(), mark };
+        let order = [
+            run("발주 금액 ", RevisionMark::None),
+            run("1,000,000원", RevisionMark::Deleted),
+            run("1,500,000원", RevisionMark::Inserted),
+            run(", 단가 ", RevisionMark::None),
+            run("18,000원", RevisionMark::Struck),
+            run(" 12,000원", RevisionMark::None),
+        ];
+        let l = revision_layers(&order);
+        assert_eq!(l.current, "발주 금액 1,500,000원, 단가  12,000원");
+        assert_eq!(l.removed, vec!["1,000,000원".to_string(), "18,000원".to_string()]);
+        assert_eq!(l.inserted, vec!["1,500,000원".to_string()]);
+        let tokens: Vec<i64> = l.current.split_whitespace().filter_map(|t| strict_amount(t.trim_end_matches(','))).collect();
+        assert_eq!(tokens, vec![1_500_000, 12_000]);
+    }
+
+    #[test]
+    fn merge_conflict_markers_are_read_and_resolved() {
+        let text = "use std::fmt;\n<<<<<<< HEAD\nconst LIMIT: u32 = 10;\n||||||| base\nconst LIMIT: u32 = 8;\n=======\nconst LIMIT: u32 = 12;\n>>>>>>> feature/limit\nfn main() {}\n<<<<<<< HEAD\n    log(\"mine\");\n=======\n    log(\"theirs\");\n>>>>>>> feature/limit\n}";
+        let blocks = conflict_blocks(text);
+        assert_eq!(blocks.len(), 2);
+        assert_eq!((blocks[0].mine.clone(), blocks[0].base.clone(), blocks[0].theirs.clone()), (vec!["const LIMIT: u32 = 10;".to_string()], Some(vec!["const LIMIT: u32 = 8;".to_string()]), vec!["const LIMIT: u32 = 12;".to_string()]));
+        assert_eq!(blocks[1].base, None);
+        let resolved = resolve_conflicts(text, &[ConflictPick::Theirs, ConflictPick::Both]).unwrap();
+        assert_eq!(resolved, "use std::fmt;\nconst LIMIT: u32 = 12;\nfn main() {}\n    log(\"mine\");\n    log(\"theirs\");\n}");
+        assert!(conflict_blocks(&resolved).is_empty() && !resolved.contains("<<<<<<<"));
+        assert!(resolve_conflicts(text, &[ConflictPick::Mine]).is_none());
+        // an unclosed block is not a block
+        assert!(conflict_blocks("<<<<<<< HEAD\na\n=======\nb\n").is_empty());
+    }
+
+    #[test]
+    fn three_way_merge_keeps_both_sides_and_flags_real_conflicts() {
+        let base = ["1절 목적", "2절 정으의", "3절 단가 1,200원", "4절 기간"];
+        let theirs = ["1절 목적", "2절 정으의", "3절 단가 1,350원", "4절 기간"];
+        let mine = ["1절 목적", "2절 정의", "3절 단가 1,200원", "4절 기간"];
+        let m = merge3_paragraphs(&base, &mine, &theirs).unwrap();
+        assert_eq!(m.merged, vec!["1절 목적", "2절 정의", "3절 단가 1,350원", "4절 기간"]);
+        assert_eq!((m.mine.clone(), m.theirs.clone(), m.conflicts.clone()), (vec![1], vec![2], vec![]));
+        // both changed the price differently: a conflict, the colleague's latest stays
+        let mine2 = ["1절 목적", "2절 정의", "3절 단가 1,300원", "4절 기간"];
+        let m2 = merge3_paragraphs(&base, &mine2, &theirs).unwrap();
+        assert_eq!((m2.conflicts.clone(), m2.merged[2].as_str()), (vec![2], "3절 단가 1,350원"));
+        assert!(merge3_paragraphs(&base, &mine[..3], &theirs).is_none());
+    }
+
+    #[test]
+    fn amounts_are_read_strictly() {
+        for (t, v) in [("1,200,000원", 1_200_000), ("₩1,200,000", 1_200_000), ("KRW 1,200,000", 1_200_000), ("1200000원", 1_200_000), ("-35,000원", -35_000), ("0원", 0)] {
+            assert_eq!(strict_amount(t), Some(v), "{t}");
+        }
+        // a watermark digit run pushed into the amount, a lost digit, stray letters: read again, never guessed
+        for t in ["1,2002600,000원", "12,00,000원", "1,200,00원", "1,2OO,000원", "", "원"] {
+            assert_eq!(strict_amount(t), None, "{t}");
+        }
+    }
+
+    #[test]
+    fn scientific_values_and_flattened_exponents() {
+        assert_eq!(scientific_value("<= 1.0 × 10^3 CFU/g"), Some(1_000.0));
+        assert_eq!(scientific_value("2.0 × 10² CFU/g"), Some(200.0));
+        let close = |v: Option<f64>, want: f64| v.is_some_and(|v| (v - want).abs() < 1e-12 * want.abs().max(1.0));
+        assert!(close(scientific_value("1.0x10^-2 mg"), 0.01));
+        assert_eq!(scientific_value("10³ copies"), Some(1_000.0));
+        assert!(close(scientific_value("3.5e-4"), 0.000_35));
+        assert_eq!(scientific_value("1.0 × 103 CFU/g"), Some(1_000.0));
+        assert_eq!(scientific_value("1,200 ppm"), Some(1_200.0));
+        assert_eq!(scientific_value("no number"), None);
+        // "1.0 × 103" is a lost superscript, not 103
+        assert!(flattened_exponent("1.0 × 103 CFU/g") && flattened_exponent("2.5x10-2"));
+        assert!(!flattened_exponent("1.0 × 10^3 CFU/g") && !flattened_exponent("1.0 × 10³") && !flattened_exponent("3 x 4 grid") && !flattened_exponent("box 105"));
+    }
+
+    #[test]
+    fn perforated_paragraphs_keep_negations_conditions_and_amounts_by_word() {
+        let paras = [
+            "캠핑 의자 안내",
+            "원하는 높이에 맞춰 다리 길이를 고를 수 있다",
+            "회원으로 가입하면 다음 주문부터 적립금이 쌓인다",
+            "상담 버튼을 누르면 담당 직원이 바로 답한다",
+            "이상한 소리가 나면 다리 고리를 다시 끼운다",
+            "The design is exceptional for its weight and helps you avoid sore backs",
+            "모래밭에서는 다리가 가라앉아 균형을 잡을 수 없다",
+            "가방에는 손잡이가 두 개 달려 있다",
+            "주문 금액이 5만 원 이상인 경우 배송비는 무료다",
+            "등받이는 머리까지 받쳐 준다",
+            "The frame can't be returned once the bag is opened",
+            "천은 젖은 수건으로 닦는다",
+            "Shipping costs $5 for small orders",
+            "다리 끝 고무마개가 미끄럼을 줄인다",
+            "색은 숲색과 모래색 두 가지다",
+            "아이들이 앉기에도 폭이 넉넉하다",
+            "Free returns apply only if the bag is still sealed",
+            "그물 주머니에 손전등을 넣는다",
+            "가을에는 방석을 얹어 쓴다",
+            "바람이 센 날에는 끈으로 묶는다",
+            "펼친 의자는 해변에서도 단단히 선다",
+            "즐거운 캠핑 되시기를 바란다",
+        ];
+        let text = paras.join("\n\n");
+        let r = select_perforated_paragraphs(&text, 0.65);
+        // 회원 · 직원 · 원하는 · 이상한 · exceptional · avoid 는 고정하지 않는다
+        assert_eq!(r.anchors, vec![6, 8, 10, 12, 16], "{r:?}");
+        assert!(r.perforated() && !r.fallback_full, "{r:?}");
+        assert_eq!(r.kept, vec![0, 5, 6, 7, 8, 9, 10, 11, 12, 13, 15, 16, 17], "{r:?}");
+        assert!(r.text.contains(paras[10]) && !r.text.contains(paras[2]), "{}", r.text);
+        // 문단마다 부정이면 남길 문단이 예산을 넘는다: 원문 전체를 한 번에
+        let dense = ["환불 규정", "사용한 상품은 환불할 수 없다", "포장을 뜯은 상품은 교환하지 않는다", "쿠폰 상품은 바꾸지 못한다", "Gift cards cannot be exchanged for cash"].join("\n\n");
+        let d = select_perforated_paragraphs(&dense, 0.65);
+        assert!(d.fallback_full && !d.perforated() && d.text == dense && d.kept_ratio() > 0.65, "{d:?}");
+        // 문단이 셋 이하면 천공하지 않는다
+        let short = select_perforated_paragraphs("가\n\n나\n\n다", 0.65);
+        assert!(!short.perforated() && !short.fallback_full && short.kept.len() == 3);
     }
 }

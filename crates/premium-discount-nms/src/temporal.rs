@@ -43,6 +43,26 @@ impl TemporalSpan {
     }
 }
 
+/// Total length of the union of `[start, end)` spans: overlapping or touching spans count once, a span whose end is not
+/// after its start counts zero. Order does not matter.
+pub fn union_len_1d(spans: &[(u64, u64)]) -> u64 {
+    let mut sorted: Vec<(u64, u64)> = spans.iter().copied().filter(|(s, e)| e > s).collect();
+    sorted.sort_unstable();
+    let mut total = 0u64;
+    let mut current: Option<(u64, u64)> = None;
+    for (s, e) in sorted {
+        current = match current {
+            Some((cs, ce)) if s <= ce => Some((cs, ce.max(e))),
+            Some((cs, ce)) => {
+                total += ce - cs;
+                Some((s, e))
+            }
+            None => Some((s, e)),
+        };
+    }
+    total + current.map_or(0, |(cs, ce)| ce - cs)
+}
+
 /// 1D Temporal Intersection-over-Union `tIoU(a, b) in [0.0, 1.0]`.
 #[inline]
 pub fn tiou_1d(a_start: u64, a_end: u64, b_start: u64, b_end: u64) -> f64 {
@@ -184,6 +204,17 @@ pub fn mean_matched_tiou(predicted: &[(u64, u64)], expected: &[(u64, u64)]) -> f
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn union_counts_overlapping_spans_once() {
+        // two concurrent spans [0, 1096) and [672, 1581) plus a later one [1700, 2065)
+        assert_eq!(union_len_1d(&[(0, 1_096), (672, 1_581), (1_700, 2_065)]), 1_581 + 365);
+        assert_eq!(union_len_1d(&[(1_700, 2_065), (672, 1_581), (0, 1_096)]), 1_946, "order does not matter");
+        assert_eq!(union_len_1d(&[(0, 10), (10, 20)]), 20, "touching spans join");
+        assert_eq!(union_len_1d(&[(5, 5), (9, 3)]), 0, "empty and reversed spans count zero");
+        assert_eq!(union_len_1d(&[(0, 100), (20, 30)]), 100, "a span inside another");
+        assert_eq!(union_len_1d(&[]), 0);
+    }
 
     #[test]
     fn multiscale_nms_recovers_active_event_with_high_tiou() {

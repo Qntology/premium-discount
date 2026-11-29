@@ -4,12 +4,13 @@
 //! [`StickyNumberer`] 를 쓴다: 한 번 받은 번호는 그 영역이 화면에 남아 있는 동안 등급 · 위치가 바뀌어도 그대로다.
 
 use std::cmp::Ordering;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use premium_discount_sds::matrix::{exclusive_assign_by_score, ABSENT};
 use premium_discount_verdict::Tier;
 use serde::{Deserialize, Serialize};
 
+use crate::privacy::PrivacyShield;
 use crate::region::{merge_absorbing, sensitive_screen, Rect, Region, Role, Source, CONTAIN_ABSORB};
 
 /// 번호를 받는 영역 수 (키보드 1 ~ 9). 나머지는 번호 없이 목록 뒤에 남고, 목록 끝은 늘 "직접 입력"이다
@@ -26,6 +27,8 @@ const TRACK_IOU: f32 = 0.45;
 const TRACK_CENTER: f32 = 0.06;
 /// 트랙을 이을 때 역할이 같으면 더하는 점수
 const TRACK_ROLE_BONUS: f32 = 0.25;
+/// 위치 단서가 바뀐 트리 영역을 같은 영역으로 보는 자리 겹침 (번역 · 다시 그리기로 글만 바뀌었다, [`StickyNumberer::update`])
+const REKEY_IOU: f32 = 0.85;
 /// 사각형 중심이 이만큼 넘게 움직였으면 평균 내지 않고 바로 새 자리로 옮긴다 (레이아웃 이동)
 const SNAP_DISTANCE: f32 = 0.12;
 /// 홀로 나온 이벤트 후보는 이만큼 잇달아 보이거나 같은 자리에 이만큼 머물러야 번호 후보가 된다 (한 프레임짜리 이펙트 거르기)
@@ -108,6 +111,28 @@ struct SlotLease {
     key: String,
     source: Source,
     last_seen_ms: i64,
+    /// 마지막으로 본 역할 · 이름 · 자리: 위치 단서가 바뀐 같은 트리 영역을 찾는다
+    role: Role,
+    name: String,
+    rect: Rect,
+}
+
+impl SlotLease {
+    fn of(region: &Region, now_ms: i64) -> SlotLease {
+        SlotLease {
+            key: region.anchor.clone(),
+            source: region.source,
+            last_seen_ms: now_ms,
+            role: region.role,
+            name: region.name.clone(),
+            rect: region.rect,
+        }
+    }
+}
+
+/// 이름의 숫자 묶음 ("Size 39" → ["39"], "€49.90" → ["49", "90"]). 번역은 숫자를 바꾸지 않는다
+fn digit_runs(name: &str) -> Vec<&str> {
+    name.split(|c: char| !c.is_ascii_digit()).filter(|s| !s.is_empty()).collect()
 }
 
 /// 프레임을 건너 이어 보는 비전 · 이벤트 영역
@@ -142,11 +167,17 @@ struct Track {
 /// 3. 후보를 합친다(포함률 흡수, [`merge_absorbing`]). 비전 · 이벤트 후보는 앞 프레임의 트랙에 이어(IoU 0.45 이상이거나 중심 거리
 ///    0.06 이하, 점수가 높은 것부터 1:1) 처음 본 위치 단서를 물려받고, 사각형은 지수 이동 평균으로 따라간다(중심이 0.12 넘게
 ///    움직였거나 스크롤했으면 바로 옮긴다). 홀로 나온 이벤트는 두 번 잇달아 보이거나 250 ms 머물러야 번호 후보가 된다.
-/// 4. 앞 프레임의 번호 중 남은 것이 [`StickyConfig::min_survival_ratio`] 에 못 미치면 다른 화면으로 보고 다시 매긴다
-///    (남아 있는 잠긴 번호는 지킨다).
-/// 5. 남은 영역은 번호를 그대로 둔다. 안 보이는 영역의 번호는 정지 화면이면 [`StickyConfig::occlusion_grace_ms`] 동안 비워 두고
+/// 4. 위치 단서가 바뀐 트리 영역의 번호를 잇는다. 웹 위치 단서는 AutomationId 가 없으면 이름 · 자리로 만들어서(raon-zena
+///    browser_uia) 목록 재정렬 · 브라우저 자동 번역이 같은 영역의 단서를 바꾼다. 안 보이게 된 트리 번호마다, 앞 프레임에 없던 트리
+///    후보 가운데 역할과 이름이 같은 것이 하나뿐이면(자리를 옮겼다) 그것에, 아니면 역할이 같고 자리가 거의 같으며(IoU 0.85 이상)
+///    이름의 숫자 묶음이 같은 것이 하나뿐이면(글만 번역됐다) 그것에 잇는다. 같은 자리에 숫자가 다른 다른 항목이 들어온 것은 잇지 않는다.
+///    두 이름 모두 숫자가 없으면, 번호 영역이 하나도 자리를 옮기지 않은 프레임(번역처럼 제자리에서 글만 바뀌었다)에서 잠기지 않은
+///    번호만 잇는다: 말하는 중인 번호는 숫자로 같은 영역임이 드러날 때만 옮기고, 영역이 옮겨 다니는 새 배치는 5단계대로 다시 매긴다.
+/// 5. 앞 프레임의 번호 중 남은 것이 [`StickyConfig::min_survival_ratio`] 에 못 미치면 다른 화면으로 보고 다시 매긴다
+///    (잠긴 번호는 지킨다: 영역이 사라졌어도 비워 둔 채 다른 영역에 주지 않는다).
+/// 6. 남은 영역은 번호를 그대로 둔다. 안 보이는 영역의 번호는 정지 화면이면 [`StickyConfig::occlusion_grace_ms`] 동안 비워 두고
 ///    기다리고, 스크롤했으면 바로 거둔다. 잠긴 번호는 영역이 안 보여도 거두지 않는다.
-/// 6. 빈 번호는 작은 것부터 새 영역에 준다(꼭 넣을 영역 → 등급 → 종류 → 줄 묶음 → 왼쪽부터). 줄은 고정 격자가 아니라 세로 중심을
+/// 7. 빈 번호는 작은 것부터 새 영역에 준다(꼭 넣을 영역 → 등급 → 종류 → 줄 묶음 → 왼쪽부터). 줄은 고정 격자가 아니라 세로 중심을
 ///    훑어 묶으므로 줄 경계에서 좌표가 조금 흔들려도 순서가 뒤집히지 않는다. 번호가 다 찼는데 꼭 넣을 영역이 번호 밖이면 잠기지
 ///    않은 번호 하나(안 보이는 영역 → discount → 대화형이 아닌 영역 → 읽는 순서가 늦은 영역)를 넘겨준다.
 #[derive(Debug, Clone, Default)]
@@ -157,6 +188,8 @@ pub struct StickyNumberer {
     tracks: Vec<Track>,
     frame: u64,
     serial: u64,
+    /// 앞 프레임 후보의 위치 단서 (위치 단서가 바뀐 같은 영역 찾기)
+    prev_anchors: HashSet<String>,
 }
 
 impl StickyNumberer {
@@ -169,6 +202,78 @@ impl StickyNumberer {
         self.active_screen = None;
         self.slots = Default::default();
         self.tracks.clear();
+        self.prev_anchors.clear();
+    }
+
+    /// 안 보이게 된 트리 번호를 위치 단서가 바뀐 같은 영역에 잇는다 ([`StickyNumberer`] 설명 4단계)
+    fn rekey_tree_slots(&mut self, regions: &[Region], cx: &FrameContext) {
+        let present: HashSet<&str> = regions.iter().map(|r| r.anchor.as_str()).collect();
+        let held: HashSet<String> = self.slots.iter().flatten().map(|s| s.key.clone()).collect();
+        let fresh: Vec<usize> = (0..regions.len())
+            .filter(|&i| regions[i].source == Source::Tree && !self.prev_anchors.contains(&regions[i].anchor) && !held.contains(&regions[i].anchor))
+            .collect();
+        let lost: Vec<usize> = (0..MAX_NUMBERED)
+            .filter(|&k| self.slots[k].as_ref().is_some_and(|s| s.source == Source::Tree && !present.contains(s.key.as_str())))
+            .collect();
+        let mut used: Vec<usize> = Vec::new();
+        // 이번 프레임에 자리를 옮긴 번호 영역이 없는가 (번역 · 다시 그리기처럼 제자리에서 글만 바뀐 프레임)
+        let mut in_place = self
+            .slots
+            .iter()
+            .flatten()
+            .filter(|s| s.source == Source::Tree)
+            .all(|s| regions.iter().find(|r| r.anchor == s.key).is_none_or(|r| r.rect.iou(&s.rect) >= REKEY_IOU));
+        for moved_pass in [true, false] {
+            for &k in &lost {
+                let Some(lease) = self.slots[k].as_ref() else { continue };
+                if present.contains(lease.key.as_str()) {
+                    continue;
+                }
+                let (role, name, rect) = (lease.role, lease.name.trim().to_string(), lease.rect);
+                let digits = digit_runs(&name);
+                let locked = cx.locked(k as u8 + 1);
+                let matches: Vec<usize> = fresh
+                    .iter()
+                    .copied()
+                    .filter(|i| !used.contains(i) && regions[*i].role == role)
+                    .filter(|&i| {
+                        let r = &regions[i];
+                        if moved_pass {
+                            !name.is_empty() && r.name.trim() == name
+                        } else {
+                            let theirs = digit_runs(r.name.trim());
+                            r.rect.iou(&rect) >= REKEY_IOU && if digits.is_empty() { in_place && !locked && theirs.is_empty() } else { theirs == digits }
+                        }
+                    })
+                    .collect();
+                if let [i] = matches[..] {
+                    used.push(i);
+                    in_place &= !moved_pass;
+                    if let Some(l) = self.slots[k].as_mut() {
+                        l.key = regions[i].anchor.clone();
+                    }
+                }
+            }
+        }
+    }
+
+    /// 개인 화면 판정으로 후보를 거른다 ([`PrivacyShield::redact`] 와 같은 결과). 화면 일부만 가린 판정(알림 토스트,
+    /// [`PrivacyShield::PartialRedaction`])이면 가린 자리에 든 후보가 들고 있던 번호를 토스트가 떠 있는 동안 비워 둔 채 기다린다:
+    /// [`StickyConfig::occlusion_grace_ms`] 를 넘겨도 거두지 않으므로 그 사이 새로 나온 영역이 그 번호를 가져가지 않고, 토스트가 걷히면
+    /// 같은 번호로 돌아온다. 같은 화면이고 스크롤하지 않았을 때만 기다린다. 걸러 낸 후보를 [`StickyNumberer::update`] 에 넘긴다
+    pub fn redact_holding(&mut self, shield: &PrivacyShield, candidates: Vec<Region>, cx: &FrameContext) -> Vec<Region> {
+        if !matches!(shield, PrivacyShield::PartialRedaction { .. }) {
+            return shield.redact(candidates);
+        }
+        let kept = shield.redact(candidates.clone());
+        let same_screen = cx.screen_key.is_none() || cx.screen_key == self.active_screen;
+        if same_screen && !cx.scrolled {
+            let hidden: Vec<&str> = candidates.iter().filter(|c| !kept.iter().any(|k| k.anchor == c.anchor)).map(|c| c.anchor.as_str()).collect();
+            for lease in self.slots.iter_mut().flatten().filter(|s| hidden.contains(&s.key.as_str())) {
+                lease.last_seen_ms = lease.last_seen_ms.max(cx.now_ms);
+            }
+        }
+        kept
     }
 
     /// 후보를 합치고 번호를 매긴다. 번호가 있는 영역이 번호 순으로 앞에 오고, 나머지는 읽는 순서로 뒤에 온다.
@@ -190,6 +295,8 @@ impl StickyNumberer {
             }
         }
         let regions = self.follow(merge_absorbing(candidates, iou, CONTAIN_ABSORB), cx);
+        self.rekey_tree_slots(&regions, cx);
+        let seen: HashSet<String> = regions.iter().filter(|r| r.source == Source::Tree).map(|r| r.anchor.clone()).collect();
         let tier_of = |i: usize| tiers.get(&regions[i].anchor).copied();
 
         // 앞 프레임 번호가 이만큼도 남지 않았으면 다른 화면이다
@@ -207,13 +314,10 @@ impl StickyNumberer {
             match (0..regions.len()).find(|&i| numbers[i].is_none() && regions[i].anchor == lease.key) {
                 Some(i) if !renumber || locked => {
                     numbers[i] = Some((number, SlotOrigin::Retained));
-                    self.slots[k] = Some(SlotLease {
-                        key: lease.key,
-                        source: regions[i].source,
-                        last_seen_ms: now,
-                    });
+                    self.slots[k] = Some(SlotLease { key: lease.key, ..SlotLease::of(&regions[i], now) });
                 }
-                None if !renumber && (locked || (!cx.scrolled && now - lease.last_seen_ms <= self.cfg.occlusion_grace_ms)) => {}
+                // 잠긴 번호는 영역이 안 보여도 · 다시 매길 때도 비워 둔다 (말하는 중인 번호가 다른 영역으로 가지 않는다)
+                None if locked || (!renumber && !cx.scrolled && now - lease.last_seen_ms <= self.cfg.occlusion_grace_ms) => {}
                 _ => self.slots[k] = None,
             }
         }
@@ -234,11 +338,7 @@ impl StickyNumberer {
         let free: Vec<usize> = (0..MAX_NUMBERED).filter(|&k| self.slots[k].is_none()).collect();
         for (&i, &k) in waiting.iter().zip(&free) {
             numbers[i] = Some((k as u8 + 1, SlotOrigin::Fresh));
-            self.slots[k] = Some(SlotLease {
-                key: regions[i].anchor.clone(),
-                source: regions[i].source,
-                last_seen_ms: now,
-            });
+            self.slots[k] = Some(SlotLease::of(&regions[i], now));
         }
 
         // 번호가 다 찼는데 꼭 넣을 영역이 번호 밖이다: 잠기지 않은 번호 중 가장 내줄 만한 것을 넘겨준다
@@ -262,11 +362,7 @@ impl StickyNumberer {
                     numbers[i] = None;
                 }
                 numbers[p] = Some((k as u8 + 1, SlotOrigin::Promoted));
-                self.slots[k] = Some(SlotLease {
-                    key: regions[p].anchor.clone(),
-                    source: regions[p].source,
-                    last_seen_ms: now,
-                });
+                self.slots[k] = Some(SlotLease::of(&regions[p], now));
             }
         }
 
@@ -299,6 +395,7 @@ impl StickyNumberer {
         let (frame, grace) = (self.frame, self.cfg.occlusion_grace_ms);
         self.tracks
             .retain(|t| t.frame == frame || held.contains(&t.key) || (t.confirmed && !cx.scrolled && now - t.last_seen_ms <= grace));
+        self.prev_anchors = seen;
         (out, sensitive)
     }
 
@@ -513,11 +610,78 @@ pub fn grid_subrect(parent: Rect, cell: u8) -> Option<Rect> {
     Rect::new(parent.x + col * cw, parent.y + row * ch, cw, ch)
 }
 
+/// 확정 누름을 붙잡는 자리 이동 (창 정규화 좌표): 배너 · 광고가 끼어들어(레이아웃 밀림, CLS) 번호가 가리키던 대상이 이만큼 넘게
+/// 움직였으면, 다음 누름은 대상을 다시 알린 뒤에만 확정한다 (밀린 자리의 다른 버튼을 누르지 않게)
+pub const SNAP_MOVE_HOLD: f32 = 0.12;
+
+/// 같은 대상의 앞 · 지금 사각형 사이 중심 이동 거리 (창 정규화 좌표, 화면 높이만큼 밀리면 1.0)
+pub fn snap_move(prev: &Rect, cur: &Rect) -> f32 {
+    let (px, py) = (prev.x + prev.w * 0.5, prev.y + prev.h * 0.5);
+    let (cx, cy) = (cur.x + cur.w * 0.5, cur.y + cur.h * 0.5);
+    ((cx - px).powi(2) + (cy - py).powi(2)).sqrt()
+}
+
+/// 대상이 [`SNAP_MOVE_HOLD`] 넘게 밀렸으면 참: 확정하지 말고 대상을 다시 알린다
+pub fn hold_confirm_after_shift(prev: &Rect, cur: &Rect) -> bool {
+    snap_move(prev, cur) > SNAP_MOVE_HOLD
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::testing::region;
     use crate::{Role, Source};
+
+    #[test]
+    fn a_confirm_is_held_after_a_banner_pushes_the_target_past_the_snap_threshold() {
+        let pay = Rect::new(0.40, 0.60, 0.20, 0.06).unwrap();
+        // a 0.18-high promotion banner inserted above pushes the button down by 0.18
+        let pushed = Rect::new(0.40, 0.78, 0.20, 0.06).unwrap();
+        assert!((snap_move(&pay, &pushed) - 0.18).abs() < 1e-6);
+        assert!(hold_confirm_after_shift(&pay, &pushed));
+        // a small re-flow (scroll bar, 4 px on a 1080 px screen) keeps the confirm
+        let nudged = Rect::new(0.40, 0.604, 0.20, 0.06).unwrap();
+        assert!(!hold_confirm_after_shift(&pay, &nudged));
+        assert!(!hold_confirm_after_shift(&pay, &pay));
+    }
+
+    #[test]
+    fn a_control_under_a_lingering_toast_keeps_its_number_from_a_newcomer() {
+        let screen = |extra: bool| {
+            let mut r = vec![
+                region("search", Role::Input, "검색", (0.02, 0.02, 0.24, 0.05), Source::Tree),
+                region("input", Role::Input, "입력", (0.30, 0.90, 0.55, 0.07), Source::Tree),
+                region("send", Role::Button, "보내기", (0.87, 0.90, 0.10, 0.07), Source::Tree),
+                region("list", Role::Menu, "목록", (0.0, 0.08, 0.28, 0.84), Source::Tree),
+            ];
+            if extra {
+                r.push(region("new", Role::Text, "새 글", (0.30, 0.60, 0.30, 0.06), Source::Tree));
+            }
+            r
+        };
+        let toast = PrivacyShield::PartialRedaction { zones: vec![Rect::new(0.80, 0.85, 0.19, 0.12).unwrap()] };
+        let cx = |now_ms: i64| FrameContext { screen_key: Some("chat".into()), now_ms, ..FrameContext::default() };
+        let num = |v: &[Numbered], k: &str| v.iter().find(|n| n.region.anchor == k).and_then(|n| n.number);
+        let tiers = HashMap::new();
+        for holding in [false, true] {
+            let mut s = StickyNumberer::new(StickyConfig::default());
+            let (before, _) = s.update(screen(false), &tiers, 0.4, &cx(0));
+            // the toast covers the send button (and the end of the input) for 5 s, a new line arrives meanwhile
+            for (t, extra) in [(1_000, false), (2_000, false), (2_600, true), (4_000, true)] {
+                let kept = if holding { s.redact_holding(&toast, screen(extra), &cx(t)) } else { toast.redact(screen(extra)) };
+                assert!(kept.iter().all(|r| r.anchor != "send" && r.anchor != "input"));
+                s.update(kept, &tiers, 0.4, &cx(t));
+            }
+            let (after, _) = s.update(screen(true), &tiers, 0.4, &cx(6_000));
+            let same = ["search", "input", "send", "list"].iter().all(|k| num(&before, k) == num(&after, k));
+            assert_eq!(same, holding, "holding {holding}: {:?} -> {:?}", anchors(&before), anchors(&after));
+        }
+        // other shields behave like redact
+        let lock = PrivacyShield::FullLockdown(crate::PrivacyTrigger::DisplayAffinityProtected);
+        let mut s = StickyNumberer::new(StickyConfig::default());
+        assert_eq!(s.redact_holding(&lock, screen(false), &cx(0)), lock.redact(screen(false)));
+        assert_eq!(s.redact_holding(&PrivacyShield::Clear, screen(true), &cx(0)).len(), 5);
+    }
 
     fn anchors(items: &[Numbered]) -> Vec<&str> {
         items.iter().map(|n| n.region.anchor.as_str()).collect()
@@ -738,6 +902,64 @@ mod tests {
         sticky.reset();
         let (out, _) = sticky.update(second, &HashMap::new(), crate::MERGE_IOU, &at("t", 300));
         assert_eq!(number_of(&out, "a"), Some(5));
+    }
+
+    #[test]
+    fn a_retexted_or_moved_tree_item_keeps_its_number() {
+        // raon-zena browser_uia: without an AutomationId the anchor carries the name and the place
+        let uia = |role: Role, name: &str, (x, y): (f32, f32)| region(&format!("uia:{name}:{x:.2},{y:.2}"), role, name, (x, y, 0.10, 0.05), Source::Tree);
+        let row = |names: &[&str]| names.iter().enumerate().map(|(i, n)| uia(Role::Button, n, (0.10 + 0.15 * i as f32, 0.40))).collect::<Vec<_>>();
+        let by_place = |out: &[Numbered]| {
+            let mut v: Vec<(String, Option<u8>)> = out.iter().map(|n| (format!("{:.2}", n.region.rect.x), n.number)).collect();
+            v.sort();
+            v
+        };
+        // 1. the browser translates the page in two passes while "2번" is spoken: every button keeps its number throughout
+        let en = ["Size 38", "Size 39", "Size 40", "Add to cart €49.90", "Wishlist"];
+        let ko = ["사이즈 38", "사이즈 39", "사이즈 40", "장바구니 담기 €49,90", "찜하기"];
+        let mut s = StickyNumberer::default();
+        let (before, _) = s.update(row(&en), &HashMap::new(), crate::MERGE_IOU, &at("shop", 0));
+        let speaking = FrameContext { locked_numbers: 1 << 2, ..at("shop", 300) };
+        let (half, _) = s.update(row(&[ko[0], en[1], ko[2], en[3], ko[4]]), &HashMap::new(), crate::MERGE_IOU, &speaking);
+        let (after, _) = s.update(row(&ko), &HashMap::new(), crate::MERGE_IOU, &at("shop", 700));
+        assert_eq!(by_place(&half), by_place(&before));
+        assert_eq!(by_place(&after), by_place(&before));
+        assert!(after.iter().all(|n| n.origin == Some(SlotOrigin::Retained)), "{after:#?}");
+        // a spoken number on a digit-free label is not moved on looks alone: it waits empty instead
+        let mut s = StickyNumberer::default();
+        s.update(row(&en), &HashMap::new(), crate::MERGE_IOU, &at("shop", 0));
+        let (out, _) = s.update(row(&[en[0], en[1], en[2], en[3], ko[4]]), &HashMap::new(), crate::MERGE_IOU, &FrameContext { locked_numbers: 1 << 5, ..at("shop", 300) });
+        let wish = out.iter().find(|n| n.region.name == "찜하기").and_then(|n| n.number);
+        assert!(wish != Some(5) && out.iter().all(|n| n.number != Some(5)), "the spoken 5 waits empty: {out:#?}");
+        // a translation that changes the figures (a converted price) is a different label: not carried over
+        let mut s = StickyNumberer::default();
+        s.update(row(&en), &HashMap::new(), crate::MERGE_IOU, &at("shop", 0));
+        let (out, _) = s.update(row(&[en[0], en[1], en[2], "장바구니 담기 ₩74,900", en[4]]), &HashMap::new(), crate::MERGE_IOU, &at("shop", 300));
+        let converted = out.iter().find(|n| n.region.name == "장바구니 담기 ₩74,900").and_then(|n| n.number);
+        assert!(converted != Some(4) && out.iter().all(|n| n.number != Some(4)), "4 waits for its label: {out:#?}");
+        // 2. a listing re-sorts while 3 is spoken: numbers follow their listings (the new anchor carries the new place)
+        let list = |names: &[&str]| names.iter().enumerate().map(|(i, n)| uia(Role::Link, n, (0.55, 0.10 + 0.15 * i as f32))).collect::<Vec<_>>();
+        let first = ["매물 A 3억 59㎡", "매물 B 2억 49㎡", "매물 C 3억 84㎡", "매물 D 4억 84㎡"];
+        let mut s = StickyNumberer::default();
+        let (a, _) = s.update(list(&first), &HashMap::new(), crate::MERGE_IOU, &at("map", 0));
+        let speaking = FrameContext { locked_numbers: 1 << 3, ..at("map", 400) };
+        let (b, _) = s.update(list(&["매물 D 4억 84㎡", "매물 C 3억 84㎡", "매물 A 3억 59㎡", "매물 E 5억 99㎡"]), &HashMap::new(), crate::MERGE_IOU, &speaking);
+        let number = |v: &[Numbered], name: &str| v.iter().find(|n| n.region.name == name).and_then(|n| n.number);
+        for name in ["매물 A 3억 59㎡", "매물 C 3억 84㎡", "매물 D 4억 84㎡"] {
+            assert_eq!(number(&b, name), number(&a, name), "{name}");
+        }
+        // B left: its number waits empty; E, a different listing at B's place with other digits, does not take it
+        let b_number = number(&a, "매물 B 2억 49㎡");
+        assert!(number(&b, "매물 E 5억 99㎡") != b_number && b.iter().all(|n| n.number != b_number), "{b:#?}");
+        // 3. the spoken 3 survives even a renumber: its listing vanished with the whole list, the slot stays empty while locked
+        let mut s = StickyNumberer::default();
+        s.update(list(&first), &HashMap::new(), crate::MERGE_IOU, &at("map", 0));
+        let other = ["매물 P 1억 20㎡", "매물 Q 6억 120㎡", "매물 R 2억 33㎡", "매물 S 9억 150㎡"];
+        let (c, _) = s.update(list(&other), &HashMap::new(), crate::MERGE_IOU, &FrameContext { locked_numbers: 1 << 3, ..at("map", 400) });
+        assert!(c.iter().all(|n| n.number != Some(3)), "{c:#?}");
+        let later = [other[0], other[1], other[2], other[3], "매물 T 3억 40㎡"];
+        let (d, _) = s.update(list(&later), &HashMap::new(), crate::MERGE_IOU, &at("map", 2_000));
+        assert_eq!(number(&d, "매물 T 3억 40㎡"), Some(3), "released once the lock ends: {d:#?}");
     }
 
     #[test]

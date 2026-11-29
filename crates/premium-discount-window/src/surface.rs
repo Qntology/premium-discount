@@ -97,6 +97,71 @@ impl PxRect {
     }
 }
 
+impl PxRect {
+    /// `self`(창 · 프레임, 물리 픽셀) 기준 0..1 정규화 점 → 물리 픽셀 점 (반올림). [`PxRect::normalized_in`] 의 역방향: 번호 배지의
+    /// 중심을 누를 자리다. 주 모니터의 왼쪽 · 위 모니터(음수 좌표)에서도 같고, 0..1 밖은 프레임 가장자리로 자른다
+    pub fn point_at(self, nx: f32, ny: f32) -> (i32, i32) {
+        let x = self.left as f64 + f64::from(nx.clamp(0.0, 1.0)) * self.width() as f64;
+        let y = self.top as f64 + f64::from(ny.clamp(0.0, 1.0)) * self.height() as f64;
+        (x.round() as i32, y.round() as i32)
+    }
+}
+
+/// 물리 픽셀 점 → `SendInput` 절대 좌표 (`MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK`: 가상 데스크톱 전체가 0..=65535).
+/// 캡처 · 배지 · 클릭을 모두 물리 픽셀 하나로 두고 이 한 번만 바꾸므로, 모니터마다 배율이 달라도(150 % 옆 250 %) 배율을 두 번
+/// 곱하거나 빼먹지 않는다
+pub fn absolute_input_coords(point: (i32, i32), virtual_desktop: PxRect) -> (i32, i32) {
+    let w = (virtual_desktop.width() - 1).max(1) as f64;
+    let h = (virtual_desktop.height() - 1).max(1) as f64;
+    let ax = ((point.0 as i64 - virtual_desktop.left as i64) as f64 * 65_535.0 / w).round();
+    let ay = ((point.1 as i64 - virtual_desktop.top as i64) as f64 * 65_535.0 / h).round();
+    (ax.clamp(0.0, 65_535.0) as i32, ay.clamp(0.0, 65_535.0) as i32)
+}
+
+/// [`absolute_input_coords`] 의 역방향 (OS 가 절대 좌표를 떨어뜨릴 물리 픽셀)
+pub fn from_absolute_input(abs: (i32, i32), virtual_desktop: PxRect) -> (i32, i32) {
+    let w = (virtual_desktop.width() - 1).max(1) as f64;
+    let h = (virtual_desktop.height() - 1).max(1) as f64;
+    let x = virtual_desktop.left as f64 + f64::from(abs.0) * w / 65_535.0;
+    let y = virtual_desktop.top as f64 + f64::from(abs.1) * h / 65_535.0;
+    (x.round() as i32, y.round() as i32)
+}
+
+/// 앞 창이 바뀌기 전 사용자의 마지막 입력 종류 (호스트가 저수준 입력 훅에서 가린다)
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum LastInput {
+    /// 편집 칸에 글자 · 공백 · 지움 · 줄바꿈을 쳤다. 다른 프로그램을 앞으로 부르지 않는다
+    Typing,
+    /// 단추 · 링크를 눌렀다 (Enter · Space · 클릭). 다른 프로그램을 띄울 수 있다
+    Activation,
+    /// Alt+Tab · Win · 작업 표시줄 · 다른 창 클릭: 사용자가 초점을 옮겼다
+    FocusGesture,
+}
+
+/// 사용자의 누름 · 초점 옮김 뒤 이 안에 앞 창이 바뀌면 사용자가 바꾼 것으로 본다
+pub const FOCUS_THEFT_GUARD_MS: i64 = 1_500;
+
+/// 앞 창이 바뀐 일 하나 (호스트가 앞 창 바뀜 알림 `EVENT_SYSTEM_FOREGROUND` 에서 만든다)
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ForegroundChange {
+    pub prev_pid: u32,
+    pub cur_pid: u32,
+    /// 앞 창이 닫혀서(파괴 · 숨김) 바뀌었다: 시스템이 그다음 창을 앞으로 보냈다 (OS 인증 창 · 대화상자 · 팝업이 끝남)
+    pub prev_closed: bool,
+}
+
+/// 입력하던 창의 초점을 다른 프로세스 창이 빼앗았는가 (메신저 · 백신 업데이트 팝업). 앞 창이 다른 프로세스로 바뀌었고, 그
+/// 직전 [`FOCUS_THEFT_GUARD_MS`] 안에 사용자가 누르거나 초점을 옮기지 않았으면 빼앗긴 것이다. 타자 중이었든 멈춰 읽던
+/// 중이었든 같다 (멈춘 뒤 뜬 팝업도 다음 Space · Enter 를 받는다). 최상위 창인지는 보지 않는다. 앞 창이 닫혀서 바뀐 것
+/// (PIN 을 넣은 OS 인증 창이 닫히고 브라우저로 돌아옴)은 빼앗긴 것이 아니다. 참이면 호스트는 들어오는 키를 붙잡고 알린다
+pub fn focus_stolen(change: ForegroundChange, last: Option<LastInput>, ms_since_last_input: i64) -> bool {
+    if change.prev_pid == change.cur_pid || change.prev_closed {
+        return false;
+    }
+    let user_moved = matches!(last, Some(LastInput::Activation | LastInput::FocusGesture)) && (0..=FOCUS_THEFT_GUARD_MS).contains(&ms_since_last_input);
+    !user_moved
+}
+
 impl From<(i32, i32, i32, i32)> for PxRect {
     /// `(left, top, right, bottom)`
     fn from((left, top, right, bottom): (i32, i32, i32, i32)) -> PxRect {
@@ -167,7 +232,7 @@ pub const PAYMENT_PROCESS_PREFIXES: &[&str] = &[
     "keepass",
 ];
 
-/// 창 제목(소문자)에 이 낱말이 있으면 결제 · 인증 · 시드 구문 화면으로 본다. 영숫자로만 된 낱말(`otp` · `2fa`)은
+/// 창 제목(소문자)에 이 낱말이 있으면 결제 · 인증 · 시드 구문 · 비밀번호 화면으로 본다. 영숫자로만 된 낱말(`otp` · `2fa`)은
 /// 낱말 단위로 맞춘다 (`hotpot` 에 걸리지 않게)
 pub const SENSITIVE_TITLE_WORDS: &[&str] = &[
     "/checkout/pay",
@@ -176,6 +241,14 @@ pub const SENSITIVE_TITLE_WORDS: &[&str] = &[
     "otp",
     "본인인증",
     "안심클릭",
+    // 카드 3-D Secure 인증 창 (카드사 ACS 페이지가 새 창 · 팝업으로 뜰 때의 제목)
+    "3d secure",
+    "3-d secure",
+    "3dsecure",
+    "verified by visa",
+    "identity check",
+    "securecode",
+    "safekey",
     "간편비밀번호",
     "인증번호",
     "보안카드",
@@ -184,6 +257,11 @@ pub const SENSITIVE_TITLE_WORDS: &[&str] = &[
     "시드 구문",
     "seed phrase",
     "recovery phrase",
+    // 비밀번호를 적어 둔 파일 · 비밀번호 바꾸기 창 (화면 공유 · 원격 지원 중에 그대로 보이면 안 된다)
+    "비밀번호",
+    "password",
+    "passwords",
+    "passwd",
 ];
 
 /// 메신저: 이 프로그램의 작은 맨 위 창이 화면 구석에 뜨면 메시지 미리보기로 보고 그 자리만 가린다
@@ -197,6 +275,9 @@ pub const MESSENGER_PROCESSES: &[&str] = &[
     "teams.exe",
     "whatsapp.exe",
     "signal.exe",
+    "kakaowork.exe",
+    "nateon.exe",
+    "lineworks.exe",
 ];
 
 /// 창 제목에 [`SENSITIVE_TITLE_WORDS`] 의 낱말이 있는가
@@ -368,14 +449,121 @@ pub fn assess_surfaces(windows: &[VisibleWindowEntry], capture: PxRect) -> OsSur
     verdict
 }
 
+
+/// 송출(방송 · 화면 공유)할 화면에서 남에게 보이면 안 되는 창의 종류 ([`broadcast_exposure`])
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ExposureKind {
+    /// 로컬 안내에서도 화면을 잠그는 표면 신호 (캡처 금지 · 결제 · 인증 · 민감 제목)
+    Locked(SurfaceSignal),
+    /// 메신저 창: 크기 · 자리와 상관없이 대화가 그대로 나간다 (로컬 안내는 구석의 미리보기만 가린다)
+    Messenger,
+    /// 은행 · 증권 · 카드 같은 금융 화면 ([`FINANCIAL_TITLE_WORDS`]). 로컬 안내에서는 잠그지 않는다: 잔액을 읽어 주는 것은 돕는 일이다
+    Financial,
+    /// 알림 토스트
+    Toast,
+}
+
+/// 송출 전 점검에 걸린 창 하나 (창 제목은 담지 않는다)
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Exposure {
+    pub hwnd: isize,
+    pub pid: u32,
+    pub kind: ExposureKind,
+}
+
+/// 창 제목(소문자)에 이 말이 있으면 금융 화면이다. 송출 전 점검만 본다
+pub const FINANCIAL_TITLE_WORDS: &[&str] = &["인터넷뱅킹", "뱅킹", "계좌 조회", "계좌이체", "증권", "카드 이용내역", "online banking", "banking", "brokerage"];
+
+/// 송출할 화면 `capture`(물리 픽셀)에 보이는 창 가운데 남에게 보이면 안 되는 것 (Z 순서 위부터). 로컬 안내의 판정
+/// ([`classify_window`])에 더해, 송출에서는 메신저 창 전체와 금융 화면도 노출이다. 비어 있으면 그 화면을 내보내도 된다
+pub fn broadcast_exposure(windows: &[VisibleWindowEntry], capture: PxRect) -> Vec<Exposure> {
+    windows
+        .iter()
+        .filter(|w| w.rect.intersects(capture))
+        .filter_map(|w| {
+            let exe = w.info.exe_name.as_deref().unwrap_or("").to_ascii_lowercase();
+            let title = w.info.title.to_lowercase();
+            let kind = match classify_window(w, capture) {
+                Some(SurfaceSignal::NotificationToast) => Some(ExposureKind::Toast),
+                Some(signal) => Some(ExposureKind::Locked(signal)),
+                None if MESSENGER_PROCESSES.contains(&exe.as_str()) => Some(ExposureKind::Messenger),
+                None if FINANCIAL_TITLE_WORDS.iter().any(|t| title.contains(t)) => Some(ExposureKind::Financial),
+                None => None,
+            };
+            kind.map(|kind| Exposure { hwnd: w.info.hwnd, pid: w.info.pid, kind })
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::identify::WindowInfo;
+
+    #[test]
+    fn a_broadcast_probe_flags_messenger_and_banking_windows_on_the_chosen_display() {
+        let win = |hwnd: isize, exe: &str, title: &str, rect: PxRect, ex_style: u32| VisibleWindowEntry {
+            info: WindowInfo { hwnd, pid: hwnd as u32, exe_path: None, exe_name: Some(exe.into()), title: title.into() },
+            class_name: "Chrome_WidgetWin_1".into(),
+            rect,
+            ex_style,
+            display_affinity: WDA_NONE,
+        };
+        let (display1, display2) = (PxRect::new(0, 0, 2560, 1440), PxRect::new(2560, 0, 4480, 1080));
+        let windows = vec![
+            win(1, "chrome.exe", "발표 슬라이드 - Chrome", PxRect::new(0, 0, 2560, 1392), 0),
+            win(2, "chrome.exe", "KB국민은행 인터넷뱅킹 - Chrome", PxRect::new(2560, 0, 3800, 1040), 0),
+            win(3, "slack.exe", "사내 공지 | Slack", PxRect::new(3200, 100, 4480, 1000), 0),
+            win(4, "chrome.exe", "로그인 - 비밀번호 재설정 - Chrome", PxRect::new(2600, 600, 3400, 1000), 0),
+        ];
+        let kinds: Vec<(isize, ExposureKind)> = broadcast_exposure(&windows, display2).into_iter().map(|e| (e.hwnd, e.kind)).collect();
+        assert_eq!(kinds, vec![(2, ExposureKind::Financial), (3, ExposureKind::Messenger), (4, ExposureKind::Locked(SurfaceSignal::SensitiveTitle))]);
+        // the presentation display, and a capture of the presentation window alone, expose nothing
+        assert!(broadcast_exposure(&windows[..1], display1).is_empty());
+        assert!(broadcast_exposure(&windows, PxRect::new(0, 0, 2560, 1392)).is_empty());
+        // local assistance does not lock the banking or the messenger window (it only reads the screen to its user)
+        assert!(classify_window(&windows[1], display2).is_none() && classify_window(&windows[2], display2).is_none());
+    }
     use crate::layer::{WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT};
     use std::path::PathBuf;
 
     const MONITOR: PxRect = PxRect::new(0, 0, 1920, 1080);
+
+    #[test]
+    fn a_badge_on_a_negative_mixed_dpi_monitor_is_clicked_within_two_pixels() {
+        // secondary 2560 x 1440 at 250 % left of the primary 1920 x 1080 at 150 %: one physical virtual desktop
+        let desktop = PxRect::new(-2560, 0, 1920, 1440);
+        // a window dragged half onto the secondary
+        let frame = PxRect::new(-1200, 200, 800, 1000);
+        for (nx, ny) in [(0.30f32, 0.525f32), (0.02, 0.98), (0.75, 0.10), (0.5, 0.5)] {
+            let (px, py) = frame.point_at(nx, ny);
+            let want = (frame.left as f64 + f64::from(nx) * 2000.0, frame.top as f64 + f64::from(ny) * 800.0);
+            assert!((f64::from(px) - want.0).abs() <= 0.5 && (f64::from(py) - want.1).abs() <= 0.5);
+            let back = from_absolute_input(absolute_input_coords((px, py), desktop), desktop);
+            assert!((back.0 - px).abs() <= 2 && (back.1 - py).abs() <= 2, "{nx},{ny}: {back:?} vs {px},{py}");
+        }
+        // normalized_in and point_at are inverse on the frame
+        let badge = PxRect::new(-700, 600, -500, 640);
+        let (x, y, w, h) = badge.normalized_in(frame).unwrap();
+        assert_eq!(frame.point_at(x + w / 2.0, y + h / 2.0), (-600, 620));
+        // outside the frame clamps to its edge
+        assert_eq!(frame.point_at(1.4, -0.2), (800, 200));
+    }
+
+    #[test]
+    fn a_popup_of_another_process_steals_focus_unless_the_user_moved_it() {
+        let to = |prev_pid: u32, cur_pid: u32| ForegroundChange { prev_pid, cur_pid, prev_closed: false };
+        assert!(focus_stolen(to(10, 77), Some(LastInput::Typing), 300), "while typing");
+        assert!(focus_stolen(to(10, 77), Some(LastInput::Typing), 4_000), "after a pause to read back");
+        assert!(focus_stolen(to(10, 77), None, 0), "nothing pressed yet");
+        assert!(!focus_stolen(to(10, 10), Some(LastInput::Typing), 300), "the same program");
+        assert!(!focus_stolen(to(10, 77), Some(LastInput::FocusGesture), 300), "Alt+Tab");
+        assert!(!focus_stolen(to(10, 77), Some(LastInput::Activation), 900), "a link that opened another program");
+        assert!(focus_stolen(to(10, 77), Some(LastInput::Activation), 6_000), "a press long before the popup");
+        // the OS sign-in sheet took the PIN and closed: the system hands the foreground back to the browser
+        let back = ForegroundChange { prev_pid: 77, cur_pid: 10, prev_closed: true };
+        assert!(!focus_stolen(back, Some(LastInput::Typing), 200), "a closed window handing focus back");
+    }
 
     fn win(pid: u32, exe: &str, title: &str, rect: PxRect) -> VisibleWindowEntry {
         VisibleWindowEntry {
@@ -597,10 +785,17 @@ mod tests {
             "본인인증 | 쇼핑몰",
             "https://shop.example/checkout/pay?step=2",
             "Enter your seed phrase",
+            "비밀번호.txt - 메모장",
+            "passwords.txt - Notepad",
+            "Change password | Settings",
+            "3D Secure 2.0 - Mastercard Identity Check - Chrome",
+            "Verified by Visa - 카드 인증",
+            "American Express SafeKey",
+            "3-D Secure authentication",
         ] {
             assert!(sensitive_title(t), "{t}");
         }
-        for t in ["Hotpot recipe", "보스 공략", "Stop the timer", ""] {
+        for t in ["Hotpot recipe", "보스 공략", "Stop the timer", "", "Passport photo", "비밀 정원 - 메모장", "3D 프린터 특가 | 쇼핑몰", "Safe keyboard layouts"] {
             assert!(!sensitive_title(t), "{t}");
         }
         let auth = win(

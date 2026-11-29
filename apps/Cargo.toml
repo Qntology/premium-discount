@@ -1,11 +1,11 @@
-# Tier 2-A workspace: cross-ecosystem vision evaluator (crates/pd-vision-eval) + headless core (apps/core)
+# Tier 2-A workspace: cross-ecosystem vision evaluator (crates/premium-discount-vision-eval) + headless core (apps/core)
 # Pins Tier 1 (Qntology/louis-vision) and patches transitive Tier 0 crates back to local ../crates/*.
 
 [workspace]
 resolver = "2"
 members = [
     "core",
-    "../crates/pd-vision-eval",
+    "../crates/premium-discount-vision-eval",
 ]
 exclude = [
     "desktop",
@@ -36,16 +36,16 @@ premium-discount-relay       = { path = "../crates/premium-discount-relay" }
 premium-discount-analytic    = { path = "../crates/premium-discount-analytic" }
 
 # Tier 1 (Qntology/louis-vision) pinned to merged <LV_FINAL_REV>
-lv-kernels = { git = "https://github.com/Qntology/louis-vision", rev = "54b161b3f182ccef867ff9fafa1c684946be2611" }
-lv-sds     = { git = "https://github.com/Qntology/louis-vision", rev = "54b161b3f182ccef867ff9fafa1c684946be2611" }
-lv-core    = { git = "https://github.com/Qntology/louis-vision", rev = "54b161b3f182ccef867ff9fafa1c684946be2611" }
-lv-screen  = { git = "https://github.com/Qntology/louis-vision", rev = "54b161b3f182ccef867ff9fafa1c684946be2611" }
-lv-doc     = { git = "https://github.com/Qntology/louis-vision", rev = "54b161b3f182ccef867ff9fafa1c684946be2611", default-features = false }
-lv-spatial = { git = "https://github.com/Qntology/louis-vision", rev = "54b161b3f182ccef867ff9fafa1c684946be2611" }
-lv-domain  = { git = "https://github.com/Qntology/louis-vision", rev = "54b161b3f182ccef867ff9fafa1c684946be2611" }
-lv-planar  = { git = "https://github.com/Qntology/louis-vision", rev = "54b161b3f182ccef867ff9fafa1c684946be2611", default-features = false, features = ["domain", "screen"] }
-lv-router  = { git = "https://github.com/Qntology/louis-vision", rev = "54b161b3f182ccef867ff9fafa1c684946be2611" }
-lv-agent   = { git = "https://github.com/Qntology/louis-vision", rev = "54b161b3f182ccef867ff9fafa1c684946be2611" }
+lv-kernels = { git = "https://github.com/Qntology/louis-vision", rev = "a2dd50a682720c622db76450c003b3ffd6785644" }
+lv-sds     = { git = "https://github.com/Qntology/louis-vision", rev = "a2dd50a682720c622db76450c003b3ffd6785644" }
+lv-core    = { git = "https://github.com/Qntology/louis-vision", rev = "a2dd50a682720c622db76450c003b3ffd6785644" }
+lv-screen  = { git = "https://github.com/Qntology/louis-vision", rev = "a2dd50a682720c622db76450c003b3ffd6785644" }
+lv-doc     = { git = "https://github.com/Qntology/louis-vision", rev = "a2dd50a682720c622db76450c003b3ffd6785644", default-features = false }
+lv-spatial = { git = "https://github.com/Qntology/louis-vision", rev = "a2dd50a682720c622db76450c003b3ffd6785644" }
+lv-domain  = { git = "https://github.com/Qntology/louis-vision", rev = "a2dd50a682720c622db76450c003b3ffd6785644" }
+lv-planar  = { git = "https://github.com/Qntology/louis-vision", rev = "a2dd50a682720c622db76450c003b3ffd6785644", default-features = false, features = ["domain", "screen"] }
+lv-router  = { git = "https://github.com/Qntology/louis-vision", rev = "a2dd50a682720c622db76450c003b3ffd6785644" }
+lv-agent   = { git = "https://github.com/Qntology/louis-vision", rev = "a2dd50a682720c622db76450c003b3ffd6785644" }
 
 # Shared runtime & ML dependencies
 anyhow      = "1"
@@ -74,6 +74,11 @@ premium-discount-quant       = { path = "../crates/premium-discount-quant" }
 premium-discount-nlp         = { path = "../crates/premium-discount-nlp" }
 premium-discount-nms         = { path = "../crates/premium-discount-nms" }
 premium-discount-verdict     = { path = "../crates/premium-discount-verdict" }
+# lv-core links relay (technical tokens); the rest keep apps/louis-style hosts on one copy too
+premium-discount-relay       = { path = "../crates/premium-discount-relay" }
+premium-discount-identity    = { path = "../crates/premium-discount-identity" }
+premium-discount-nav         = { path = "../crates/premium-discount-nav" }
+premium-discount-window      = { path = "../crates/premium-discount-window" }
 
 [patch.crates-io]
 candle-core       = { git = "https://github.com/Qntology/candle-rocm-vulkan", rev = "f73415d4d149d7949e8a6a94911af670e4e10f7f" }

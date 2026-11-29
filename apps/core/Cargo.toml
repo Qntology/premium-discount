@@ -29,6 +29,10 @@ premium-discount-window.workspace = true
 # 웹 행동 분석 코어 (수집 사건 · PUG · 질의 · 시간 · 퍼널)와 웹 체크포인트 해시
 premium-discount-analytic.workspace = true
 premium-discount-nav.workspace = true
+# 스코프 가산의 세기를 원점수에 맞춘다 (AdaptiveScopeBoost)
+premium-discount-nms.workspace = true
+# 긴 글 천공의 문단 고르기 (select_perforated_paragraphs)
+premium-discount-relay.workspace = true
 premium-discount-verdict.workspace = true
 lv-core.workspace = true
 lv-screen.workspace = true

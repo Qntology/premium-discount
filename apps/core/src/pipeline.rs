@@ -135,7 +135,18 @@ pub const SCOPE_COSINE_FLOOR: f32 = 0.42;
 pub const SCOPE_REMOTE_TOP_K: u32 = 16;
 
 impl ScopeBoost {
-    /// 대상 `to` 의 가산 (L1 이 L2 보다 앞선다)
+    /// 코사인 `cosine` 인 대상 `to` 의 가산: L1 은 원점수에 비례한다([`premium_discount_nms::scope::AdaptiveScopeBoost::CHECKPOINT_L1`],
+    /// 바닥 바로 위 +0.03 ~ 0.54 이상 +0.12) — 애매한 L1 후보가 분명히 높은 바깥 후보를 뒤집지 않는다. L2 는 그대로 +0.06
+    pub fn boost_for_match(&self, to: Option<&str>, cosine: f32) -> f32 {
+        let fixed = self.boost_for(to);
+        if fixed == SCOPE_BOOST_L1 {
+            premium_discount_nms::scope::AdaptiveScopeBoost::CHECKPOINT_L1.boost(cosine)
+        } else {
+            fixed
+        }
+    }
+
+    /// 대상 `to` 의 고정 가산 (L1 이 L2 보다 앞선다)
     pub fn boost_for(&self, to: Option<&str>) -> f32 {
         let Some(to) = to.map(str::trim).filter(|t| !t.is_empty()) else { return 0.0 };
         if self.l1_checkpoint_to.as_deref().is_some_and(|l1| l1.eq_ignore_ascii_case(to)) {
@@ -604,7 +615,7 @@ pub fn merge_matches_scoped(local: Vec<LocalMatch>, remote: Vec<Match>, top_k: u
     merged.retain(|m| m.score >= SCOPE_COSINE_FLOOR);
     for m in &mut merged {
         let mine = if matches!(m.source, MatchSource::Local | MatchSource::Both) { SCOPE_BOOST_MINE } else { 0.0 };
-        m.scope_boost = Some(scope.boost_for(m.to.as_deref()) + mine);
+        m.scope_boost = Some(scope.boost_for_match(m.to.as_deref(), m.score) + mine);
     }
     let rank = |m: &MergedMatch| m.score + m.scope_boost.unwrap_or(0.0);
     merged.sort_by(|a, b| rank(b).total_cmp(&rank(a)).then_with(|| a.id.cmp(&b.id)).then_with(|| a.request_id.cmp(&b.request_id)));
@@ -1716,5 +1727,19 @@ mod budget_bcc_and_merge_tests {
         assert_eq!(scope.boost_for(Some(&L1.to_uppercase().replace("0X", "0x"))), SCOPE_BOOST_L1, "주소는 대소문자를 가리지 않는다");
         // 스코프 없는 병합에는 가산이 없다
         assert!(merge_matches(vec![], vec![remote("x", 0.5)], 5)[0].scope_boost.is_none());
+    }
+
+    // 원점수 비례 L1: 바닥을 겨우 넘은 L1 메모(0.43)가 앱 전역의 분명한 경고(0.53)를 뒤집지 않는다 (고정 +0.12 이면 0.55 > 0.53)
+    #[test]
+    fn a_weak_checkpoint_match_no_longer_overtakes_a_clear_app_wide_one() {
+        const L1: &str = "0x1111111111111111111111111111111111111111";
+        let scope = ScopeBoost { l1_checkpoint_to: Some(L1.into()), l2_entity_tos: vec![] };
+        let mut weak = remote("weak-memo", 0.43);
+        weak.to = Some(L1.into());
+        let merged = merge_matches_scoped(vec![], vec![weak, remote("safety-warning", 0.53)], 10, &scope);
+        let order: Vec<String> = merged.iter().map(|m| m.id.clone().unwrap()).collect();
+        assert_eq!(order, vec!["safety-warning", "weak-memo"]);
+        assert!((merged[1].scope_boost.unwrap() - 0.03).abs() < 1e-6);
+        assert!(0.43 + SCOPE_BOOST_L1 > 0.53, "the fixed boost would have overturned it");
     }
 }

@@ -167,9 +167,40 @@ impl Episode {
         self.events.last().map_or(0, |e| e.at_ms)
     }
 
-    /// 마찰 점수: 사건마다 가중치를 더한다
+    /// 마찰 점수: 사건마다 가중치를 더한다. 보고 돌아오기(PeekAndReturn, [`PEEK_RETURN_MAX_MS`])의 두 사건은 탐색이라 세지 않는다
     pub fn friction(&self, p: &BehaviorParams) -> f64 {
-        self.events.iter().map(|e| weight(&e.signal, p)).sum()
+        let benign = self.benign_peek_events();
+        self.events.iter().enumerate().filter(|(i, _)| !benign.contains(i)).map(|(_, e)| weight(&e.signal, p)).sum()
+    }
+
+    /// 보고 돌아오기로 면제되는 사건의 순번: 되돌아가기(Backtracked)마다, 같은 곳을 연 마지막 보기(Hovered · Picked)가
+    /// [`PEEK_RETURN_MAX_MS`] 안이고, 그 사이 그곳에서 다시 고침 · 광클이 없고, 돌아온 뒤 일이 이어졌으면(Engaged · Submitted)
+    /// 그 보기와 되돌아가기 둘 다 (스크린리더 사용자가 상세 · 각주를 확인하고 돌아오는 정상 탐색)
+    fn benign_peek_events(&self) -> Vec<usize> {
+        let ev = &self.events;
+        let mut out = Vec::new();
+        for (j, back) in ev.iter().enumerate() {
+            if !matches!(back.signal, Signal::Backtracked) {
+                continue;
+            }
+            let Some(anchor) = back.anchor.as_deref() else {
+                continue;
+            };
+            let opened = (0..j).rev().find(|&i| ev[i].anchor.as_deref() == Some(anchor) && matches!(ev[i].signal, Signal::Hovered | Signal::Picked));
+            let Some(i) = opened else {
+                continue;
+            };
+            if back.at_ms - ev[i].at_ms > PEEK_RETURN_MAX_MS {
+                continue;
+            }
+            let troubled = ev[i + 1..j].iter().any(|e| e.anchor.as_deref() == Some(anchor) && matches!(e.signal, Signal::Retried | Signal::RageClick));
+            let progressed = ev[j + 1..].iter().any(|e| matches!(e.signal, Signal::Engaged | Signal::Submitted));
+            if !troubled && progressed {
+                out.push(i);
+                out.push(j);
+            }
+        }
+        out
     }
 
     /// 제출했거나, 입력을 시작하고 버리지 않았다
@@ -194,8 +225,9 @@ impl Episode {
     fn bottleneck_except(&self, p: &BehaviorParams, skip: Option<&str>) -> Option<&str> {
         // (위치 단서, 마찰 합, 마지막 마찰 사건의 시각, 그 순번)
         let mut sums: Vec<(&str, f64, i64, usize)> = Vec::new();
+        let benign = self.benign_peek_events();
         for (i, e) in self.events.iter().enumerate() {
-            let w = weight(&e.signal, p);
+            let w = if benign.contains(&i) { 0.0 } else { weight(&e.signal, p) };
             let Some(anchor) = e.anchor.as_deref().filter(|a| Some(*a) != skip && w > 0.0) else {
                 continue;
             };
@@ -540,6 +572,10 @@ pub struct LiveEpisodeWindow {
     search_ms: i64,
     locked: bool,
     tainted: bool,
+    /// 앱이 일하는 동안 사용자가 기다린다 ([`LiveEpisodeWindow::begin_wait`])
+    waiting: bool,
+    /// 지금의 기다림이 시작된 시각 ([`LiveEpisodeWindow::stalled_wait_ms`])
+    wait_since_ms: Option<i64>,
 }
 
 impl LiveEpisodeWindow {
@@ -567,6 +603,10 @@ impl LiveEpisodeWindow {
     /// 잠금 중에는 받지 않는다
     pub fn note_activity(&mut self, now_ms: i64) {
         if self.locked {
+            return;
+        }
+        if self.waiting {
+            self.last_pointer_active_ms = self.last_pointer_active_ms.max(now_ms);
             return;
         }
         let gap = now_ms - self.last_pointer_active_ms;
@@ -608,13 +648,48 @@ impl LiveEpisodeWindow {
         }
     }
 
-    /// 지금 에피소드의 실시간 판독 ([`FrictionBaselines::peek_live`]). 잠금 중에는 경보를 내지 않는다(Calm)
+    /// 지금 에피소드의 실시간 판독 ([`FrictionBaselines::peek_live`]). 잠금 · 기다림 중에는 경보를 내지 않는다(Calm)
     pub fn peek(&self, baselines: &FrictionBaselines, now_ms: i64, ghost_overrun_ms: u32, p: &BehaviorParams) -> LiveFrictionReading {
         let mut reading = baselines.peek_live(&self.cc, &self.screen, &self.episode, &self.probe(now_ms, ghost_overrun_ms), p);
-        if self.locked {
+        if self.locked || self.waiting {
             reading.stage = FrictionAlertStage::Calm;
         }
         reading
+    }
+
+    /// 앱이 일하는 동안(인코딩 · 렌더 · 설치 진행 막대) 사용자가 기다린다. 그동안의 활동(진행률을 들으려는 키 · 포인터)은 첫 동작
+    /// 전 탐색 시간에 넣지 않고, 실시간 판독은 순항(Calm)이다. 개인정보 잠금과 달리 사건은 지우지 않고 에피소드도 기록한다. 기다림을
+    /// 알아보는 것(진행 막대 · 바쁨 커서 · 작업 표시줄 진행률)은 부르는 쪽이 한다. 화면이 바뀌면 기다림도 끝난다
+    pub fn begin_wait(&mut self, now_ms: i64) {
+        self.note_activity(now_ms);
+        if !self.waiting {
+            self.wait_since_ms = Some(now_ms);
+        }
+        self.waiting = true;
+    }
+
+    /// 기다림이 끝났다: 이때부터 탐색 시계가 다시 간다 (기다린 시간은 넣지 않는다)
+    pub fn end_wait(&mut self, now_ms: i64) {
+        if self.waiting {
+            self.waiting = false;
+            self.wait_since_ms = None;
+            self.last_pointer_active_ms = self.last_pointer_active_ms.max(now_ms);
+        }
+    }
+
+    pub fn waiting(&self) -> bool {
+        self.waiting
+    }
+
+    /// 기다림이 멈췄나: 지금의 기다림이 `expected_ms`(이 걸음의 고스트 평균 구간 × 사용자 속도비 ρ_u)의 [`STALLED_WAIT_FACTOR`] 배와
+    /// [`STALLED_WAIT_MIN_MS`] 를 모두 넘었으면 기다린 시간. 서드파티 쿠키가 막혀 빈 내장 인증창의 스피너처럼 앱이 소리 없이 멈추면
+    /// 사용자는 끝없이 기다리고, 기다림 중 판독은 순항(Calm)이라 경보도 없다. 판독은 그대로 둔다(사용자의 마찰이 아니다): 부르는 쪽은
+    /// 경보 대신 사실(응답 지연 · 우회로)을 알린다. 기다리지 않으면 None
+    pub fn stalled_wait_ms(&self, now_ms: i64, expected_ms: u32) -> Option<u32> {
+        let since = self.wait_since_ms.filter(|_| self.waiting)?;
+        let waited = now_ms - since;
+        let bound = ((f64::from(expected_ms) * STALLED_WAIT_FACTOR).round() as i64).max(STALLED_WAIT_MIN_MS);
+        (waited >= bound).then(|| waited.clamp(0, i64::from(u32::MAX)) as u32)
     }
 
     /// 키보드 Tab/화살표·UIA 포커스·단일 스위치 입력 등 비포인터 활성 신호를 기록해 AFK 오판을 막는다 (Phase 7 Part 1).
@@ -638,7 +713,7 @@ impl LiveEpisodeWindow {
             ghost_overrun_ms: ghost_overrun_ms.saturating_sub(grace),
         };
         let mut reading = baselines.peek_live(&self.cc, &self.screen, &self.episode, &probe, p);
-        if self.locked {
+        if self.locked || self.waiting {
             reading.stage = FrictionAlertStage::Calm;
         }
         reading
@@ -700,6 +775,8 @@ impl LiveEpisodeWindow {
         self.last_pointer_active_ms = now_ms;
         self.acted_on_screen = false;
         self.search_ms = 0;
+        self.waiting = false;
+        self.wait_since_ms = None;
         // 잠금 중에 시작한 에피소드도 잠금을 걸친다
         self.tainted = self.locked;
     }
@@ -715,6 +792,11 @@ fn wipe_events(events: &mut Vec<Event>) {
     events.clear();
 }
 
+/// 기다림이 고스트 걸음(× 사용자 속도비)의 이 배를 넘으면 멈춘 기다림이다 ([`LiveEpisodeWindow::stalled_wait_ms`])
+pub const STALLED_WAIT_FACTOR: f64 = 3.0;
+/// 멈춘 기다림으로 보는 가장 짧은 기다림 (ms)
+pub const STALLED_WAIT_MIN_MS: i64 = 20_000;
+
 /// Phase 7 Part 3: Calm Compass 독해 여유 시간(글자당 120 ms).
 pub const READING_MS_PER_CHAR: u32 = 120;
 
@@ -726,6 +808,9 @@ pub fn reading_grace_ms(visible_chars: usize) -> u32 {
 /// Phase 4 Part 3: 화면·장면 전환 직후 1-Hop 역추적 관찰 창(8초)과 감쇠 계수(0.85).
 pub const CROSS_BOUNDARY_BOUNCE_WINDOW_MS: i64 = 8_000;
 pub const CROSS_BOUNDARY_HOP_DECAY: f64 = 0.85;
+/// 보고 돌아오기(PeekAndReturn)의 최대 길이: 다른 곳을 보고 이 안에 되돌아와야 탐색으로 본다 (analytic 의
+/// `PostPickContext::is_benign_peek_and_return` 의 8초, 화면 전환 1-hop 창과 같은 값)
+pub const PEEK_RETURN_MAX_MS: i64 = CROSS_BOUNDARY_BOUNCE_WINDOW_MS;
 
 /// 비DOM(무확장 UIA · 데스크톱 앱 · 인게임 배지) 범용 선택-마찰 교차 분류 (Phase 4 Part 3).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -920,6 +1005,32 @@ mod tests {
     }
 
     #[test]
+    fn a_benign_peek_and_return_is_exploration_not_friction() {
+        let p = BehaviorParams::default();
+        // two detail looks, each closed within 8 s, then the list goes on (engaged, submitted): no friction
+        let peeks = Episode {
+            events: vec![
+                at(0, Signal::Picked, "#1"),
+                at(700, Signal::Hovered, "#2"),
+                at(3_200, Signal::Backtracked, "#2"),
+                at(4_000, Signal::Hovered, "#3"),
+                at(6_500, Signal::Backtracked, "#3"),
+                at(7_200, Signal::Engaged, "#1"),
+                at(8_000, Signal::Submitted, "#1"),
+            ],
+        };
+        assert_eq!(peeks.friction(&p), 0.0);
+        assert_eq!(peeks.bottleneck_focus(&p), None);
+        // a peek where the user fought the target, one that never comes back to work, and one longer than 8 s still count
+        let fought = Episode { events: vec![at(0, Signal::Hovered, "#2"), at(1_000, Signal::Retried, "#2"), at(2_000, Signal::Backtracked, "#2"), at(2_500, Signal::Engaged, "#1")] };
+        assert!(fought.friction(&p) >= p.retried + p.backtracked + p.hovered - 1e-9);
+        let stuck = Episode { events: vec![at(0, Signal::Hovered, "#2"), at(2_000, Signal::Backtracked, "#2")] };
+        assert_eq!(stuck.friction(&p), p.hovered + p.backtracked);
+        let long = Episode { events: vec![at(0, Signal::Hovered, "#2"), at(9_000, Signal::Backtracked, "#2"), at(9_500, Signal::Engaged, "#1")] };
+        assert_eq!(long.friction(&p), p.hovered + p.backtracked);
+    }
+
+    #[test]
     fn pf01_peek_live_leaves_the_ledger_untouched_and_matches_decide() {
         let p = BehaviorParams::default();
         let mut b = FrictionBaselines::default();
@@ -953,6 +1064,71 @@ mod tests {
         let (live_rz, decided_rz) = (first.region.unwrap().z.unwrap(), decided.region.unwrap().z.unwrap());
         assert!((live_rz - decided_rz).abs() < 1e-12);
         assert_eq!((first.committed_friction, first.effective_friction), (decided.friction, decided.friction), "가상 탐색이 없으면 같다");
+    }
+
+    #[test]
+    fn polling_a_progress_dialog_while_the_app_works_is_waiting_not_searching() {
+        let p = BehaviorParams::default();
+        let mut b = FrictionBaselines::default();
+        peers(&mut b, "editor.exe", 12, &p);
+        // a 95 s export: the progress dialog is a screen of its own, the user presses a key every 5 s to hear the percentage
+        let poll = |w: &mut LiveEpisodeWindow| {
+            let mut worst = FrictionAlertStage::Calm;
+            for t in (5_000..=95_000).step_by(5_000) {
+                w.note_non_pointer_activity(t);
+                let s = w.peek(&b, t, 0, &p).stage;
+                if s != FrictionAlertStage::Calm {
+                    worst = s;
+                }
+            }
+            worst
+        };
+        let mut before = LiveEpisodeWindow::new("editor.exe", "0xexport-progress", 0);
+        assert_eq!(poll(&mut before), FrictionAlertStage::CoachReady, "unmarked, the wait reads as a search");
+        let mut w = LiveEpisodeWindow::new("editor.exe", "0xexport-progress", 0);
+        w.begin_wait(0);
+        assert!(w.waiting());
+        assert_eq!(poll(&mut w), FrictionAlertStage::Calm);
+        assert_eq!(w.active_unacted_search_ms(), 0);
+        // events still land (the episode is recorded), and the clock runs again once the work is done
+        assert!(w.push_filtered(at(96_000, Signal::Engaged, "#1"), false));
+        w.end_wait(97_000);
+        w.note_non_pointer_activity(99_000);
+        assert!(!w.waiting() && w.recordable() && w.events().len() == 1);
+        // a new screen ends the wait
+        w.begin_wait(100_000);
+        let _ = w.flush_completed("0xeditor", 101_000);
+        assert!(!w.waiting());
+    }
+
+    #[test]
+    fn a_wait_far_past_the_ghost_pace_is_stalled_but_still_calm() {
+        let p = BehaviorParams::default();
+        let mut b = FrictionBaselines::default();
+        peers(&mut b, "shop.example", 12, &p);
+        // the pacemakers take 9 s on the card-check step; this user runs at 2.4 x, so 21.6 s is expected
+        let expected = 21_600;
+        let mut w = LiveEpisodeWindow::new("shop.example", "0xcheckout", 0);
+        assert!(w.push_filtered(at(1_000, Signal::Submitted, "#pay"), false));
+        assert_eq!(w.stalled_wait_ms(5_000, expected), None, "not waiting");
+        // the embedded frame's spinner: the host marks the wait every frame it sees the spinner
+        w.begin_wait(2_000);
+        for t in (2_500..=60_000).step_by(500) {
+            w.begin_wait(t);
+            assert_eq!(w.stalled_wait_ms(t, expected), None, "{t}: before 3 x the paced ghost");
+        }
+        assert_eq!(w.stalled_wait_ms(2_000 + 64_800, expected), Some(64_800));
+        assert_eq!(w.peek(&b, 2_000 + 64_800, 0, &p).stage, FrictionAlertStage::Calm, "the user is not at fault");
+        // a short expected step still waits at least the floor
+        assert_eq!(w.stalled_wait_ms(2_000 + 19_999, 1_000), None);
+        assert_eq!(w.stalled_wait_ms(2_000 + 20_000, 1_000), Some(20_000));
+        // the frame loaded: the wait ends and the stall clock with it; a new wait starts from zero
+        w.end_wait(70_000);
+        assert_eq!(w.stalled_wait_ms(200_000, expected), None);
+        w.begin_wait(80_000);
+        assert_eq!(w.stalled_wait_ms(100_000, expected), None);
+        let _ = w.flush_completed("0xreceipt", 101_000);
+        assert_eq!(w.stalled_wait_ms(500_000, expected), None, "a new screen ends the wait");
     }
 
     #[test]

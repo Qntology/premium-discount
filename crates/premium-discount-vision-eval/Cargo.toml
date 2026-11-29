@@ -1,5 +1,5 @@
 [package]
-name = "pd-vision-eval"
+name = "premium-discount-vision-eval"
 description = "Cross-ecosystem vision evaluation runner evaluating louis-vision (lv-screen, lv-doc, lv-spatial) with premium-discount-eval"
 workspace = "../../apps"
 version = "0.1.0"
@@ -23,6 +23,18 @@ sha2.workspace = true
 premium-discount-eval = { workspace = true, features = ["hygiene"] }
 premium-discount-sds.workspace = true
 premium-discount-nav.workspace = true
+# blind_world (contracts/blind_nav_v1.json): reduces, ghosts, portfolios, half-lives, table cells
+premium-discount-verdict.workspace = true
+premium-discount-nms.workspace = true
+# Wave P (desktop programs): cc folding, OS surfaces, click coordinates, overlay placement, focus theft
+premium-discount-schema.workspace = true
+premium-discount-window.workspace = true
+# Wave U (information-dense web): multilingual funnel query negation, superseding records
+premium-discount-analytic.workspace = true
+premium-discount-relay.workspace = true
+# Wave V (desktop sidecar): the cross-app coordinator and the audit flush guard
+lv-router.workspace = true
+lv-sds.workspace = true
 lv-core.workspace = true
 lv-screen.workspace = true
 lv-doc.workspace = true
