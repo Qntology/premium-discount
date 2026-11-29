@@ -8,7 +8,8 @@
 //! 2. the live peek and the committed decision read the same z (`|peek_live_z − committed_z| < 1e-12`);
 //! 3. no flat tie is assigned;
 //! 4. an optical / format rejection never becomes a prejudice deduction;
-//! 5. a drift (`|drift_z| ≥ 2`) shrinks the effective half-life (never below the floor, never above the base);
+//! 5. a drift (`|drift_z| ≥ 2`, or the line's own lower trigger) shrinks the effective half-life (never below the floor,
+//!    never above the base; a fast control track declares its own floor);
 //! 6. a perforation that opened more than the budget (0.65) fell back to one full pass;
 //! 7. no ground-truth / reference provenance on a control path, no uncatalogued axis write;
 //! 8. no statistics shared across recipes or across perforated (`+perf`) and canonical scopes.
@@ -16,6 +17,8 @@
 //! Model-free, `wasm32-unknown-unknown` clean, no scenario literals.
 
 use serde::{Deserialize, Serialize};
+
+use crate::rule::SdMode;
 
 /// A ledger dialect
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -47,6 +50,21 @@ impl SdsDialect {
     pub fn from_recipe(recipe: &str) -> Option<SdsDialect> {
         SdsDialect::ALL.into_iter().find(|d| d.recipe() == recipe)
     }
+
+    /// The dispersion its z-scores use: the score ledgers keep sample variance (Welford), the faceted peer pools
+    /// judge against a population of peers, and the audit chain keeps no dispersion at all
+    pub fn expected_sd_mode(self) -> Option<SdMode> {
+        match self {
+            SdsDialect::ZenaSdsV1 | SdsDialect::LogisSdsV3 => Some(SdMode::Sample),
+            SdsDialect::SandboxFacetedV2 => Some(SdMode::Population),
+            SdsDialect::LvSdsAudit => None,
+        }
+    }
+}
+
+/// Whether a dialect's statistic was computed with the dispersion it is supposed to use
+pub fn sd_mode_matches(dialect: SdsDialect, used: SdMode) -> bool {
+    dialect.expected_sd_mode() == Some(used)
 }
 
 /// Suffix of a perforated (local, approximate) scope; canonical scopes never carry it
@@ -105,6 +123,14 @@ pub struct SdsTraceLineV1 {
     /// The mode of the input that asked (`"+perf"` for a perforated input, `""` for canonical); None when unknown
     #[serde(default)]
     pub input_mode: Option<String>,
+    /// The shortest half-life this line's track may shrink to (ms). None: [`MIN_DRIFT_HALF_LIFE_MS`] (capped at the
+    /// base). A fast control track (a gait base of 800 ms) declares its own; zero, negative or non-finite is a violation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_half_life_floor_ms: Option<f64>,
+    /// The `|drift_z|` from which this line's track shrinks (fast tracks use the engine's 1.5). Only a stricter (lower)
+    /// trigger than [`DRIFT_Z_TRIGGER`] is honoured. None: [`DRIFT_Z_TRIGGER`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub drift_trigger_z: Option<f64>,
 }
 
 /// The eight invariants, in order
@@ -166,12 +192,23 @@ pub fn verify_sds_trace_stream(lines: &[SdsTraceLineV1]) -> SdsInvariantReport {
             r.flag(3, l.seq);
         }
         // 5. a drift shrinks the half-life, within [floor, base]
-        if l.drift_z.is_finite() && l.drift_z.abs() >= DRIFT_Z_TRIGGER {
+        let trigger = l.drift_trigger_z.filter(|t| t.is_finite() && *t > 0.0).map_or(DRIFT_Z_TRIGGER, |t| t.min(DRIFT_Z_TRIGGER));
+        if l.drift_z.is_finite() && l.drift_z.abs() >= trigger {
             if let Some(h) = l.effective_half_life_ms {
                 let base = l.base_half_life_ms.unwrap_or(DEFAULT_BASE_HALF_LIFE_MS);
-                let floor = MIN_DRIFT_HALF_LIFE_MS.min(base);
-                let shrunk = if l.drift_z.abs() > DRIFT_Z_TRIGGER && base > floor { h < base } else { h <= base };
-                if !h.is_finite() || h < floor || !shrunk {
+                let floor = match l.min_half_life_floor_ms {
+                    None => Some(MIN_DRIFT_HALF_LIFE_MS.min(base)),
+                    Some(f) if f.is_finite() && f > 0.0 => Some(f.min(base)),
+                    Some(_) => None,
+                };
+                let bad = match floor {
+                    None => true,
+                    Some(floor) => {
+                        let shrunk = if l.drift_z.abs() > trigger && base > floor { h < base } else { h <= base };
+                        !h.is_finite() || h < floor || !shrunk
+                    }
+                };
+                if bad {
                     r.flag(4, l.seq);
                 }
             }
@@ -275,7 +312,47 @@ mod tests {
             prejudice_deducted: false,
             uncatalogued_axis_writes: 0,
             input_mode: None,
+            min_half_life_floor_ms: None,
+            drift_trigger_z: None,
         }
+    }
+
+    #[test]
+    fn a_fast_control_track_shrinks_within_its_own_floor() {
+        let gait = |z: f64, h: f64, floor: Option<f64>| SdsTraceLineV1 {
+            drift_z: z,
+            effective_half_life_ms: Some(h),
+            base_half_life_ms: Some(800.0),
+            min_half_life_floor_ms: floor,
+            drift_trigger_z: Some(1.5),
+            ..line(0, SdsDialect::SandboxFacetedV2)
+        };
+        // the 800 ms gait track compressed to 8 ms is within its own floor
+        assert!(verify_sds_trace_stream(&[gait(9.0, 8.0, Some(8.0))]).clean());
+        // without a declared floor the 2-day rule caps the floor at the base, so nothing could shrink: a violation
+        assert_eq!(verify_sds_trace_stream(&[gait(9.0, 8.0, None)]).violations[4], 1);
+        // below the declared floor, a zero floor, a NaN floor: violations
+        for l in [gait(9.0, 4.0, Some(8.0)), gait(9.0, 8.0, Some(0.0)), gait(9.0, 8.0, Some(f64::NAN))] {
+            assert_eq!(verify_sds_trace_stream(&[l]).violations[4], 1);
+        }
+        // the declared 1.5 trigger is checked: a 1.8 drift that did not shrink is caught, which the default 2.0 misses
+        assert_eq!(verify_sds_trace_stream(&[gait(1.8, 800.0, Some(8.0))]).violations[4], 1);
+        let lax = SdsTraceLineV1 { drift_trigger_z: Some(5.0), ..gait(3.0, 800.0, Some(8.0)) };
+        assert_eq!(verify_sds_trace_stream(&[lax]).violations[4], 1, "a laxer trigger than 2.0 is not honoured");
+        // old lines without the new fields read as before
+        let mut obj = serde_json::to_value(line(1, SdsDialect::ZenaSdsV1)).unwrap().as_object().unwrap().clone();
+        obj.remove("min_half_life_floor_ms");
+        obj.remove("drift_trigger_z");
+        let back: SdsTraceLineV1 = serde_json::from_value(serde_json::Value::Object(obj)).unwrap();
+        assert_eq!((back.min_half_life_floor_ms, back.drift_trigger_z), (None, None));
+    }
+
+    #[test]
+    fn each_dialect_names_its_dispersion() {
+        assert!(sd_mode_matches(SdsDialect::ZenaSdsV1, SdMode::Sample));
+        assert!(sd_mode_matches(SdsDialect::SandboxFacetedV2, SdMode::Population));
+        assert!(!sd_mode_matches(SdsDialect::SandboxFacetedV2, SdMode::Sample));
+        assert_eq!(SdsDialect::LvSdsAudit.expected_sd_mode(), None);
     }
 
     #[test]

@@ -25,6 +25,8 @@
 //! [`supersede_sync`] 가 가린다(같은 `to` · 내 글 · 로그인 · 둘 다 stored). 대체된 남의 옛 글은 [`QuarantineLedger`] 에 로컬로만
 //! 격리하고, 대체한 새 글이 무너지면(전역 discount 등) 스스로 복권한다.
 
+pub mod veto;
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use premium_discount_nms::embed::{cosine, TextEmbedder};

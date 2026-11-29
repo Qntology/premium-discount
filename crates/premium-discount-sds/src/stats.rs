@@ -4,6 +4,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 
+use crate::chain::ConditionalChainStat;
 use crate::moments::Moments;
 use serde::{Deserialize, Serialize};
 
@@ -395,6 +396,9 @@ pub struct ScopeStat {
     /// Log-normal shrinkage scale calibrations keyed by axis.
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub calibration: HashMap<String, CalibrationStat>,
+    /// Conditional multi-stage chains keyed by chain name (absent from older files; an older reader drops it on rewrite).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub chains: BTreeMap<String, ConditionalChainStat>,
     /// Last observation time (Unix ms).
     #[serde(default)]
     pub updated_ms: i64,
@@ -424,6 +428,9 @@ impl ScopeStat {
         for (k, v) in other.calibration {
             self.calibration.entry(k).or_default().merge_from(&v, ring);
         }
+        for (k, v) in other.chains {
+            self.chains.entry(k).or_default().merge_from(&v);
+        }
         self.updated_ms = self.updated_ms.max(other.updated_ms);
     }
 
@@ -435,6 +442,7 @@ impl ScopeStat {
             && self.transition.is_empty()
             && self.gates.is_empty()
             && self.calibration.is_empty()
+            && self.chains.values().all(ConditionalChainStat::is_empty)
     }
 
     /// Observation count used to rank scopes when a ledger must shed some.
@@ -446,6 +454,7 @@ impl ScopeStat {
             + self.transition.values().sum::<u64>()
             + self.gates.values().map(|g| g.evaluated).sum::<u64>()
             + self.calibration.values().map(|c| c.0.n).sum::<u64>()
+            + self.chains.values().map(|c| c.runs).sum::<u64>()
     }
 
     /// Re-applies a (changed) ring length to every ring in this scope.

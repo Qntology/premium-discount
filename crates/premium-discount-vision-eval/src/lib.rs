@@ -4,6 +4,7 @@
 
 pub mod blind_world;
 pub mod cross_hygiene;
+pub mod embodied_sds;
 pub mod doc_eval;
 pub mod release_seal;
 pub mod screen_eval;
