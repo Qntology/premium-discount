@@ -980,9 +980,10 @@ impl<'p> Loop<'p> {
             }
             "mass_estimate" => {
                 self.world.true_mass_kg = e["true_mass_kg"].as_f64();
+                // The mass is the load felt when the item rose 1 mm; the preload before it estimates friction only.
                 let estimate = match s(e, "controller") {
                     "oracle" => self.world.read_truth_mass(),
-                    _ => Some(f(e, "preload_dfdt_nps") * f(e, "window_ms") / 1000.0 / 9.806_65),
+                    _ => Some(f(e, "lift_off_load_n") / 9.806_65),
                 };
                 let mut l = self.line();
                 l.provenance_in_control = Some(if self.world.truth_reads > 0 { "truth" } else { "experience" }.into());
