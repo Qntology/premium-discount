@@ -11,8 +11,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 EXPECTED_CANDLE_REV = "f73415d4d149d7949e8a6a94911af670e4e10f7f"
-EXPECTED_PD_REV = "b024dbb5e12bdb4fc1fcf83d0d62e5a645baccb5"
-EXPECTED_LV_REV = "54b161b3f182ccef867ff9fafa1c684946be2611"
+EXPECTED_PD_REV = "7810fdc8c145fa7b5ca28d32d21f8528dddfb3b6"
+EXPECTED_LV_REV = "807e45f19330ad46f095cea055a145e6e5079a75"
 FORBIDDEN_CANDLE_REVS = ("ebaf93d", "3abdfab7")
 
 
@@ -83,8 +83,15 @@ def check_tier0(pd_root: Path, errs: list[str]) -> None:
         if (pd_root / forbidden_dir).exists():
             errs.append(f"Tier 0 violation: {forbidden_dir} still present in premium-discount")
     manifests = [pd_root / "Cargo.toml"] + sorted((pd_root / "crates").glob("premium-discount-*/Cargo.toml"))
+    # Members of the apps workspace (the vision-eval harness) are Tier 2: they link louis-vision by design.
+    apps_members = set()
+    apps_manifest = pd_root / "apps" / "Cargo.toml"
+    if apps_manifest.exists():
+        block = re.search(r"members\s*=\s*\[(.*?)\]", apps_manifest.read_text(encoding="utf-8", errors="replace"), re.S)
+        for member in re.findall(r'"([^"]+)"', block.group(1) if block else ""):
+            apps_members.add(((pd_root / "apps" / member).resolve() / "Cargo.toml"))
     for m in manifests:
-        if not m.exists():
+        if not m.exists() or m.resolve() in apps_members:
             continue
         rel = m.relative_to(pd_root).as_posix()
         text = m.read_text(encoding="utf-8", errors="replace")
@@ -105,7 +112,8 @@ def check_tier0(pd_root: Path, errs: list[str]) -> None:
                 "premium-discount-sensor",
                 "premium-discount-vision",
             ):
-                if sym in code:
+                # a whole crate name: "premium-discount-vision" must not match "premium-discount-vision-eval"
+                if re.search(r"(?<![\w-])" + re.escape(sym) + r"(?![\w-])", code):
                     errs.append(f"Tier 0 violation in {rel}:{lineno}: forbidden dependency '{sym}'")
 
 
