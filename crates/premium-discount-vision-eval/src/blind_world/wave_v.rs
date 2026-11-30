@@ -643,11 +643,13 @@ pub fn bn_176(ctx: &Ctx) -> CaseOutcome {
     // a tier-2 script page that also asks for crop escalation: measured, the 4B-only vocabulary would break the script
     let escalated_ru = select_cascade_step(false, true, true);
     out.metric("tier2_script_escalated_to_4b", f64::from(u8::from(escalated_ru == CascadeStep::Step3Heavy4B)));
-    out.check("pm_p8_min_obs_abstain", nav_cold_start(&mut sink, "W27-new-device"), "nav cold start");
-    out.host(
-        "louis-vision 결함: select_cascade_step 이 crop 승격(needs_crop_escalation)을 2층 문자(ru · uk · th · hi · el · he)보다 먼저 봐 4B 로 보낸다 (ru · th 4B 오진입)",
-        "louis-vision lv-core qwen35.rs (재고정 회차)",
+    // Fixed in louis-vision and picked up by the re-pin: the tier-2 script is checked before crop escalation.
+    out.check(
+        "tier2_script_held_on_2b_under_crop_escalation",
+        escalated_ru == CascadeStep::Step2Base2B,
+        format!("ru · th asking for crop escalation → {escalated_ru:?}"),
     );
+    out.check("pm_p8_min_obs_abstain", nav_cold_start(&mut sink, "W27-new-device"), "nav cold start");
     out.host("louis-vision 결함: 장치 환경 변수(LV_DEVICE · LV_GPU …)를 부를 때마다 다시 읽는다 (OnceLock 캐시 없음)", "louis-vision lv-core device.rs (재고정 회차)");
     out.host("유휴 비전을 CostBook 기준 PurgeScope::Phase 로 먼저 내린 뒤 정밀도를 고른다 (피크 4,306 MiB)", "premium-discount apps/core residency.rs · louis-vision lv-core");
     finish(out, sink)

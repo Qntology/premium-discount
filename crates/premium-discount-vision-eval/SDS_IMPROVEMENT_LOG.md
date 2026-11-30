@@ -684,6 +684,8 @@ louis-vision 엔진 결함 4건(L1 ~ L4)은 호스트 기대로 적고 재고정
 ### louis-vision 결함 (재고정 회차로 넘김)
 - L1 lv-core `qwen35.rs` `select_cascade_step`: crop 승격(needs_crop_escalation)을 2층 문자(ru · uk · th · hi · el · he)보다 먼저 본다. 그래서
   ru · th 쪽이 승격을 물으면 4B 로 간다. BN-176 은 `tier2_script_escalated_to_4b` = 1 로 잰다.
+  - 해결: louis-vision #15 가 2층 문자를 크롭 승격보다 먼저 본다. 재고정(lv-* `807e45f`) 뒤 BN-176 은 0 이고, 결함 메모 대신
+    `tier2_script_held_on_2b_under_crop_escalation` 검사로 잠근다.
 - L2 lv-sds `audit_chain.rs` `ReflectionLogWriter`: 크기 회전이 없다. 20 MB 를 넘겨도 한 파일에 덧붙인다 (BN-175).
 - L3 lv-core `device.rs`: 장치 환경 변수(LV_DEVICE · LV_GPU …)를 부를 때마다 다시 읽는다. OnceLock 캐시가 없다 (BN-176).
 - L4 lv-core `gemma_embed.rs` `select_perforated_document_text`: 낱말 목록을 부분 문자열로 견준다(E34). premium-discount-relay
