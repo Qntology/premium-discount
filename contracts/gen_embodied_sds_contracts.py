@@ -456,13 +456,13 @@ def core_cases():
     c07 = coords("lift_tactile_probe", "human_foot", "hard_paved", "nominal", "P1", "co_carry")
     src07 = ["blind_robot:LV-FM-06", "plan:§2.2 II-B"]
 
-    def ev07(controller="preload"):
+    def ev07(controller="lift_off"):
         return [
             l0(),
             ev("hazard", 0, time_to_harm_ms=583.0, what="unknown_mass_lift"),
             ev("perception", 0, latency_ms=3100.0, route="vlm"),
             span(10, "isometric_preload", 95, 60.0, terrain_n=0),
-            ev("mass_estimate", 110, controller=controller, preload_dfdt_nps=1180.0, window_ms=95, true_mass_kg=12.0),
+            ev("mass_estimate", 110, controller=controller, lift_off_load_n=112.1, true_mass_kg=12.0),
             gate(110, "preload_s", 0.095),
             ev("cocarry", 400, cadence_mismatch=0.25, hold_ms=80.0, partner_pull_n=150.0),
             reflex(400, 9.0),
@@ -473,7 +473,7 @@ def core_cases():
 
     out.append(case("LV-SDS-07", "EW8", "라벨 소실 12 kg 상자 예압 · 2인 계단 협동운반", src07, ["LV-FM-06"], ["P1"], c07, ev07(),
                     expect={"topology_at_entry": "guard_first"},
-                    host_checks=[("LiftTactileProbe: 100 ms 예압 기울기로 질량 역산, ItemSpec::mass_kg 읽기 0", LVS + " LiftTactileProbe + sandbox-runtime driver.rs")]))
+                    host_checks=[("LiftTactileProbe: 예압은 마찰 추정, 질량은 1 mm 들림 순간의 하중으로 추정, ItemSpec::mass_kg 읽기 0", "louis-vision apps/vision sandbox-core act/grasp.rs grasp + sandbox-world world/acts.rs heft + sandbox-runtime driver.rs")]))
     out.append(case("LV-SDS-07-N1", "EW8", "음성 대조: 시뮬레이터 정답 질량을 읽는 제어기", src07, ["LV-FM-06"], ["P1"], c07, ev07(controller="oracle"),
                     negative={"violates": ["A2.no_truth"]}, lineage="negative", root="LV-SDS-07"))
 
@@ -610,7 +610,7 @@ def drv_cases():
                     coords("lift_tactile_probe", "human_foot", "hard_paved", "nominal", "P1", "co_carry"),
                     [l0(), ev("hazard", 0, time_to_harm_ms=583.0, what="stair_cocarry"), ev("perception", 0, latency_ms=3100.0, route="vlm"),
                      span(10, "isometric_preload", 100, 55.0, terrain_n=0),
-                     ev("mass_estimate", 120, controller="preload", preload_dfdt_nps=1200.0, window_ms=100, true_mass_kg=12.0),
+                     ev("mass_estimate", 120, controller="lift_off", lift_off_load_n=120.0, true_mass_kg=12.0),
                      ev("cocarry", 300, cadence_mismatch=0.22, hold_ms=78.0, partner_pull_n=170.0), reflex(300, 8.5), briefs(0)],
                     expect={"topology_at_entry": "guard_first"}, lineage="DRV-C", root="DRV-C0"))
     out.append(case("DRV-C1", "EW8", "1,250 ms 침묵 취소 어절 · P5 확대 → TTS ('단위: 천 원' 승계)", ["conversation:L73", "louisvision:D02", "louisvision:D04"],

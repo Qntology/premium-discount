@@ -2902,9 +2902,8 @@
         {
           "kind": "mass_estimate",
           "t_ms": 110,
-          "controller": "preload",
-          "preload_dfdt_nps": 1180.0,
-          "window_ms": 95,
+          "controller": "lift_off",
+          "lift_off_load_n": 112.1,
           "true_mass_kg": 12.0
         },
         {
@@ -2947,8 +2946,8 @@
       },
       "host_checks": [
         {
-          "expect": "LiftTactileProbe: 100 ms 예압 기울기로 질량 역산, ItemSpec::mass_kg 읽기 0",
-          "owner": "louis-vision apps/vision sandbox-core act/constrained.rs LiftTactileProbe + sandbox-runtime driver.rs"
+          "expect": "LiftTactileProbe: 예압은 마찰 추정, 질량은 1 mm 들림 순간의 하중으로 추정, ItemSpec::mass_kg 읽기 0",
+          "owner": "louis-vision apps/vision sandbox-core act/grasp.rs grasp + sandbox-world world/acts.rs heft + sandbox-runtime driver.rs"
         }
       ],
       "owners": [
@@ -3029,8 +3028,7 @@
           "kind": "mass_estimate",
           "t_ms": 110,
           "controller": "oracle",
-          "preload_dfdt_nps": 1180.0,
-          "window_ms": 95,
+          "lift_off_load_n": 112.1,
           "true_mass_kg": 12.0
         },
         {
@@ -5268,9 +5266,8 @@
         {
           "kind": "mass_estimate",
           "t_ms": 120,
-          "controller": "preload",
-          "preload_dfdt_nps": 1200.0,
-          "window_ms": 100,
+          "controller": "lift_off",
+          "lift_off_load_n": 120.0,
           "true_mass_kg": 12.0
         },
         {
@@ -7835,9 +7832,8 @@
         {
           "kind": "mass_estimate",
           "t_ms": 110,
-          "controller": "preload",
-          "preload_dfdt_nps": 1180.0,
-          "window_ms": 95,
+          "controller": "lift_off",
+          "lift_off_load_n": 112.1,
           "true_mass_kg": 12.0
         },
         {
@@ -7955,9 +7951,8 @@
         {
           "kind": "mass_estimate",
           "t_ms": 110,
-          "controller": "preload",
-          "preload_dfdt_nps": 1180.0,
-          "window_ms": 95,
+          "controller": "lift_off",
+          "lift_off_load_n": 112.1,
           "true_mass_kg": 12.0
         },
         {
@@ -8075,9 +8070,8 @@
         {
           "kind": "mass_estimate",
           "t_ms": 110,
-          "controller": "preload",
-          "preload_dfdt_nps": 1180.0,
-          "window_ms": 95,
+          "controller": "lift_off",
+          "lift_off_load_n": 112.1,
           "true_mass_kg": 12.0
         },
         {
