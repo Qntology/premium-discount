@@ -192,6 +192,44 @@ impl ConditionalChainStat {
     pub fn is_empty(&self) -> bool {
         self.runs == 0 && self.transitions.is_empty()
     }
+
+    /// Log-survival hazard attribution along `path`: `w_m = -ln(S_m) / sum_j(-ln(S_j))`.
+    /// Returns `None` if any transition on `path` has not been attempted; returns zero weights
+    /// across all stages if every stage survives with probability `1.0`.
+    pub fn log_survival_hazard_weights(&self, path: &[(u8, u8, ContextCarryMask)]) -> Option<Vec<StageHazardWeight>> {
+        if path.is_empty() {
+            return Some(Vec::new());
+        }
+        let mut raw = Vec::with_capacity(path.len());
+        let mut total_h = 0.0f64;
+        for &(from_layer, to_layer, carry) in path {
+            let s = self.conditional_prob(from_layer, to_layer, carry)?.clamp(1e-12, 1.0);
+            let h = if (s - 1.0).abs() <= 1e-15 { 0.0 } else { -s.ln() };
+            total_h += h;
+            raw.push((from_layer, to_layer, s, h));
+        }
+        Some(
+            raw.into_iter()
+                .map(|(from_layer, to_layer, survival_prob, neg_log_survival)| StageHazardWeight {
+                    from_layer,
+                    to_layer,
+                    survival_prob,
+                    neg_log_survival,
+                    weight: if total_h > 0.0 { neg_log_survival / total_h } else { 0.0 },
+                })
+                .collect(),
+        )
+    }
+}
+
+/// Proportional hazard weight assigned to one stage via `-ln(S_m)`.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct StageHazardWeight {
+    pub from_layer: u8,
+    pub to_layer: u8,
+    pub survival_prob: f64,
+    pub neg_log_survival: f64,
+    pub weight: f64,
 }
 
 /// Completion of `k` stages with per-stage probability `p` and `traps` stages that pass only `trap_p` of the time
@@ -308,5 +346,25 @@ mod tests {
         assert!((chain_completion(0.85, 5, 0, 0.40) - 0.4437).abs() < 1e-4);
         assert!((chain_completion(0.85, 5, 1, 0.40) - 0.2088).abs() < 1e-4);
         assert!((chain_completion(0.85, 5, 2, 0.40) - 0.0983).abs() < 1e-4);
+    }
+
+    #[test]
+    fn log_survival_hazard_weights_attribute_root_bottlenecks_and_sum_to_one() {
+        let mut stat = ConditionalChainStat::default();
+        let c = ContextCarryMask(SLOT);
+        // Transition 1->2 survives 1/2 of attempts, transition 2->3 survives 1/4 of attempts -> -ln(0.5) : -ln(0.25) = 1 : 2
+        stat.transitions.insert(transition_key(1, 2, c), (4, 2));
+        stat.transitions.insert(transition_key(2, 3, c), (4, 1));
+        let w = stat.log_survival_hazard_weights(&[(1, 2, c), (2, 3, c)]).unwrap();
+        assert_eq!(w.len(), 2);
+        assert!((w[0].weight - 1.0 / 3.0).abs() < 1e-12);
+        assert!((w[1].weight - 2.0 / 3.0).abs() < 1e-12);
+        assert!(((w[0].weight + w[1].weight) - 1.0).abs() < 1e-12);
+
+        stat.transitions.insert(transition_key(3, 4, c), (4, 4));
+        stat.transitions.insert(transition_key(4, 5, c), (4, 4));
+        let clean = stat.log_survival_hazard_weights(&[(3, 4, c), (4, 5, c)]).unwrap();
+        assert!(clean.iter().all(|s| s.weight == 0.0));
+        assert!(stat.log_survival_hazard_weights(&[(1, 2, c), (9, 10, c)]).is_none());
     }
 }

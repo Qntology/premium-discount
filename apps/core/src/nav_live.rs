@@ -11,12 +11,12 @@ use lv_screen::{PerforationPolicy, ScreenConfig};
 use lv_screen::sensor::{extract_rois, LogLumSensor, PurgableSensor};
 use lv_screen::ScreenGeometry;
 use premium_discount_nav::{
-    evaluate_privacy, merge, FrameContext, Numbered, PrivacyProbeInput, PrivacyShield, Rect,
-    Region, Role, Source, StickyConfig, StickyNumberer, MERGE_IOU,
+    evaluate_privacy, listening_adjusted_ms_with_pace, merge, DigitalOverloadTracker, FrameContext, Numbered,
+    PrivacyProbeInput, PrivacyShield, Rect, Region, Role, Source, SpeechPaceProfile, StickyConfig, StickyNumberer, MERGE_IOU,
 };
 use premium_discount_verdict::Tier;
 use premium_discount_window::identify::VisibleWindowEntry;
-use premium_discount_window::surface::{assess_surfaces, PxRect};
+use premium_discount_window::surface::{assess_surfaces, plan_foreign_sensitive_scrim, ForeignSensitiveScrimPlan, PxRect};
 
 #[derive(Debug, Clone)]
 pub struct NavFrameOutcome {
@@ -28,6 +28,10 @@ pub struct NavFrameOutcome {
     /// NaFlex patch cells the event ROIs cover (sorted, unique, none of `masked_patches`): `PassGuard::event_roi_cells`
     /// for the next vision pass, so a changed small target is read in the first perforated pass
     pub event_roi_cells: Vec<u32>,
+    /// Count of stationary small busy/spinner ROIs suppressed so they receive 0 badge numbers.
+    pub suppressed_spinner_rois: usize,
+    /// Action plan for opaque local scrim + urgent `FactsOnly` warning when a foreign sensitive window triggers lockdown.
+    pub foreign_scrim: Option<ForeignSensitiveScrimPlan>,
 }
 
 /// How the vision pass reads a screen: the first frame of a screen runs the full pass (the NavMap's labels and anchors
@@ -66,6 +70,14 @@ fn rect_cells(rect: &Rect, w: usize, h: usize, max_patches: usize) -> Vec<u32> {
     (r0..r1).flat_map(|r| (c0..c1).map(move |c| (r * gw + c) as u32)).collect()
 }
 
+#[derive(Debug, Clone, Copy)]
+struct SpinnerRoiSlot {
+    cx: f32,
+    cy: f32,
+    hits: u32,
+    seen: bool,
+}
+
 pub struct LiveNavFrameRouter {
     sensor: LogLumSensor,
     numberer: StickyNumberer,
@@ -73,6 +85,9 @@ pub struct LiveNavFrameRouter {
     width: usize,
     height: usize,
     max_patches: usize,
+    spinner_slots: Vec<SpinnerRoiSlot>,
+    pace_profile: SpeechPaceProfile,
+    overload_tracker: DigitalOverloadTracker,
 }
 
 impl LiveNavFrameRouter {
@@ -84,8 +99,46 @@ impl LiveNavFrameRouter {
             width: width.max(1),
             height: height.max(1),
             max_patches: max_patches.max(1),
+            spinner_slots: Vec::new(),
+            pace_profile: SpeechPaceProfile::default(),
+            overload_tracker: DigitalOverloadTracker::default(),
         }
     }
+
+    pub fn set_speech_pace(&mut self, pace: SpeechPaceProfile) {
+        self.pace_profile = pace;
+    }
+
+    pub fn listening_adjusted_ms(&self, elapsed_ms: u64, spoken_chars: usize) -> u64 {
+        listening_adjusted_ms_with_pace(elapsed_ms, spoken_chars, self.pace_profile)
+    }
+
+    pub fn record_cancel_loop_step(&mut self, folded_cancel_loop: bool) -> bool {
+        self.overload_tracker.record_step(folded_cancel_loop)
+    }
+}
+
+fn is_stationary_spinner_rect(slots: &mut Vec<SpinnerRoiSlot>, rect: &Rect) -> bool {
+    if rect.w > 0.08 || rect.h > 0.08 {
+        return false;
+    }
+    let (cx, cy) = (rect.x + rect.w * 0.5, rect.y + rect.h * 0.5);
+    if let Some(slot) = slots
+        .iter_mut()
+        .find(|s| (s.cx - cx).abs() <= 0.03 && (s.cy - cy).abs() <= 0.03)
+    {
+        slot.hits = slot.hits.saturating_add(1);
+        slot.cx = cx;
+        slot.cy = cy;
+        slot.seen = true;
+        slot.hits >= 3
+    } else {
+        slots.push(SpinnerRoiSlot { cx, cy, hits: 1, seen: true });
+        false
+    }
+}
+
+impl LiveNavFrameRouter {
 
     pub fn privacy_epoch(&self) -> Arc<AtomicU64> {
         Arc::clone(&self.privacy_epoch)
@@ -122,20 +175,29 @@ impl LiveNavFrameRouter {
 
         let mut all_candidates = tree_candidates;
         let mut event_roi_count = 0usize;
+        let mut suppressed_spinner_rois = 0usize;
         let mut event_rects: Vec<Rect> = Vec::new();
         let epoch_watch = EpochWatch::capture(&self.privacy_epoch);
 
         if !os_lock_hit {
+            for slot in &mut self.spinner_slots {
+                slot.seen = false;
+            }
             let stats = self.sensor.process_bgra(bgra);
             let screen = ScreenGeometry::new(self.width as u32, self.height as u32);
             let rois = extract_rois(&stats, &screen, 4);
-            event_roi_count = rois.len();
-            for (idx, roi) in rois.into_iter().enumerate() {
+            for roi in rois {
                 let x = (roi.bbox.x0 / self.width as f32).clamp(0.0, 1.0);
                 let y = (roi.bbox.y0 / self.height as f32).clamp(0.0, 1.0);
                 let rw = ((roi.bbox.x1 - roi.bbox.x0) / self.width as f32).clamp(0.0, 1.0 - x);
                 let rh = ((roi.bbox.y1 - roi.bbox.y0) / self.height as f32).clamp(0.0, 1.0 - y);
                 if let Some(rect) = Rect::new(x, y, rw, rh) {
+                    if is_stationary_spinner_rect(&mut self.spinner_slots, &rect) {
+                        suppressed_spinner_rois += 1;
+                        continue;
+                    }
+                    let idx = event_roi_count;
+                    event_roi_count += 1;
                     event_rects.push(rect);
                     all_candidates.push(Region {
                         anchor: format!("event-roi:{idx}"),
@@ -149,6 +211,7 @@ impl LiveNavFrameRouter {
                     });
                 }
             }
+            self.spinner_slots.retain(|s| s.seen);
             if epoch_watch.is_current() {
                 all_candidates.extend(vision_candidates);
             }
@@ -173,12 +236,17 @@ impl LiveNavFrameRouter {
         let record = shield.record();
 
         let mut masked_patches = Vec::new();
+        let mut foreign_scrim = None;
         let filtered = match &shield {
             PrivacyShield::FullLockdown(_) => {
                 self.privacy_epoch.fetch_add(1, Ordering::Release);
                 self.sensor.purge_privacy_residue();
+                self.spinner_slots.clear();
                 self.numberer.reset();
                 event_roi_count = 0;
+                if os_lock_hit {
+                    foreign_scrim = Some(plan_foreign_sensitive_scrim(&surface, capture_rect));
+                }
                 shield.redact(all_candidates)
             }
             PrivacyShield::PartialRedaction { zones } => {
@@ -221,6 +289,8 @@ impl LiveNavFrameRouter {
             masked_patches,
             event_roi_count,
             event_roi_cells,
+            suppressed_spinner_rois,
+            foreign_scrim,
         }
     }
 }
@@ -342,5 +412,206 @@ mod tests {
         assert!(!router.is_sensor_primed());
         assert!(router.privacy_epoch().load(Ordering::Acquire) > epoch_before);
         assert!(lock_out.numbered.iter().all(|n| n.region.source == Source::Tree));
+        assert!(lock_out.foreign_scrim.as_ref().is_some_and(|p| p.deploy_local_scrim && p.urgent_voice_facts_only));
+    }
+
+    #[test]
+    fn nav_live_suppresses_repeating_small_spinner_tracks_pace_and_cancel_overload() {
+        let (w, h) = (640usize, 480usize);
+        let mut router = LiveNavFrameRouter::new(w, h, 0.15, 64);
+        router.set_speech_pace(SpeechPaceProfile { wpm: 450.0, chars_per_word: 4.0, tau_min_ms: 100 });
+        assert_eq!(router.listening_adjusted_ms(4_600, 90), 1_600);
+        assert!(!router.record_cancel_loop_step(true));
+        assert!(!router.record_cancel_loop_step(true));
+        assert!(router.record_cancel_loop_step(true));
+
+        let cap = PxRect::new(0, 0, w as i32, h as i32);
+        let ctx = FrameContext { screen_key: Some("spin".into()), now_ms: 100, scrolled: false, locked_numbers: 0, priority_anchor: None };
+        let dark = vec![20u8; w * h * 4];
+        let mut bright_spin = dark.clone();
+        for y in 8..24 {
+            for x in 8..24 {
+                let idx = (y * w + x) * 4;
+                bright_spin[idx..idx + 3].copy_from_slice(&[240, 240, 240]);
+            }
+        }
+        let mut rgb = vec![128u8; w * h * 3];
+        // Prime
+        let _ = router.process_frame(&dark, &mut rgb, &[], cap, vec![], vec![], false, &HashMap::new(), &ctx);
+        // Toggle small 24x24 spinner for 3 oscillating transitions
+        let mut suppressed = 0usize;
+        for step in 0..3 {
+            let buf = if step % 2 == 0 { &bright_spin } else { &dark };
+            let res = router.process_frame(buf, &mut rgb, &[], cap, vec![], vec![], false, &HashMap::new(), &ctx);
+            suppressed += res.suppressed_spinner_rois;
+        }
+        assert!(suppressed >= 1, "expected small oscillating spinner suppressed at frame 3");
+    }
+
+    #[test]
+    fn nav_live_full_session_lifecycle_spinner_toast_lockdown_recovery() {
+        let (w, h) = (640usize, 480usize);
+        let mut router = LiveNavFrameRouter::new(w, h, 0.15, 64);
+        let cap = PxRect::new(0, 0, w as i32, h as i32);
+        let dark = vec![20u8; w * h * 4];
+        let mut bright_spin = dark.clone();
+        for y in 8..24 {
+            for x in 8..24 {
+                let idx = (y * w + x) * 4;
+                bright_spin[idx..idx + 3].copy_from_slice(&[240, 240, 240]);
+            }
+        }
+        let mut spin_plus_wide_btn = bright_spin.clone();
+        for y in 260..340 {
+            for x in 220..420 {
+                let idx = (y * w + x) * 4;
+                spin_plus_wide_btn[idx..idx + 3].copy_from_slice(&[235, 235, 235]);
+            }
+        }
+        let mut rgb = vec![128u8; w * h * 3];
+
+        let tree = vec![
+            region("btn:checkout", Role::Button, "Checkout", (0.35, 0.55, 0.28, 0.12), Source::Tree),
+            region("card:toast_covered", Role::Button, "Promo", (0.82, 0.82, 0.14, 0.10), Source::Tree),
+        ];
+        let vision = vec![region("vis:promo", Role::Button, "", (0.10, 0.20, 0.15, 0.10), Source::Vision)];
+        let ctx_cart = FrameContext {
+            screen_key: Some("shop/checkout".into()),
+            now_ms: 1000,
+            scrolled: false,
+            locked_numbers: 0,
+            priority_anchor: Some("btn:checkout".into()),
+        };
+
+        // 1) Frame 0 primes the event sensor cleanly
+        let out0 = router.process_frame(
+            &dark,
+            &mut rgb,
+            &[],
+            cap,
+            tree.clone(),
+            vision.clone(),
+            false,
+            &HashMap::new(),
+            &ctx_cart,
+        );
+        assert!(out0.record);
+        assert!(router.is_sensor_primed());
+        assert_eq!(out0.suppressed_spinner_rois, 0);
+
+        // 2) Oscillate 16x16 spinner 3 times; on frame 3 a wide button appears and survives filter
+        let mut last_spin_out = out0;
+        for step in 0..3 {
+            let buf = match step {
+                0 => &bright_spin,
+                1 => &dark,
+                _ => &spin_plus_wide_btn,
+            };
+            last_spin_out = router.process_frame(
+                buf,
+                &mut rgb,
+                &[],
+                cap,
+                tree.clone(),
+                vision.clone(),
+                false,
+                &HashMap::new(),
+                &ctx_cart,
+            );
+        }
+        assert!(last_spin_out.suppressed_spinner_rois >= 1);
+        assert!(last_spin_out.event_roi_count >= 1);
+        assert!(!last_spin_out.event_roi_cells.is_empty());
+
+        // 3) PartialRedaction notification toast masks RGB patches and hides covered tree region
+        let toast = VisibleWindowEntry {
+            info: WindowInfo {
+                hwnd: 11,
+                pid: 99001,
+                exe_path: None,
+                exe_name: Some("ShellExperienceHost.exe".into()),
+                title: "New notification".into(),
+            },
+            rect: PxRect::new(480, 360, 640, 480),
+            ex_style: 0,
+            display_affinity: 0,
+            class_name: "Windows.UI.Core.CoreWindow".into(),
+        };
+        let toast_out = router.process_frame(
+            &dark,
+            &mut rgb,
+            &[toast],
+            cap,
+            tree.clone(),
+            vision.clone(),
+            false,
+            &HashMap::new(),
+            &ctx_cart,
+        );
+        assert!(matches!(toast_out.shield, PrivacyShield::PartialRedaction { .. }));
+        assert!(toast_out.record);
+        assert!(!toast_out.masked_patches.is_empty());
+        assert!(toast_out.numbered.iter().any(|n| n.region.anchor == "btn:checkout"));
+        assert!(!toast_out.numbered.iter().any(|n| n.region.anchor == "card:toast_covered"));
+
+        // 4) FullLockdown bumps epoch, zeroizes sensor, emits foreign_scrim, drops event cells
+        let bank = VisibleWindowEntry {
+            info: WindowInfo {
+                hwnd: 12,
+                pid: 99002,
+                exe_path: None,
+                exe_name: Some("bank.exe".into()),
+                title: "MyBank".into(),
+            },
+            rect: cap,
+            ex_style: 0,
+            display_affinity: WDA_EXCLUDEFROMCAPTURE,
+            class_name: "BankFrame".into(),
+        };
+        let epoch_before = router.privacy_epoch().load(Ordering::Acquire);
+        let lock_out = router.process_frame(
+            &dark,
+            &mut rgb,
+            &[bank],
+            cap,
+            tree.clone(),
+            vision.clone(),
+            false,
+            &HashMap::new(),
+            &ctx_cart,
+        );
+        assert!(!lock_out.record);
+        assert!(!router.is_sensor_primed());
+        assert!(router.privacy_epoch().load(Ordering::Acquire) > epoch_before);
+        assert!(lock_out.event_roi_cells.is_empty());
+        assert!(lock_out.foreign_scrim.as_ref().is_some_and(|p| p.deploy_local_scrim && p.urgent_voice_facts_only));
+
+        // 5) Recovery on new clean screen re-primes sensor and tracks pace + 3-cancel-loop overload
+        let ctx_done = FrameContext {
+            screen_key: Some("shop/done".into()),
+            now_ms: 4000,
+            scrolled: false,
+            locked_numbers: 0,
+            priority_anchor: Some("btn:checkout".into()),
+        };
+        let recover_out = router.process_frame(
+            &dark,
+            &mut rgb,
+            &[],
+            cap,
+            tree,
+            vision,
+            false,
+            &HashMap::new(),
+            &ctx_done,
+        );
+        assert!(recover_out.record);
+        assert!(matches!(recover_out.shield, PrivacyShield::Clear));
+        assert!(router.is_sensor_primed());
+        router.set_speech_pace(SpeechPaceProfile { wpm: 450.0, chars_per_word: 4.0, tau_min_ms: 100 });
+        assert_eq!(router.listening_adjusted_ms(4_600, 90), 1_600);
+        assert!(!router.record_cancel_loop_step(true));
+        assert!(!router.record_cancel_loop_step(true));
+        assert!(router.record_cancel_loop_step(true));
     }
 }

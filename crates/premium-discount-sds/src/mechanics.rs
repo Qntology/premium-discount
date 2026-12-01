@@ -236,6 +236,45 @@ pub fn head_attenuation_pct(pelvis_accel: &[[f32; 3]], head_accel: &[[f32; 3]]) 
     ((1.0 - h / p) * 100.0) as f32
 }
 
+/// Minimum acclimation duration before post-adaptation performance stabilization (minutes).
+pub const NOVICE_ACCLIMATION_MIN: f32 = 100.0;
+
+/// Trial phase classification enforcing 4-trial protocol: Trial 1 habituation excluded,
+/// Trials 2–4 averaged, Trial >= 5 banned for fatigue/motivation drift.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TrialPhase {
+    HabituationTrial1,
+    MeasuredTrials2To4,
+    FatigueCapped5Plus,
+}
+
+pub fn classify_trial_phase(trial_1based: u32) -> Option<TrialPhase> {
+    match trial_1based {
+        0 => None,
+        1 => Some(TrialPhase::HabituationTrial1),
+        2..=4 => Some(TrialPhase::MeasuredTrials2To4),
+        _ => Some(TrialPhase::FatigueCapped5Plus),
+    }
+}
+
+/// Averages measured Trials 2..=4 (1-based), excluding Trial 1 habituation and Trial >= 5 fatigue drift.
+pub fn measured_trial_mean(trials_in_order: &[f64]) -> Option<f64> {
+    let vals: Vec<f64> = trials_in_order
+        .iter()
+        .enumerate()
+        .filter(|&(idx, v)| {
+            classify_trial_phase((idx + 1) as u32) == Some(TrialPhase::MeasuredTrials2To4) && v.is_finite()
+        })
+        .map(|(_, &v)| v)
+        .collect();
+    (!vals.is_empty()).then(|| vals.iter().sum::<f64>() / vals.len() as f64)
+}
+
+pub fn is_acclimated(adaptation_duration_min: f32) -> bool {
+    adaptation_duration_min.is_finite() && adaptation_duration_min >= NOVICE_ACCLIMATION_MIN
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -373,5 +412,19 @@ mod tests {
         assert_eq!(head_attenuation_pct(&[], &head), 0.0);
         let env = StabilityEnvelope { zmp_margin_ratio: -0.1, lumbar_shear_bw: 0.5, rcof_over_acof: 1.2, head_attenuation_pct: 30.0, head_overhang_m: 0.113 };
         assert!(env.tips_over() && env.slips());
+    }
+
+    #[test]
+    fn trial_phase_and_acclimation_follow_four_trial_protocol() {
+        assert_eq!(classify_trial_phase(0), None);
+        assert_eq!(classify_trial_phase(1), Some(TrialPhase::HabituationTrial1));
+        assert_eq!(classify_trial_phase(2), Some(TrialPhase::MeasuredTrials2To4));
+        assert_eq!(classify_trial_phase(4), Some(TrialPhase::MeasuredTrials2To4));
+        assert_eq!(classify_trial_phase(5), Some(TrialPhase::FatigueCapped5Plus));
+        // Trial 1 is slow (10.0), Trials 2-4 average to 4.0, Trial 5 drifted (9.0) -> excluded
+        let mean = measured_trial_mean(&[10.0, 3.5, 4.0, 4.5, 9.0]).unwrap();
+        assert!((mean - 4.0).abs() < 1e-12);
+        assert!(!is_acclimated(99.5));
+        assert!(is_acclimated(100.0));
     }
 }

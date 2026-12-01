@@ -1618,3 +1618,25 @@ louis-vision 엔진 결함 4건(L1 ~ L4)은 호스트 기대로 적고 재고정
   - 패인별 배지 번호
 - louis-vision 의 반패턴 시험 고정(벤치 양방향 Like, 제어 경로의 정답 질량, mcp.rs 의 vlm_calls = 0 하드코딩)은 아직 그대로다.
 - 라우터 우선순위 중 '불안정 ↔ 증언', '증언 ↔ 코스' 순서는 문서 사례가 없어 검증하지 못했다.
+
+
+## 2026-12-01 · Track A 피지컬·스크린 4종 리서치 교차 대조 및 v2 확장 (blind_desktop_web_sds_v2)
+
+4종 리서치(TrackA 피지컬 1·2차 + TrackA 스크린 1·2차)와 `premium-discount` × `louis-vision` 소스를 교차 대조해 식별한 갭을 Tier 0/1/2에 반영했다.
+
+- **Tier 0 (`premium-discount-eval · sds · nav · window`)**:
+  - `eval::ranking`: `paired_bootstrap_bca_ci` (95%/99% BCa) + `sign_flip_permutation_p` + `evaluate_gate_e1` (`L > 0` & `p < 0.05`).
+  - `eval::calib`: `nll` + 항등 포함 3-모수 `BetaCalibParams` (`beta_calib_fit`) + `audit_calibration_holdout` (Gate E2).
+  - `eval::biomech_audit`: 축별 GRF/모멘트 정합(`vGRF/apGRF` vs `mlGRF`), 상지/건측 과부하 게이트(`<= +5%`), 하네스 30%/4.5% 분류, 임상/디지털 중단, TCXO vs 30 ppm 드리프트 + 1~3프레임 Shift Test, 사전식 CMDP 3계층 판정, LeRobot v3 + Croissant 1.1 RAI 검증.
+  - `sds::chain` & `mechanics`: `log_survival_hazard_weights` ($w_m = -\ln S_m / \sum -\ln S_j$), `TrialPhase`(4회 시행 상한·1회차 친숙화 제외), `NOVICE_ACCLIMATION_MIN`.
+  - `nav::credit` & `region`: 개인화 `SpeechPaceProfile` (150~800 WPM + 한/영 음절밀도 + $\tau_{\min}$), `DigitalOverloadTracker`(연속 3회 취소 루프 중단), `virtualized_scroll_has_more`.
+  - `window::surface`: `recommended_display_affinity` (Win10 19041 폴백), `plan_foreign_sensitive_scrim` (`BN-143`), `classify_focus_divergence` (4계층 포커스).
+- **Tier 1 (`louis-vision lv-screen · lv-router`) & Tier 2-B (`apps/vision`)**:
+  - `lv-screen`: `SpinnerSuppressor` + `MonotonicCaptureStamp`, `color_contrast`(HEX/RGB + WCAG 2.1), `gpu_probe`(`GpuFlat2D` 1프레임 즉시 강등).
+  - `lv-router`: `route_surface_dimension`, `SpeculativeHeadlessLease`(45초 `.urdf` VRAM 회수).
+  - `sandbox-core::act::assistive`, `sandbox-data::trajectory_export`(LeRobot v3 + Croissant RAI), `sandbox-runtime::api`.
+- **Tier 2-A (`apps/core/nav_live.rs`, `contracts/blind_desktop_web_sds_v2.json`)**:
+  - `BDW-01..BDW-18` 양성 18건 + 음성 대조 18건 + TTS/32-DPI 변성 파생 + 4군 Gate E0/E1/E2 + D1~D6 물리지표 + 순서 셔플 + `[meta]` 자기 검증 추가 (`--split diag`, 시드 `20260501` 전용).
+- **2026-12-01 (추가 테스트 시나리오 및 `louis-vision` PR #17 핀 정렬)**:
+  - `apps/Cargo.toml` 및 `.github/scripts/verify-pins.py`의 `louis-vision` 10개 크레이트 핀을 PR #17 머지 커밋 `0eac8153b4bdcd43cc7f23b8bfedb99f536ab8dd`로 고정.
+  - `contracts/blind_desktop_web_sds_v2.json`·`blind_desktop_web.rs`에 D1~D6 피지컬 양성/음성(6+6), 4계층 포커스 괴리(4), 로그생존 해저드 가중치(3) 시나리오와 `lv-screen`/`lv-router` 교차 통합 시나리오 추가, `eval`·`nav_live` E2E 라이프사이클 테스트 확장.
