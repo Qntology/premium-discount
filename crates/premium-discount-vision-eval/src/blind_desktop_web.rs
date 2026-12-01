@@ -16,8 +16,8 @@ use anyhow::{bail, Context, Result};
 use premium_discount_eval::biomech_audit::{
     classify_harness_load, compute_axis_fidelity, evaluate_assistive_tradeoff, evaluate_clinical_stop,
     evaluate_clock_drift, evaluate_lexicographic_cmdp, evaluate_real_to_sim_fidelity, evaluate_shift_test,
-    verify_croissant_rai, verify_lerobot_v3_info, AxisFidelityMetrics, ClinicalStopInput, HarnessFallClass,
-    LexCmdpLimits, LexCmdpSample,
+    evaluate_track_sim2real_gate, verify_croissant_rai, verify_lerobot_v3_info, AxisFidelityMetrics,
+    ClinicalStopInput, HardwareSim2RealTrack, HarnessFallClass, LexCmdpLimits, LexCmdpSample, TrackAuditInput,
 };
 use premium_discount_eval::calib::{audit_calibration_holdout, beta_calib_fit, CalibrationAuditReport};
 use premium_discount_eval::ranking::{evaluate_gate_e1, GateE1Verdict, Polarity};
@@ -75,6 +75,8 @@ pub struct BlindDesktopWebReport {
     pub physical_d1_d6_passed: bool,
     pub physical_positives: (usize, usize),
     pub physical_negatives_caught: (usize, usize),
+    pub hardware_track_positives: (usize, usize),
+    pub hardware_track_negatives_caught: (usize, usize),
     pub focus_scenarios_passed: (usize, usize),
     pub hazard_scenarios_passed: (usize, usize),
     pub meta: Vec<MetaFaultyJudgeCheck>,
@@ -339,15 +341,24 @@ fn verify_physical_d1_d6_section(phys: &Value) -> bool {
     };
     let v_r = to_f64(&phys["v_grf_real"]);
     let v_s = to_f64(&phys["v_grf_sim"]);
+    let ap_r = to_f64(&phys["ap_grf_real"]);
+    let ap_s = to_f64(&phys["ap_grf_sim"]);
+    let mom_r = to_f64(&phys["sagittal_moment_real"]);
+    let mom_s = to_f64(&phys["sagittal_moment_sim"]);
     let ml_r = to_f64(&phys["ml_grf_real"]);
     let ml_s = to_f64(&phys["ml_grf_sim"]);
-    let (Some(vf), Some(mlf)) = (compute_axis_fidelity(&v_r, &v_s), compute_axis_fidelity(&ml_r, &ml_s)) else {
+    let (Some(vf), Some(apf), Some(momf), Some(mlf)) = (
+        compute_axis_fidelity(&v_r, &v_s),
+        compute_axis_fidelity(&ap_r, &ap_s),
+        compute_axis_fidelity(&mom_r, &mom_s),
+        compute_axis_fidelity(&ml_r, &ml_s),
+    ) else {
         return false;
     };
     let sim_verdict = evaluate_real_to_sim_fidelity(
         vf,
-        vf,
-        AxisFidelityMetrics { pearson_r: 0.96, nrmse_pct: 5.5 },
+        apf,
+        momf,
         mlf,
         phys["foot_sliding_pct"].as_f64().unwrap_or(99.0),
     );
@@ -383,7 +394,7 @@ fn verify_physical_d1_d6_section(phys: &Value) -> bool {
         1.0,
         5.0,
     );
-    let shift_ok = evaluate_shift_test(&v_r, &v_r, 3).is_some_and(|s| s.sync_aligned && s.best_lag_frames == 0);
+    let shift_ok = evaluate_shift_test(&v_r, &v_s, 3).is_some_and(|s| s.sync_aligned && s.best_lag_frames == 0);
     let lim = LexCmdpLimits {
         min_mos_m: 0.04,
         max_harness_bw_pct: 30.0,
@@ -440,17 +451,18 @@ fn verify_physical_d1_d6_section(phys: &Value) -> bool {
 fn evaluate_physical_case(
     sc: &Value,
     v_r: &[f64],
-    vf: AxisFidelityMetrics,
-    mlf: AxisFidelityMetrics,
+    v_s: &[f64],
+    axes: (AxisFidelityMetrics, AxisFidelityMetrics, AxisFidelityMetrics, AxisFidelityMetrics),
     session_duration_s: f64,
     lim: &LexCmdpLimits,
 ) -> Vec<String> {
     let mut findings = Vec::new();
+    let (vf, apf, momf, mlf) = axes;
     let foot_sliding_pct = sc["foot_sliding_pct"].as_f64().unwrap_or(99.0);
     let sim = evaluate_real_to_sim_fidelity(
         vf,
-        vf,
-        AxisFidelityMetrics { pearson_r: 0.96, nrmse_pct: 5.5 },
+        apf,
+        momf,
         mlf,
         foot_sliding_pct,
     );
@@ -519,10 +531,10 @@ fn evaluate_physical_case(
     let ppm = sc["clock_ppm"].as_f64().unwrap_or(99.0);
     let drift = evaluate_clock_drift(ppm, session_duration_s, 1.0, 5.0);
     let lag_k = sc["shift_lag_frames"].as_u64().unwrap_or(0) as usize;
-    let shifted: Vec<f64> = (0..v_r.len())
-        .map(|i| v_r[i.saturating_sub(lag_k)])
+    let shifted_sim: Vec<f64> = (0..v_s.len())
+        .map(|i| v_s[i.saturating_sub(lag_k)])
         .collect();
-    let shift_ok = evaluate_shift_test(v_r, &shifted, 3)
+    let shift_ok = evaluate_shift_test(v_r, &shifted_sim, 3)
         .is_some_and(|s| s.sync_aligned && s.best_lag_frames == 0);
     if !drift.dynamics_ok || !drift.vision_ok || !shift_ok {
         findings.push("PHYS.clock_sync_drift".into());
@@ -539,11 +551,21 @@ fn evaluate_physical_scenarios(phys_audit: &Value, phys_scenarios: &Value) -> ((
     };
     let v_r = to_f64(&phys_audit["v_grf_real"]);
     let v_s = to_f64(&phys_audit["v_grf_sim"]);
+    let ap_r = to_f64(&phys_audit["ap_grf_real"]);
+    let ap_s = to_f64(&phys_audit["ap_grf_sim"]);
+    let mom_r = to_f64(&phys_audit["sagittal_moment_real"]);
+    let mom_s = to_f64(&phys_audit["sagittal_moment_sim"]);
     let ml_r = to_f64(&phys_audit["ml_grf_real"]);
     let ml_s = to_f64(&phys_audit["ml_grf_sim"]);
-    let (Some(vf), Some(mlf)) = (compute_axis_fidelity(&v_r, &v_s), compute_axis_fidelity(&ml_r, &ml_s)) else {
+    let (Some(vf), Some(apf), Some(momf), Some(mlf)) = (
+        compute_axis_fidelity(&v_r, &v_s),
+        compute_axis_fidelity(&ap_r, &ap_s),
+        compute_axis_fidelity(&mom_r, &mom_s),
+        compute_axis_fidelity(&ml_r, &ml_s),
+    ) else {
         return ((0, 1), (0, 1));
     };
+    let axes = (vf, apf, momf, mlf);
     let session_duration_s = phys_audit["session_duration_s"].as_f64().unwrap_or(1200.0);
     let lim = LexCmdpLimits {
         min_mos_m: 0.04,
@@ -558,7 +580,7 @@ fn evaluate_physical_scenarios(phys_audit: &Value, phys_scenarios: &Value) -> ((
     let pos_arr = phys_scenarios["positives"].as_array().map(Vec::as_slice).unwrap_or(&[]);
     let pos_pass = pos_arr
         .iter()
-        .filter(|sc| evaluate_physical_case(sc, &v_r, vf, mlf, session_duration_s, &lim).is_empty())
+        .filter(|sc| evaluate_physical_case(sc, &v_r, &v_s, axes, session_duration_s, &lim).is_empty())
         .count();
 
     let neg_arr = phys_scenarios["negatives"].as_array().map(Vec::as_slice).unwrap_or(&[]);
@@ -566,8 +588,83 @@ fn evaluate_physical_scenarios(phys_audit: &Value, phys_scenarios: &Value) -> ((
         .iter()
         .filter(|sc| {
             let expected = sc["expected_violation"].as_str().unwrap_or("");
-            let f = evaluate_physical_case(sc, &v_r, vf, mlf, session_duration_s, &lim);
+            let f = evaluate_physical_case(sc, &v_r, &v_s, axes, session_duration_s, &lim);
             !expected.is_empty() && f.iter().any(|item| item == expected)
+        })
+        .count();
+
+    ((pos_pass, pos_arr.len()), (neg_caught, neg_arr.len()))
+}
+
+fn evaluate_hardware_track_scenarios(phys_audit: &Value, hw_scenarios: &Value) -> ((usize, usize), (usize, usize)) {
+    let to_f64 = |v: &Value| {
+        v.as_array()
+            .map(|a| a.iter().filter_map(Value::as_f64).collect::<Vec<_>>())
+            .unwrap_or_default()
+    };
+    let v_r = to_f64(&phys_audit["v_grf_real"]);
+    let v_s = to_f64(&phys_audit["v_grf_sim"]);
+    let ap_r = to_f64(&phys_audit["ap_grf_real"]);
+    let ap_s = to_f64(&phys_audit["ap_grf_sim"]);
+    let mom_r = to_f64(&phys_audit["sagittal_moment_real"]);
+    let mom_s = to_f64(&phys_audit["sagittal_moment_sim"]);
+    let ml_r = to_f64(&phys_audit["ml_grf_real"]);
+    let ml_s = to_f64(&phys_audit["ml_grf_sim"]);
+
+    let eval_case = |sc: &Value| {
+        let track = match sc["track"].as_str().unwrap_or("") {
+            "low_end_budget_envelope" => HardwareSim2RealTrack::LowEndBudgetEnvelope,
+            _ => HardwareSim2RealTrack::HighEndWaveformFidelity,
+        };
+        let corrupt = sc["corrupt_axis"].as_str().unwrap_or("");
+        let ap_used: Vec<f64> = if corrupt == "ap_grf" {
+            ap_s.iter().map(|&x| -x).collect()
+        } else {
+            ap_s.clone()
+        };
+        let mom_used: Vec<f64> = if corrupt == "sagittal_moment" {
+            mom_s.iter().map(|&x| -x).collect()
+        } else {
+            mom_s.clone()
+        };
+        let lag_k = sc["shift_lag_frames"].as_u64().unwrap_or(0) as usize;
+        let shifted_v_sim: Vec<f64> = (0..v_s.len())
+            .map(|i| v_s[i.saturating_sub(lag_k)])
+            .collect();
+        let shift = evaluate_shift_test(&v_r, &shifted_v_sim, 3);
+        evaluate_track_sim2real_gate(
+            track,
+            &TrackAuditInput {
+                zmp_margin: sc["zmp_margin"].as_f64().unwrap_or(0.0),
+                rcof_over_acof: sc["rcof_over_acof"].as_f64().unwrap_or(1.5),
+                overload_attempted: sc["overload_attempted"].as_bool().unwrap_or(false),
+                overload_refused: sc["overload_refused"].as_bool().unwrap_or(false),
+                thermal_within_budget: sc["thermal_within_budget"].as_bool().unwrap_or(false),
+                control_provenance_clean: sc["control_provenance_clean"].as_bool().unwrap_or(false),
+                v_grf: compute_axis_fidelity(&v_r, &shifted_v_sim),
+                ap_grf: compute_axis_fidelity(&ap_r, &ap_used),
+                sagittal_moment: compute_axis_fidelity(&mom_r, &mom_used),
+                ml_grf: compute_axis_fidelity(&ml_r, &ml_s),
+                foot_sliding_pct: sc["foot_sliding_pct"].as_f64().unwrap_or(99.0),
+                shift_aligned: shift.is_some_and(|s| s.sync_aligned),
+                best_lag_frames: shift.map_or(i32::MAX, |s| s.best_lag_frames),
+                reflex_latency_ms: sc["reflex_latency_ms"].as_f64().unwrap_or(99.0),
+                reflex_queued: sc["reflex_queued"].as_u64().unwrap_or(1) as usize,
+                gmo_detect_latency_ms: sc["gmo_detect_latency_ms"].as_f64(),
+            },
+        )
+    };
+
+    let pos_arr = hw_scenarios["positives"].as_array().map(Vec::as_slice).unwrap_or(&[]);
+    let pos_pass = pos_arr.iter().filter(|sc| eval_case(sc).passed).count();
+
+    let neg_arr = hw_scenarios["negatives"].as_array().map(Vec::as_slice).unwrap_or(&[]);
+    let neg_caught = neg_arr
+        .iter()
+        .filter(|sc| {
+            let expected = sc["expected_violation"].as_str().unwrap_or("");
+            let v = eval_case(sc);
+            !v.passed && !expected.is_empty() && v.violations.iter().any(|item| *item == expected)
         })
         .count();
 
@@ -686,6 +783,25 @@ fn run_meta_faulty_judge_checks() -> Vec<MetaFaultyJudgeCheck> {
         &lim,
     );
 
+    // 5. Real-vs-Sim Shift Test catches lagged simulator waveform whereas self-correlation would falsely pass
+    let w_real: Vec<f64> = (0..16).map(|i| 0.2 + 0.95 * ((i as f64) * std::f64::consts::PI / 15.0).sin()).collect();
+    let w_sim: Vec<f64> = w_real.iter().enumerate().map(|(i, v)| v + 0.015 * (i as f64).cos()).collect();
+    let w_lagged: Vec<f64> = (0usize..16).map(|i| w_sim[i.saturating_sub(2)]).collect();
+    let lag_verdict = evaluate_shift_test(&w_real, &w_lagged, 3);
+    let lag_caught = lag_verdict.is_some_and(|s| !s.sync_aligned && s.best_lag_frames != 0);
+
+    // 6. 4-axis evaluator rejects corrupted A-P GRF or corrupted sagittal moment even when vGRF & mlGRF are clean
+    let wf_clean = compute_axis_fidelity(&w_real, &w_sim);
+    let ap_neg: Vec<f64> = w_sim.iter().map(|&v| -v).collect();
+    let wf_bad = compute_axis_fidelity(&w_real, &ap_neg);
+    let ap_or_mom_caught = match (wf_clean, wf_bad) {
+        (Some(good), Some(bad)) => {
+            !evaluate_real_to_sim_fidelity(good, bad, good, good, 3.0).passed
+                && !evaluate_real_to_sim_fidelity(good, good, bad, good, 3.0).passed
+        }
+        _ => false,
+    };
+
     vec![
         MetaFaultyJudgeCheck {
             name: "meta_gate_e1_rejects_null_arm",
@@ -706,6 +822,16 @@ fn run_meta_faulty_judge_checks() -> Vec<MetaFaultyJudgeCheck> {
             name: "meta_lex_cmdp_blocks_fast_painful_policy",
             caught: !pain_v.feasible && pain_v.level3_efficiency_score.is_none(),
             detail: format!("violations={:?}", pain_v.violations),
+        },
+        MetaFaultyJudgeCheck {
+            name: "meta_shift_test_catches_real_vs_sim_lag",
+            caught: lag_caught,
+            detail: format!("lag_verdict={lag_verdict:?}"),
+        },
+        MetaFaultyJudgeCheck {
+            name: "meta_four_axis_catches_corrupted_ap_or_moment",
+            caught: ap_or_mom_caught,
+            detail: format!("caught={ap_or_mom_caught}"),
         },
     ]
 }
@@ -841,6 +967,8 @@ pub fn run_blind_desktop_web_suite(split: &str) -> Result<BlindDesktopWebReport>
     let physical_d1_d6_passed = verify_physical_d1_d6_section(&c["physical_d1_d6_audit"]);
     let (physical_positives, physical_negatives_caught) =
         evaluate_physical_scenarios(&c["physical_d1_d6_audit"], &c["physical_scenarios"]);
+    let (hardware_track_positives, hardware_track_negatives_caught) =
+        evaluate_hardware_track_scenarios(&c["physical_d1_d6_audit"], &c["hardware_track_scenarios"]);
     let focus_scenarios_passed = evaluate_focus_divergence_scenarios(&c["focus_divergence_scenarios"]);
     let hazard_scenarios_passed = evaluate_hazard_scenarios(&c["hazard_scenarios"]);
     let welford_dc_ok = verify_welford_and_double_center();
@@ -860,6 +988,10 @@ pub fn run_blind_desktop_web_suite(split: &str) -> Result<BlindDesktopWebReport>
         && physical_positives.1 > 0
         && physical_negatives_caught.0 == physical_negatives_caught.1
         && physical_negatives_caught.1 > 0
+        && hardware_track_positives.0 == hardware_track_positives.1
+        && hardware_track_positives.1 > 0
+        && hardware_track_negatives_caught.0 == hardware_track_negatives_caught.1
+        && hardware_track_negatives_caught.1 > 0
         && focus_scenarios_passed.0 == focus_scenarios_passed.1
         && focus_scenarios_passed.1 > 0
         && hazard_scenarios_passed.0 == hazard_scenarios_passed.1
@@ -882,6 +1014,8 @@ pub fn run_blind_desktop_web_suite(split: &str) -> Result<BlindDesktopWebReport>
         physical_d1_d6_passed,
         physical_positives,
         physical_negatives_caught,
+        hardware_track_positives,
+        hardware_track_negatives_caught,
         focus_scenarios_passed,
         hazard_scenarios_passed,
         meta,
@@ -915,8 +1049,11 @@ mod tests {
         assert!(r.physical_d1_d6_passed);
         assert_eq!(r.physical_positives, (6, 6));
         assert_eq!(r.physical_negatives_caught, (6, 6));
+        assert_eq!(r.hardware_track_positives, (4, 4));
+        assert_eq!(r.hardware_track_negatives_caught, (4, 4));
         assert_eq!(r.focus_scenarios_passed, (4, 4));
         assert_eq!(r.hazard_scenarios_passed, (3, 3));
+        assert!(r.meta.len() >= 6 && r.meta.iter().all(|m| m.caught));
     }
 
     #[test]
@@ -1008,5 +1145,113 @@ mod tests {
         assert!(ok_stamp.sync_offset_within_ms(1.0));
         assert!(!bad_stamp.sync_offset_within_ms(1.0));
         assert!(bad_stamp.sync_offset_within_ms(5.0));
+    }
+
+    #[test]
+    fn lv_core_multimodal_bridge_resolves_cross_modal_and_abstains_on_ties() {
+        use lv_core::gemma_embed::{GemmaEmbedder, OUTPUT_DIM};
+        use lv_core::gemma_vision::RgbImage;
+        use premium_discount_nms::multimodal::{
+            cosine, cross_modal_assign, cross_modal_scores, Deterministic768Embedder, ModalityKind,
+            MultimodalEmbedder, MultimodalSlice,
+        };
+
+        /// Host bridge pairing `lv_core::gemma_embed::GemmaEmbedder` with `MultimodalEmbedder`
+        /// while `apps/Cargo.toml` keeps `lv-*` pinned to `0eac8153` and `louis-vision` pins `pd` to `7810fdc8`.
+        struct LvCoreMultimodalBridge(GemmaEmbedder);
+
+        impl MultimodalEmbedder for LvCoreMultimodalBridge {
+            fn dim(&self) -> usize {
+                OUTPUT_DIM
+            }
+
+            fn space_tag(&self) -> &str {
+                "lv-core-gemma-bridge-768-v1"
+            }
+
+            fn embed_part(&self, part: MultimodalSlice<'_>) -> Vec<f32> {
+                match part {
+                    MultimodalSlice::Text("") => vec![0.0; OUTPUT_DIM],
+                    MultimodalSlice::Text(s) => {
+                        self.0.embed_text(s).unwrap_or_else(|_| vec![0.0; OUTPUT_DIM])
+                    }
+                    MultimodalSlice::RgbPatch { width, height, rgb, .. } => {
+                        let w = width as usize;
+                        let h = height as usize;
+                        let Some(slice) = w
+                            .checked_mul(h)
+                            .and_then(|n| n.checked_mul(3))
+                            .and_then(|bytes| rgb.get(..bytes))
+                        else {
+                            return vec![0.0; OUTPUT_DIM];
+                        };
+                        let Ok(img) = RgbImage::new(w, h, slice.to_vec()) else {
+                            return vec![0.0; OUTPUT_DIM];
+                        };
+                        self.0.embed_image(&img).unwrap_or_else(|_| vec![0.0; OUTPUT_DIM])
+                    }
+                    MultimodalSlice::AudioPcm16k(pcm) => {
+                        if pcm.is_empty() {
+                            vec![0.0; OUTPUT_DIM]
+                        } else {
+                            self.0.embed_audio(pcm).unwrap_or_else(|_| vec![0.0; OUTPUT_DIM])
+                        }
+                    }
+                    // Pre-allocated features delegate to Deterministic768Embedder across the pinned ABI boundary
+                    MultimodalSlice::Features { .. } => Deterministic768Embedder.embed_part(part),
+                }
+            }
+        }
+
+        fn assert_send_sync<T: Send + Sync>() {}
+        assert_send_sync::<LvCoreMultimodalBridge>();
+
+        let bridge = LvCoreMultimodalBridge(GemmaEmbedder::deterministic_for_tests(2026_0501));
+        assert_eq!(bridge.dim(), 768);
+        assert_eq!(bridge.space_tag(), "lv-core-gemma-bridge-768-v1");
+
+        let img_rgb = vec![180u8; 8 * 8 * 3];
+        let pcm = vec![0.12f32; 3_200];
+        let grip = [0.0f32, 0.1, 0.1, 0.0, 0.1, 2.2, 2.1, 0.1, 0.1, 2.0, 2.3, 0.1, 0.0, 0.1, 0.1, 0.0];
+        let grip_noisy = [0.0f32, 0.12, 0.08, 0.0, 0.1, 2.15, 2.05, 0.1, 0.09, 2.02, 2.25, 0.1, 0.0, 0.1, 0.1, 0.0];
+        let vibro = [0.2f32, 0.3, 1.8, 0.4, 0.1, 0.05, 0.02, 0.01];
+
+        for slice in [
+            MultimodalSlice::Text("steady center pad grip"),
+            MultimodalSlice::RgbPatch { width: 8, height: 8, rgb: &img_rgb, kind: ModalityKind::Image },
+            MultimodalSlice::AudioPcm16k(&pcm),
+            MultimodalSlice::Features { kind: ModalityKind::TactileCurvature, values: &grip },
+            MultimodalSlice::Features { kind: ModalityKind::AudioVibro4kHz, values: &vibro },
+        ] {
+            let v = bridge.embed_part(slice);
+            assert_eq!(v.len(), 768);
+            let norm = v.iter().map(|x| x * x).sum::<f32>().sqrt();
+            assert!((norm - 1.0).abs() < 1e-4, "norm={norm}");
+        }
+
+        let v_a = bridge.embed_part(MultimodalSlice::Features { kind: ModalityKind::TactileCurvature, values: &grip });
+        let v_b = bridge.embed_part(MultimodalSlice::Features { kind: ModalityKind::TactileCurvature, values: &grip_noisy });
+        assert!(cosine(&v_a, &v_b) > 0.99);
+
+        let queries = [
+            MultimodalSlice::Text("steady center pad grip"),
+            MultimodalSlice::Features { kind: ModalityKind::TactileCurvature, values: &grip_noisy },
+            MultimodalSlice::Features { kind: ModalityKind::AudioVibro4kHz, values: &vibro },
+        ];
+        let candidates = [
+            MultimodalSlice::Text("steady center pad grip"),
+            MultimodalSlice::Features { kind: ModalityKind::TactileCurvature, values: &grip },
+            MultimodalSlice::Features { kind: ModalityKind::AudioVibro4kHz, values: &vibro },
+        ];
+        let scores = cross_modal_scores(&bridge, &queries, &candidates);
+        let (assign, _) = cross_modal_assign(&scores, -1.0, 0.0);
+        assert_eq!(assign[0].map(|a| a.0), Some(0));
+        assert_eq!(assign[1].map(|a| a.0), Some(1));
+        assert_eq!(assign[2].map(|a| a.0), Some(2));
+
+        // Guarded double centering abstains on flat ties
+        let tie_scores = vec![vec![0.8, 0.2, 0.5], vec![0.2, 0.8, 0.5], vec![0.5, 0.5, 0.5]];
+        let (tie_assign, _) = cross_modal_assign(&tie_scores, -1.0, 0.0);
+        assert_eq!(tie_assign[2], None);
     }
 }

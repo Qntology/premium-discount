@@ -7,8 +7,8 @@
 use premium_discount_eval::biomech_audit::{
     classify_harness_load, compute_axis_fidelity, evaluate_assistive_tradeoff, evaluate_clinical_stop,
     evaluate_clock_drift, evaluate_lexicographic_cmdp, evaluate_real_to_sim_fidelity, evaluate_shift_test,
-    verify_croissant_rai, verify_lerobot_v3_info, AxisFidelityMetrics, ClinicalStopInput, HarnessFallClass,
-    LexCmdpLimits, LexCmdpSample,
+    evaluate_track_sim2real_gate, verify_croissant_rai, verify_lerobot_v3_info, AxisFidelityMetrics,
+    ClinicalStopInput, HardwareSim2RealTrack, HarnessFallClass, LexCmdpLimits, LexCmdpSample, TrackAuditInput,
 };
 use premium_discount_eval::calib::{audit_calibration_holdout, beta_calib_fit, platt_fit_or_prior, BetaCalibParams};
 use premium_discount_eval::ranking::{evaluate_gate_e1, GateExit, Polarity};
@@ -125,4 +125,80 @@ fn scenario_d1_d6_physical_auditing_pipeline_and_schema_gates() {
         "rai:dataUseCases": "assistive gait benchmarking"
     });
     assert!(verify_croissant_rai(&rai).is_empty());
+}
+
+#[test]
+fn scenario_dual_track_budget_envelope_vs_highend_waveform_and_lag_detection() {
+    let v_r: Vec<f64> = (0..16).map(|i| 0.2 + 0.95 * ((i as f64) * std::f64::consts::PI / 15.0).sin()).collect();
+    let v_s: Vec<f64> = v_r.iter().enumerate().map(|(i, v)| v + 0.015 * (i as f64).cos()).collect();
+    let ap_r: Vec<f64> = (0..16).map(|i| -0.18 * (2.0 * std::f64::consts::PI * (i as f64) / 15.0).sin()).collect();
+    let ap_s: Vec<f64> = ap_r.iter().enumerate().map(|(i, v)| v + 0.008 * ((i as f64) * 1.5).cos()).collect();
+    let mom_r: Vec<f64> = (0..16).map(|i| 0.1 + 1.15 * ((i as f64) * std::f64::consts::PI / 15.0).sin().powf(1.5)).collect();
+    let mom_s: Vec<f64> = mom_r.iter().enumerate().map(|(i, v)| v + 0.018 * ((i as f64) * 2.1).sin()).collect();
+    let ml_r: Vec<f64> = (0..16).map(|i| 0.05 + 0.14 * ((i as f64) * std::f64::consts::PI / 7.5).sin()).collect();
+    let ml_s: Vec<f64> = ml_r.iter().enumerate().map(|(i, v)| v + 0.012 * ((i as f64) * 2.0).sin()).collect();
+
+    let vf = compute_axis_fidelity(&v_r, &v_s).unwrap();
+    let apf = compute_axis_fidelity(&ap_r, &ap_s).unwrap();
+    let momf = compute_axis_fidelity(&mom_r, &mom_s).unwrap();
+    let mlf = compute_axis_fidelity(&ml_r, &ml_s).unwrap();
+    let ap_corrupt = compute_axis_fidelity(&ap_r, &ap_s.iter().map(|v| -v).collect::<Vec<_>>()).unwrap();
+
+    // Corrupted ap_grf fails 4-axis check even when v_grf, mom, ml_grf are clean
+    assert!(evaluate_real_to_sim_fidelity(vf, apf, momf, mlf, 3.0).passed);
+    assert!(!evaluate_real_to_sim_fidelity(vf, ap_corrupt, momf, mlf, 3.0).passed);
+
+    // Real-vs-Sim Shift Test catches 2-frame lagged sim waveform
+    let lagged: Vec<f64> = (0usize..16).map(|i| v_s[i.saturating_sub(2)]).collect();
+    let shift_ok = evaluate_shift_test(&v_r, &v_s, 3).unwrap();
+    let shift_lag = evaluate_shift_test(&v_r, &lagged, 3).unwrap();
+    assert!(shift_ok.sync_aligned && shift_ok.best_lag_frames == 0);
+    assert!(!shift_lag.sync_aligned && shift_lag.best_lag_frames != 0);
+
+    // Track L allows conservative overload refusal + probing latency; Track H requires 4-axis + lag 0 + GMO <= 5 ms
+    let low_pass = evaluate_track_sim2real_gate(
+        HardwareSim2RealTrack::LowEndBudgetEnvelope,
+        &TrackAuditInput {
+            zmp_margin: 0.16,
+            rcof_over_acof: 0.58,
+            overload_attempted: true,
+            overload_refused: true,
+            thermal_within_budget: true,
+            control_provenance_clean: true,
+            v_grf: Some(vf),
+            ap_grf: Some(ap_corrupt),
+            sagittal_moment: Some(momf),
+            ml_grf: Some(mlf),
+            foot_sliding_pct: 5.5,
+            shift_aligned: false,
+            best_lag_frames: 2,
+            reflex_latency_ms: 22.0,
+            reflex_queued: 0,
+            gmo_detect_latency_ms: None,
+        },
+    );
+    assert!(low_pass.passed);
+
+    let high_fail = evaluate_track_sim2real_gate(
+        HardwareSim2RealTrack::HighEndWaveformFidelity,
+        &TrackAuditInput {
+            zmp_margin: 0.21,
+            rcof_over_acof: 0.49,
+            overload_attempted: true,
+            overload_refused: true,
+            thermal_within_budget: true,
+            control_provenance_clean: true,
+            v_grf: Some(vf),
+            ap_grf: Some(ap_corrupt),
+            sagittal_moment: Some(momf),
+            ml_grf: Some(mlf),
+            foot_sliding_pct: 3.2,
+            shift_aligned: true,
+            best_lag_frames: 0,
+            reflex_latency_ms: 9.0,
+            reflex_queued: 0,
+            gmo_detect_latency_ms: Some(2.5),
+        },
+    );
+    assert!(!high_fail.passed && high_fail.violations.contains(&"four_axis_waveform_fidelity_failed"));
 }

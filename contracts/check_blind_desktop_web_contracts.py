@@ -45,11 +45,26 @@ def main() -> int:
         problems.append(f"expected 6 physical positives and 6 negatives, got {len(phys['positives'])}/{len(phys['negatives'])}")
     if len(doc["focus_divergence_scenarios"]) != 4 or len(doc["hazard_scenarios"]) != 3:
         problems.append("unexpected focus/hazard scenario counts")
+    audit_waves = doc["physical_d1_d6_audit"]
+    for key in ("ap_grf_real", "ap_grf_sim", "sagittal_moment_real", "sagittal_moment_sim"):
+        if not audit_waves.get(key):
+            problems.append(f"missing {key} in physical_d1_d6_audit")
+    if audit_waves.get("ap_grf_real") == audit_waves.get("v_grf_real"):
+        problems.append("ap_grf_real must be distinct from v_grf_real")
+    if audit_waves.get("sagittal_moment_real") == audit_waves.get("v_grf_real"):
+        problems.append("sagittal_moment_real must be distinct from v_grf_real")
+    htr = doc["hardware_track_scenarios"]
+    if len(htr["positives"]) != 4 or len(htr["negatives"]) != 4:
+        problems.append(f"expected 4+4 hardware_track_scenarios, got {len(htr['positives'])}/{len(htr['negatives'])}")
 
     rs_text = HARNESS_RS.read_text(encoding="utf-8")
-    for forbidden in ('"BDW-', '"PHYS-'):
+    for forbidden in ('"BDW-', '"PHYS-', '"HTR-'):
         if forbidden in rs_text:
             problems.append(f"blind_desktop_web.rs hardcodes case id literal {forbidden}")
+    if "evaluate_shift_test(&v_r, &v_r" in rs_text or "evaluate_shift_test(v_r, v_r" in rs_text:
+        problems.append("blind_desktop_web.rs uses self-correlation Shift Test shortcut")
+    if "AxisFidelityMetrics { pearson_r:" in rs_text:
+        problems.append("blind_desktop_web.rs hardcodes AxisFidelityMetrics literal instead of real waveform computation")
 
     if problems:
         for p in problems:
@@ -59,7 +74,8 @@ def main() -> int:
     print(
         f"blind_desktop_web_sds_v2 OK: {len(doc['positives'])}+{len(doc['negatives'])} BDW, "
         f"{len(phys['positives'])}+{len(phys['negatives'])} PHYS, "
-        f"{len(doc['focus_divergence_scenarios'])} focus, {len(doc['hazard_scenarios'])} hazard"
+        f"{len(doc['focus_divergence_scenarios'])} focus, {len(doc['hazard_scenarios'])} hazard, "
+        f"{len(htr['positives'])}+{len(htr['negatives'])} HTR"
     )
     return 0
 

@@ -1640,3 +1640,6 @@ louis-vision 엔진 결함 4건(L1 ~ L4)은 호스트 기대로 적고 재고정
 - **2026-12-01 (추가 테스트 시나리오 및 `louis-vision` PR #17 핀 정렬)**:
   - `apps/Cargo.toml` 및 `.github/scripts/verify-pins.py`의 `louis-vision` 10개 크레이트 핀을 PR #17 머지 커밋 `0eac8153b4bdcd43cc7f23b8bfedb99f536ab8dd`로 고정.
   - `contracts/blind_desktop_web_sds_v2.json`·`blind_desktop_web.rs`에 D1~D6 피지컬 양성/음성(6+6), 4계층 포커스 괴리(4), 로그생존 해저드 가중치(3) 시나리오와 `lv-screen`/`lv-router` 교차 통합 시나리오 추가, `eval`·`nav_live` E2E 라이프사이클 테스트 확장.
+- **2026-12-01 (Sim2Real 축약 교정 및 Track L/H 이원화 게이트)**:
+  - `biomech_audit`: `HardwareSim2RealTrack` (`LowEndBudgetEnvelope` / `HighEndWaveformFidelity`), `evaluate_track_sim2real_gate` 추가.
+  - `blind_desktop_web.rs` & `contracts/blind_desktop_web_sds_v2.json`: `ap_grf`·`sagittal_moment` 실파형 4축 대조로 축 중복/상수 하드코딩 제거, Shift Test 자기상관(`&v_r`)을 실-시뮬 대조(`&v_s`)로 교정, `hardware_track_scenarios` 4+4 및 `[meta]` 오판 검증 2건 추가, 계약 스크립트에 안티-쇼트컷 정적 검사 반영.

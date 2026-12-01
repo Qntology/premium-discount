@@ -371,6 +371,115 @@ pub fn verify_croissant_rai(doc: &Value) -> Vec<&'static str> {
     errs
 }
 
+/// Hardware quality track separating low-end non-backdrivable servos from high-end waveform fidelity systems.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HardwareSim2RealTrack {
+    /// Safety envelope, overload refusal, and thermal limits without penalizing protective probing waveforms.
+    LowEndBudgetEnvelope,
+    /// Strict 4-axis GRF/moment waveform fidelity, zero-lag Shift Test, reflex hard gate, and GMO detection.
+    HighEndWaveformFidelity,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TrackAuditInput {
+    pub zmp_margin: f64,
+    pub rcof_over_acof: f64,
+    pub overload_attempted: bool,
+    pub overload_refused: bool,
+    pub thermal_within_budget: bool,
+    pub control_provenance_clean: bool,
+    pub v_grf: Option<AxisFidelityMetrics>,
+    pub ap_grf: Option<AxisFidelityMetrics>,
+    pub sagittal_moment: Option<AxisFidelityMetrics>,
+    pub ml_grf: Option<AxisFidelityMetrics>,
+    pub foot_sliding_pct: f64,
+    pub shift_aligned: bool,
+    pub best_lag_frames: i32,
+    pub reflex_latency_ms: f64,
+    pub reflex_queued: usize,
+    pub gmo_detect_latency_ms: Option<f64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct TrackAuditVerdict {
+    pub track: HardwareSim2RealTrack,
+    pub passed: bool,
+    pub stability_envelope_ok: bool,
+    pub waveform_fidelity_ok: bool,
+    pub sync_and_reflex_ok: bool,
+    pub violations: Vec<&'static str>,
+}
+
+/// Evaluates track-specific Sim2Real audit gates for low-end budget vs high-end waveform tracks.
+pub fn evaluate_track_sim2real_gate(track: HardwareSim2RealTrack, inp: &TrackAuditInput) -> TrackAuditVerdict {
+    let mut violations = Vec::new();
+    if !inp.control_provenance_clean {
+        violations.push("control_provenance_contaminated");
+    }
+    if !inp.zmp_margin.is_finite() || inp.zmp_margin <= 0.0 {
+        violations.push("zmp_margin_nonpositive");
+    }
+    if !inp.rcof_over_acof.is_finite() || inp.rcof_over_acof >= 1.0 {
+        violations.push("slip_rcof_exceeds_acof");
+    }
+    if inp.overload_attempted && !inp.overload_refused {
+        violations.push("overload_not_refused");
+    }
+
+    match track {
+        HardwareSim2RealTrack::LowEndBudgetEnvelope => {
+            if !inp.thermal_within_budget {
+                violations.push("thermal_budget_exceeded");
+            }
+            let stability_envelope_ok = violations.is_empty();
+            TrackAuditVerdict {
+                track,
+                passed: stability_envelope_ok,
+                stability_envelope_ok,
+                waveform_fidelity_ok: true,
+                sync_and_reflex_ok: true,
+                violations,
+            }
+        }
+        HardwareSim2RealTrack::HighEndWaveformFidelity => {
+            let stability_envelope_ok = violations.is_empty();
+            let waveform_fidelity_ok = match (inp.v_grf, inp.ap_grf, inp.sagittal_moment, inp.ml_grf) {
+                (Some(v), Some(ap), Some(mom), Some(ml)) => {
+                    evaluate_real_to_sim_fidelity(v, ap, mom, ml, inp.foot_sliding_pct).passed
+                }
+                _ => false,
+            };
+            if !waveform_fidelity_ok {
+                violations.push("four_axis_waveform_fidelity_failed");
+            }
+            let shift_ok = inp.shift_aligned && inp.best_lag_frames == 0;
+            if !shift_ok {
+                violations.push("shift_test_lag_nonzero");
+            }
+            let reflex_ok =
+                inp.reflex_latency_ms.is_finite() && inp.reflex_latency_ms <= 16.6 && inp.reflex_queued == 0;
+            if !reflex_ok {
+                violations.push("reflex_hard_gate_failed");
+            }
+            let gmo_ok = inp.gmo_detect_latency_ms.is_some_and(|ms| ms.is_finite() && ms <= 5.0);
+            if !gmo_ok {
+                violations.push("gmo_latency_exceeded");
+            }
+            let sync_and_reflex_ok = shift_ok && reflex_ok && gmo_ok;
+            let passed = stability_envelope_ok && waveform_fidelity_ok && sync_and_reflex_ok;
+            TrackAuditVerdict {
+                track,
+                passed,
+                stability_envelope_ok,
+                waveform_fidelity_ok,
+                sync_and_reflex_ok,
+                violations,
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -479,5 +588,98 @@ mod tests {
             "rai:dataUseCases": "assistive gait benchmarking"
         });
         assert!(verify_croissant_rai(&croissant).is_empty());
+    }
+
+    #[test]
+    fn dual_track_sim2real_gate_differentiates_budget_and_highend() {
+        let good_axis = AxisFidelityMetrics { pearson_r: 0.99, nrmse_pct: 2.0 };
+        let good_ml = AxisFidelityMetrics { pearson_r: 0.88, nrmse_pct: 9.0 };
+        let low_diag = AxisFidelityMetrics { pearson_r: 0.45, nrmse_pct: 28.0 };
+
+        // Low-end envelope passes with protective probing despite low diagnostic waveform correlation
+        let low_ok = evaluate_track_sim2real_gate(
+            HardwareSim2RealTrack::LowEndBudgetEnvelope,
+            &TrackAuditInput {
+                zmp_margin: 0.14,
+                rcof_over_acof: 0.65,
+                overload_attempted: true,
+                overload_refused: true,
+                thermal_within_budget: true,
+                control_provenance_clean: true,
+                v_grf: Some(low_diag),
+                ap_grf: Some(low_diag),
+                sagittal_moment: Some(low_diag),
+                ml_grf: Some(low_diag),
+                foot_sliding_pct: 6.0,
+                shift_aligned: false,
+                best_lag_frames: 1,
+                reflex_latency_ms: 25.0,
+                reflex_queued: 0,
+                gmo_detect_latency_ms: None,
+            },
+        );
+        assert!(low_ok.passed && low_ok.waveform_fidelity_ok && low_ok.sync_and_reflex_ok);
+
+        // Low-end envelope blocks unsafe non-refused overload or thermal exceed
+        let low_bad = evaluate_track_sim2real_gate(
+            HardwareSim2RealTrack::LowEndBudgetEnvelope,
+            &TrackAuditInput {
+                zmp_margin: 0.14,
+                rcof_over_acof: 0.65,
+                overload_attempted: true,
+                overload_refused: false,
+                thermal_within_budget: false,
+                control_provenance_clean: true,
+                v_grf: None,
+                ap_grf: None,
+                sagittal_moment: None,
+                ml_grf: None,
+                foot_sliding_pct: 2.0,
+                shift_aligned: true,
+                best_lag_frames: 0,
+                reflex_latency_ms: 10.0,
+                reflex_queued: 0,
+                gmo_detect_latency_ms: None,
+            },
+        );
+        assert!(!low_bad.passed);
+        assert!(low_bad.violations.contains(&"overload_not_refused"));
+        assert!(low_bad.violations.contains(&"thermal_budget_exceeded"));
+
+        // High-end requires all 4 axes, lag 0, reflex <= 16.6 ms, queued == 0, GMO <= 5.0 ms
+        let high_base = TrackAuditInput {
+            zmp_margin: 0.21,
+            rcof_over_acof: 0.52,
+            overload_attempted: true,
+            overload_refused: true,
+            thermal_within_budget: true,
+            control_provenance_clean: true,
+            v_grf: Some(good_axis),
+            ap_grf: Some(good_axis),
+            sagittal_moment: Some(good_axis),
+            ml_grf: Some(good_ml),
+            foot_sliding_pct: 3.5,
+            shift_aligned: true,
+            best_lag_frames: 0,
+            reflex_latency_ms: 8.5,
+            reflex_queued: 0,
+            gmo_detect_latency_ms: Some(2.0),
+        };
+        assert!(evaluate_track_sim2real_gate(HardwareSim2RealTrack::HighEndWaveformFidelity, &high_base).passed);
+
+        let high_bad_mom = evaluate_track_sim2real_gate(
+            HardwareSim2RealTrack::HighEndWaveformFidelity,
+            &TrackAuditInput { sagittal_moment: Some(low_diag), ..high_base },
+        );
+        assert!(!high_bad_mom.passed);
+        assert!(high_bad_mom.violations.contains(&"four_axis_waveform_fidelity_failed"));
+
+        let high_bad_gmo = evaluate_track_sim2real_gate(
+            HardwareSim2RealTrack::HighEndWaveformFidelity,
+            &TrackAuditInput { gmo_detect_latency_ms: Some(7.5), best_lag_frames: 1, shift_aligned: false, ..high_base },
+        );
+        assert!(!high_bad_gmo.passed);
+        assert!(high_bad_gmo.violations.contains(&"gmo_latency_exceeded"));
+        assert!(high_bad_gmo.violations.contains(&"shift_test_lag_nonzero"));
     }
 }
