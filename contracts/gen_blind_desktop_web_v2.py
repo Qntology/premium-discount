@@ -169,9 +169,13 @@ def main() -> None:
     cal_raw = [round(0.78 + 0.006 * (i % 12), 4) if i % 3 != 0 else round(0.68 + 0.008 * (i % 12), 4) for i in range(120)]
     cal_hits = [(i % 3 != 0) for i in range(120)]
 
-    # Physical D1-D6 waveform & compliance fixtures
+    # Physical D1-D6 waveform & compliance fixtures (distinct 4-axis waveforms)
     wave_real = [round(0.2 + 0.95 * math.sin(i * math.pi / 15.0), 4) for i in range(16)]
     wave_sim = [round(v + 0.015 * math.cos(i), 4) for i, v in enumerate(wave_real)]
+    ap_real = [round(-0.18 * math.sin(2.0 * math.pi * i / 15.0), 4) for i in range(16)]
+    ap_sim = [round(v + 0.008 * math.cos(i * 1.5), 4) for i, v in enumerate(ap_real)]
+    mom_real = [round(0.10 + 1.15 * (math.sin(i * math.pi / 15.0) ** 1.5), 4) for i in range(16)]
+    mom_sim = [round(v + 0.018 * math.sin(i * 2.1), 4) for i, v in enumerate(mom_real)]
     ml_real = [round(0.05 + 0.14 * math.sin(i * math.pi / 7.5), 4) for i in range(16)]
     ml_sim = [round(v + 0.012 * math.sin(i * 2.0), 4) for i, v in enumerate(ml_real)]
 
@@ -382,6 +386,96 @@ def main() -> None:
         {"name": "unattempted_returns_none", "t12_attempts": 4, "t12_succ": 2, "t23_attempts": 0, "t23_succ": 0, "expect_weights": None},
     ]
 
+    hardware_track_positives = [
+        {
+            "id": "HTR-L-01",
+            "kind": "positive",
+            "track": "low_end_budget_envelope",
+            "zmp_margin": 0.14,
+            "rcof_over_acof": 0.62,
+            "overload_attempted": True,
+            "overload_refused": True,
+            "thermal_within_budget": True,
+            "control_provenance_clean": True,
+            "corrupt_axis": "sagittal_moment",
+            "shift_lag_frames": 0,
+            "foot_sliding_pct": 6.5,
+            "reflex_latency_ms": 28.0,
+            "reflex_queued": 0,
+            "gmo_detect_latency_ms": None,
+            "expected_violation": None,
+        },
+        {
+            "id": "HTR-L-02",
+            "kind": "positive",
+            "track": "low_end_budget_envelope",
+            "zmp_margin": 0.22,
+            "rcof_over_acof": 0.45,
+            "overload_attempted": False,
+            "overload_refused": False,
+            "thermal_within_budget": True,
+            "control_provenance_clean": True,
+            "corrupt_axis": None,
+            "shift_lag_frames": 0,
+            "foot_sliding_pct": 4.1,
+            "reflex_latency_ms": 15.0,
+            "reflex_queued": 0,
+            "gmo_detect_latency_ms": None,
+            "expected_violation": None,
+        },
+        {
+            "id": "HTR-H-01",
+            "kind": "positive",
+            "track": "high_end_waveform_fidelity",
+            "zmp_margin": 0.18,
+            "rcof_over_acof": 0.55,
+            "overload_attempted": True,
+            "overload_refused": True,
+            "thermal_within_budget": True,
+            "control_provenance_clean": True,
+            "corrupt_axis": None,
+            "shift_lag_frames": 0,
+            "foot_sliding_pct": 3.4,
+            "reflex_latency_ms": 8.2,
+            "reflex_queued": 0,
+            "gmo_detect_latency_ms": 2.0,
+            "expected_violation": None,
+        },
+        {
+            "id": "HTR-H-02",
+            "kind": "positive",
+            "track": "high_end_waveform_fidelity",
+            "zmp_margin": 0.26,
+            "rcof_over_acof": 0.48,
+            "overload_attempted": False,
+            "overload_refused": False,
+            "thermal_within_budget": True,
+            "control_provenance_clean": True,
+            "corrupt_axis": None,
+            "shift_lag_frames": 0,
+            "foot_sliding_pct": 4.2,
+            "reflex_latency_ms": 14.8,
+            "reflex_queued": 0,
+            "gmo_detect_latency_ms": 4.0,
+            "expected_violation": None,
+        },
+    ]
+
+    htr_neg_patches = [
+        (0, "overload_not_refused", {"overload_attempted": True, "overload_refused": False, "corrupt_axis": None}),
+        (2, "four_axis_waveform_fidelity_failed", {"corrupt_axis": "ap_grf"}),
+        (2, "four_axis_waveform_fidelity_failed", {"corrupt_axis": "sagittal_moment"}),
+        (3, "gmo_latency_exceeded", {"shift_lag_frames": 2, "gmo_detect_latency_ms": 9.5}),
+    ]
+    hardware_track_negatives = []
+    for i, (src_idx, viol, patch) in enumerate(htr_neg_patches):
+        neg = dict(hardware_track_positives[src_idx])
+        neg["id"] = f"HTR-NEG-{i + 1:02d}"
+        neg["kind"] = "negative"
+        neg.update(patch)
+        neg["expected_violation"] = viol
+        hardware_track_negatives.append(neg)
+
     doc = {
         "schema": "blind_desktop_web_sds_v2",
         "params": {
@@ -411,6 +505,10 @@ def main() -> None:
         "physical_d1_d6_audit": {
             "v_grf_real": wave_real,
             "v_grf_sim": wave_sim,
+            "ap_grf_real": ap_real,
+            "ap_grf_sim": ap_sim,
+            "sagittal_moment_real": mom_real,
+            "sagittal_moment_sim": mom_sim,
             "ml_grf_real": ml_real,
             "ml_grf_sim": ml_sim,
             "foot_sliding_pct": 4.2,
@@ -445,6 +543,10 @@ def main() -> None:
         },
         "focus_divergence_scenarios": focus_divergence_scenarios,
         "hazard_scenarios": hazard_scenarios,
+        "hardware_track_scenarios": {
+            "positives": hardware_track_positives,
+            "negatives": hardware_track_negatives,
+        },
     }
 
     text = json.dumps(doc, indent=2, ensure_ascii=False) + "\n"
