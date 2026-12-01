@@ -45,8 +45,9 @@ pub use behavior::{
 };
 pub use capture::{black_frame, CaptureGuard, CaptureVerdict, BLACKOUT_FRAMES, BLACK_FRAME_RATIO, BLACK_LUMA_MAX};
 pub use credit::{
-    accept_window_ms, listening_adjusted_ms, run_credit, step_fault_mask, InputSurfaceRole, RunCredit, StepOutcome, ACCEPT_WINDOW_MS, BOTTLENECK_Z, NOOP_CLICK_FAULT,
-    SCREEN_READER_ACCEPT_WINDOW_MS,
+    accept_window_ms, dimensionless_time_ratio, listening_adjusted_ms, listening_adjusted_ms_with_pace, run_credit, step_fault_mask,
+    DigitalOverloadTracker, InputSurfaceRole, RunCredit, SpeechPaceProfile, StepOutcome, ACCEPT_WINDOW_MS, BOTTLENECK_Z,
+    DEFAULT_TAU_MIN_MS, MAX_CONSECUTIVE_CANCEL_LOOPS, MAX_TTS_WPM, MIN_TTS_WPM, NOOP_CLICK_FAULT, SCREEN_READER_ACCEPT_WINDOW_MS,
 };
 pub use diffview::{diff_polarity, hunks, polarity_prefix, unified_lines, DiffLine, DiffPolarity, Hunk, SideCell, SideRow, DIFF_SATURATION_MIN};
 pub use dom::{selector_template, DomNode, SELECTOR_DEPTH};
@@ -80,7 +81,7 @@ pub use privacy::{
 };
 pub use region::{
     above_layer, contrast_ratio, destructive, destructive_neighbors, indent_tree, inside_modal, lit_states, merge, names_in_context, overflowing, placeholder_name, region_delta, relative_luminance, RegionDelta, DELTA_MOVE_TOL,
-    WCAG_AA_LARGE, WCAG_AA_NORMAL, tree_pixel_divergence, Divergence, LIT_ALL_OFF, LIT_ALL_ON, LIT_GAP, merge_absorbing, obscured_ratio, sensitive_screen, unobscure_scroll, unobscure_scroll_x, IndentNode, Rect, Region,
+    WCAG_AA_LARGE, WCAG_AA_NORMAL, tree_pixel_divergence, virtualized_scroll_has_more, Divergence, LIT_ALL_OFF, LIT_ALL_ON, LIT_GAP, merge_absorbing, obscured_ratio, sensitive_screen, unobscure_scroll, unobscure_scroll_x, IndentNode, Rect, Region,
     Role, Source, CONTAIN_ABSORB, LAYER_BLOCKS, MERGE_IOU,
 };
 pub use resume::{

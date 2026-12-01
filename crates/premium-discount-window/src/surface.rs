@@ -449,6 +449,81 @@ pub fn assess_surfaces(windows: &[VisibleWindowEntry], capture: PxRect) -> OsSur
     verdict
 }
 
+/// Windows 10 v2004 build number (`WDA_EXCLUDEFROMCAPTURE` support floor).
+pub const WIN10_2004_BUILD: u32 = 19_041;
+
+/// Recommends `WDA_EXCLUDEFROMCAPTURE` on Windows 10 2004+ (`>= 19041`) and `WDA_MONITOR` on older builds.
+pub const fn recommended_display_affinity(os_build: u32) -> u32 {
+    if os_build >= WIN10_2004_BUILD {
+        WDA_EXCLUDEFROMCAPTURE
+    } else {
+        WDA_MONITOR
+    }
+}
+
+/// Action plan when a foreign sensitive window (e.g. notepad password list during remote screen share) triggers lockdown:
+/// deploy an opaque local scrim controlled by this process (`WDA_EXCLUDEFROMCAPTURE`) plus an urgent `FactsOnly` warning.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ForeignSensitiveScrimPlan {
+    pub deploy_local_scrim: bool,
+    pub scrim_rect: Option<PxRect>,
+    pub urgent_voice_facts_only: bool,
+    pub signal: Option<SurfaceSignal>,
+}
+
+pub fn plan_foreign_sensitive_scrim(verdict: &OsSurfaceVerdict, capture: PxRect) -> ForeignSensitiveScrimPlan {
+    if let Some(hit) = verdict.lockdown() {
+        ForeignSensitiveScrimPlan {
+            deploy_local_scrim: true,
+            scrim_rect: Some(hit.visible.intersect(capture).unwrap_or(capture)),
+            urgent_voice_facts_only: true,
+            signal: Some(hit.signal),
+        }
+    } else {
+        ForeignSensitiveScrimPlan {
+            deploy_local_scrim: false,
+            scrim_rect: None,
+            urgent_voice_facts_only: false,
+            signal: None,
+        }
+    }
+}
+
+/// Four-layer Win32 focus arbitration snapshot (`foreground`, `GUITHREADINFO.hwndFocus`, UIA focus, overlay hit).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FocusLayers {
+    pub foreground_hwnd: u64,
+    pub gui_focus_hwnd: u64,
+    pub uia_focus_hwnd: u64,
+    pub overlay_hit_hwnd: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FocusDivergence {
+    Aligned,
+    OverlayIntercepted,
+    GuiThreadSplit,
+    UiaTreeDesync,
+}
+
+pub fn classify_focus_divergence(layers: FocusLayers, self_overlay_hwnd: u64) -> FocusDivergence {
+    if self_overlay_hwnd != 0 && layers.overlay_hit_hwnd == self_overlay_hwnd {
+        FocusDivergence::OverlayIntercepted
+    } else if layers.foreground_hwnd != 0
+        && layers.gui_focus_hwnd != 0
+        && layers.foreground_hwnd != layers.gui_focus_hwnd
+    {
+        FocusDivergence::GuiThreadSplit
+    } else if layers.uia_focus_hwnd != 0
+        && layers.uia_focus_hwnd != layers.foreground_hwnd
+        && layers.uia_focus_hwnd != layers.gui_focus_hwnd
+    {
+        FocusDivergence::UiaTreeDesync
+    } else {
+        FocusDivergence::Aligned
+    }
+}
+
 
 /// 송출(방송 · 화면 공유)할 화면에서 남에게 보이면 안 되는 창의 종류 ([`broadcast_exposure`])
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -840,5 +915,39 @@ mod tests {
             Some((0.5, 0.5, 0.5, 0.5))
         );
         assert_eq!(a.normalized_in(PxRect::new(500, 500, 600, 600)), None);
+    }
+
+    #[test]
+    fn foreign_sensitive_scrim_affinity_fallback_and_focus_layers() {
+        assert_eq!(recommended_display_affinity(WIN10_2004_BUILD), WDA_EXCLUDEFROMCAPTURE);
+        assert_eq!(recommended_display_affinity(18_363), WDA_MONITOR);
+
+        let remote_secret = win(88, "notepad.exe", "passwords.txt - Notepad", PxRect::new(100, 100, 700, 600));
+        let v = assess_surfaces(&[remote_secret], MONITOR);
+        let plan = plan_foreign_sensitive_scrim(&v, MONITOR);
+        assert!(plan.deploy_local_scrim && plan.urgent_voice_facts_only);
+        assert_eq!(plan.scrim_rect, Some(PxRect::new(100, 100, 700, 600)));
+
+        assert_eq!(
+            classify_focus_divergence(
+                FocusLayers { foreground_hwnd: 10, gui_focus_hwnd: 10, uia_focus_hwnd: 10, overlay_hit_hwnd: 99 },
+                99,
+            ),
+            FocusDivergence::OverlayIntercepted
+        );
+        assert_eq!(
+            classify_focus_divergence(
+                FocusLayers { foreground_hwnd: 10, gui_focus_hwnd: 20, uia_focus_hwnd: 20, overlay_hit_hwnd: 0 },
+                99,
+            ),
+            FocusDivergence::GuiThreadSplit
+        );
+        assert_eq!(
+            classify_focus_divergence(
+                FocusLayers { foreground_hwnd: 10, gui_focus_hwnd: 10, uia_focus_hwnd: 30, overlay_hit_hwnd: 0 },
+                99,
+            ),
+            FocusDivergence::UiaTreeDesync
+        );
     }
 }

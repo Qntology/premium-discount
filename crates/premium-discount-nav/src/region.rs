@@ -799,6 +799,17 @@ pub fn tree_pixel_divergence(regions: &[Region], scanned: &Rect, iou: f32) -> Di
     Divergence { tree_only, pixels_only }
 }
 
+/// Virtualized list scroll guard: returns `true` when `scroll_percent` has not yet reached the
+/// bottom (`100 - bottom_tol_pct`), preventing premature end-of-list declarations on UIA virtualized grids.
+pub fn virtualized_scroll_has_more(scroll_percent: f32, bottom_tol_pct: f32) -> bool {
+    let tol = if bottom_tol_pct.is_finite() {
+        bottom_tol_pct.clamp(0.0, 10.0)
+    } else {
+        0.5
+    };
+    scroll_percent.is_finite() && scroll_percent < (100.0 - tol)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1179,5 +1190,13 @@ mod tests {
         assert_eq!(r.display_name(), "가운데 그림");
         let r = region("nav>a", Role::Link, "로그인", (0.0, 0.9, 0.1, 0.05), Source::Tree);
         assert_eq!(r.display_name(), "로그인");
+    }
+
+    #[test]
+    fn virtualized_scroll_guard_prevents_false_end_of_list() {
+        assert!(virtualized_scroll_has_more(42.0, 0.5));
+        assert!(virtualized_scroll_has_more(99.0, 0.5));
+        assert!(!virtualized_scroll_has_more(99.6, 0.5));
+        assert!(!virtualized_scroll_has_more(100.0, 0.5));
     }
 }

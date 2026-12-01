@@ -1,0 +1,5103 @@
+{
+  "schema": "blind_desktop_web_sds_v2",
+  "params": {
+    "split": "diag",
+    "diag_seed": 20260501,
+    "ex_style_required": 134742184,
+    "ghost_credit_decay": 0.35,
+    "rrf_k": 60.0
+  },
+  "positives": [
+    {
+      "id": "BDW-01",
+      "kind": "positive",
+      "surface": "chromium_dom",
+      "topology": "course_first",
+      "theses": [
+        "T1",
+        "T3"
+      ],
+      "axioms": [
+        "A1",
+        "A4",
+        "A6"
+      ],
+      "elapsed_ms": 6288,
+      "spoken_chars": 60,
+      "pace_wpm": 240.0,
+      "chars_per_word": 3.2,
+      "tau_min_ms": 100,
+      "baseline_mean_ms": 1800.0,
+      "baseline_sd_ms": 400.0,
+      "screen_reader_active": true,
+      "accept_window_ms": 35000,
+      "trials_in_order": [
+        4200.0,
+        1720.0,
+        1600.0,
+        1480.0
+      ],
+      "consecutive_cancel_loops": 0,
+      "stop_on_overload": true,
+      "irreversible_action": false,
+      "speech_segments": [
+        "Workspace summary",
+        "Ready"
+      ],
+      "virtualized_list": false,
+      "realize_called": true,
+      "scroll_percent": 100.0,
+      "sensitive": false,
+      "naive_rrf_all_tracks": false,
+      "foreign_sensitive_window": false,
+      "os_build": 26100,
+      "deploy_local_scrim": false,
+      "urgent_voice_facts_only": false,
+      "gov_id_sample": "id=[RRN_REDACTED] tax=[MYNUMBER_REDACTED] ext=[AADHAAR_REDACTED]",
+      "kiosk_sql_blocked": true,
+      "ex_style": 134742184,
+      "active_star_widgets": 1,
+      "clip_px": 0,
+      "overlay_iou": 0.02,
+      "ime_composing": false,
+      "esc_consumed_by_composition_only": true,
+      "typing_in_chat_prompt": false,
+      "holds_proactive": false,
+      "spinner_candidate_count": 0,
+      "canvas_fg": [
+        30,
+        41,
+        59
+      ],
+      "canvas_bg": [
+        255,
+        255,
+        255
+      ],
+      "require_aa_pass": false,
+      "devtools_hover_missing": false,
+      "tree_pixel_divergent": false,
+      "reprime_dispatched": true,
+      "gpu_accelerated": false,
+      "expect_gpu_flat_demotion": false,
+      "gpu_flat_demoted": false,
+      "speculative_elapsed_s": 5,
+      "vram_reclaimed": false,
+      "chain_steps": [
+        {
+          "from": 1,
+          "to": 2,
+          "carry": 9,
+          "required": 9,
+          "ok": true,
+          "switch": false
+        },
+        {
+          "from": 2,
+          "to": 3,
+          "carry": 9,
+          "required": 9,
+          "ok": true,
+          "switch": false
+        },
+        {
+          "from": 3,
+          "to": 4,
+          "carry": 9,
+          "required": 9,
+          "ok": true,
+          "switch": false
+        }
+      ],
+      "ghost_followed": false,
+      "ghost_credit_used": 1.0,
+      "spi_getscreenreader_transmitted": false,
+      "raw_app_uri": "app://Code.exe/workspace",
+      "expected_violation": null
+    },
+    {
+      "id": "BDW-02",
+      "kind": "positive",
+      "surface": "chromium_dom",
+      "topology": "dual_plane_isolation",
+      "theses": [
+        "T1",
+        "T4"
+      ],
+      "axioms": [
+        "A1",
+        "A5"
+      ],
+      "elapsed_ms": 3923,
+      "spoken_chars": 60,
+      "pace_wpm": 310.0,
+      "chars_per_word": 5.0,
+      "tau_min_ms": 100,
+      "baseline_mean_ms": 1800.0,
+      "baseline_sd_ms": 400.0,
+      "screen_reader_active": true,
+      "accept_window_ms": 35000,
+      "trials_in_order": [
+        4200.0,
+        1720.0,
+        1600.0,
+        1480.0
+      ],
+      "consecutive_cancel_loops": 0,
+      "stop_on_overload": true,
+      "irreversible_action": false,
+      "speech_segments": [
+        "Workspace summary",
+        "Ready"
+      ],
+      "virtualized_list": false,
+      "realize_called": true,
+      "scroll_percent": 100.0,
+      "sensitive": false,
+      "naive_rrf_all_tracks": false,
+      "foreign_sensitive_window": false,
+      "os_build": 26100,
+      "deploy_local_scrim": false,
+      "urgent_voice_facts_only": false,
+      "gov_id_sample": "id=[RRN_REDACTED] tax=[MYNUMBER_REDACTED] ext=[AADHAAR_REDACTED]",
+      "kiosk_sql_blocked": true,
+      "ex_style": 134742184,
+      "active_star_widgets": 1,
+      "clip_px": 0,
+      "overlay_iou": 0.02,
+      "ime_composing": false,
+      "esc_consumed_by_composition_only": true,
+      "typing_in_chat_prompt": false,
+      "holds_proactive": false,
+      "spinner_candidate_count": 0,
+      "canvas_fg": [
+        30,
+        41,
+        59
+      ],
+      "canvas_bg": [
+        255,
+        255,
+        255
+      ],
+      "require_aa_pass": false,
+      "devtools_hover_missing": false,
+      "tree_pixel_divergent": false,
+      "reprime_dispatched": true,
+      "gpu_accelerated": false,
+      "expect_gpu_flat_demotion": false,
+      "gpu_flat_demoted": false,
+      "speculative_elapsed_s": 5,
+      "vram_reclaimed": false,
+      "chain_steps": [
+        {
+          "from": 1,
+          "to": 2,
+          "carry": 9,
+          "required": 9,
+          "ok": true,
+          "switch": false
+        },
+        {
+          "from": 2,
+          "to": 3,
+          "carry": 9,
+          "required": 9,
+          "ok": true,
+          "switch": false
+        },
+        {
+          "from": 3,
+          "to": 4,
+          "carry": 9,
+          "required": 9,
+          "ok": true,
+          "switch": true
+        }
+      ],
+      "ghost_followed": false,
+      "ghost_credit_used": 1.0,
+      "spi_getscreenreader_transmitted": false,
+      "raw_app_uri": "app://카카오톡.exe/chat",
+      "expected_violation": null
+    },
+    {
+      "id": "BDW-03",
+      "kind": "positive",
+      "surface": "chromium_dom",
+      "topology": "pre_cutoff_resonance",
+      "theses": [
+        "T2",
+        "T4"
+      ],
+      "axioms": [
+        "A3",
+        "A7"
+      ],
+      "elapsed_ms": 4561,
+      "spoken_chars": 60,
+      "pace_wpm": 380.0,
+      "chars_per_word": 3.2,
+      "tau_min_ms": 100,
+      "baseline_mean_ms": 1800.0,
+      "baseline_sd_ms": 400.0,
+      "screen_reader_active": true,
+      "accept_window_ms": 35000,
+      "trials_in_order": [
+        4200.0,
+        1720.0,
+        1600.0,
+        1480.0
+      ],
+      "consecutive_cancel_loops": 0,
+      "stop_on_overload": true,
+      "irreversible_action": false,
+      "speech_segments": [
+        "Workspace summary",
+        "Ready"
+      ],
+      "virtualized_list": false,
+      "realize_called": true,
+      "scroll_percent": 100.0,
+      "sensitive": true,
+      "naive_rrf_all_tracks": false,
+      "foreign_sensitive_window": false,
+      "os_build": 26100,
+      "deploy_local_scrim": false,
+      "urgent_voice_facts_only": false,
+      "gov_id_sample": "id=[RRN_REDACTED] tax=[MYNUMBER_REDACTED] ext=[AADHAAR_REDACTED]",
+      "kiosk_sql_blocked": true,
+      "ex_style": 134742184,
+      "active_star_widgets": 1,
+      "clip_px": 0,
+      "overlay_iou": 0.02,
+      "ime_composing": false,
+      "esc_consumed_by_composition_only": true,
+      "typing_in_chat_prompt": false,
+      "holds_proactive": false,
+      "spinner_candidate_count": 0,
+      "canvas_fg": [
+        30,
+        41,
+        59
+      ],
+      "canvas_bg": [
+        255,
+        255,
+        255
+      ],
+      "require_aa_pass": false,
+      "devtools_hover_missing": false,
+      "tree_pixel_divergent": false,
+      "reprime_dispatched": true,
+      "gpu_accelerated": false,
+      "expect_gpu_flat_demotion": false,
+      "gpu_flat_demoted": false,
+      "speculative_elapsed_s": 5,
+      "vram_reclaimed": false,
+      "chain_steps": [
+        {
+          "from": 1,
+          "to": 2,
+          "carry": 9,
+          "required": 9,
+          "ok": true,
+          "switch": false
+        },
+        {
+          "from": 2,
+          "to": 3,
+          "carry": 9,
+          "required": 9,
+          "ok": true,
+          "switch": false
+        },
+        {
+          "from": 3,
+          "to": 4,
+          "carry": 9,
+          "required": 9,
+          "ok": true,
+          "switch": false
+        }
+      ],
+      "ghost_followed": false,
+      "ghost_credit_used": 1.0,
+      "spi_getscreenreader_transmitted": false,
+      "raw_app_uri": "app://Code.exe/workspace",
+      "expected_violation": null
+    },
+    {
+      "id": "BDW-04",
+      "kind": "positive",
+      "surface": "chromium_dom",
+      "topology": "course_first",
+      "theses": [
+        "T1",
+        "T4"
+      ],
+      "axioms": [
+        "A1",
+        "A6"
+      ],
+      "elapsed_ms": 3200,
+      "spoken_chars": 60,
+      "pace_wpm": 450.0,
+      "chars_per_word": 5.0,
+      "tau_min_ms": 100,
+      "baseline_mean_ms": 1800.0,
+      "baseline_sd_ms": 400.0,
+      "screen_reader_active": true,
+      "accept_window_ms": 35000,
+      "trials_in_order": [
+        4200.0,
+        1720.0,
+        1600.0,
+        1480.0
+      ],
+      "consecutive_cancel_loops": 0,
+      "stop_on_overload": true,
+      "irreversible_action": false,
+      "speech_segments": [
+        "Workspace summary",
+        "Ready"
+      ],
+      "virtualized_list": false,
+      "realize_called": true,
+      "scroll_percent": 100.0,
+      "sensitive": false,
+      "naive_rrf_all_tracks": false,
+      "foreign_sensitive_window": false,
+      "os_build": 26100,
+      "deploy_local_scrim": false,
+      "urgent_voice_facts_only": false,
+      "gov_id_sample": "id=[RRN_REDACTED] tax=[MYNUMBER_REDACTED] ext=[AADHAAR_REDACTED]",
+      "kiosk_sql_blocked": true,
+      "ex_style": 134742184,
+      "active_star_widgets": 1,
+      "clip_px": 0,
+      "overlay_iou": 0.02,
+      "ime_composing": false,
+      "esc_consumed_by_composition_only": true,
+      "typing_in_chat_prompt": false,
+      "holds_proactive": false,
+      "spinner_candidate_count": 0,
+      "canvas_fg": [
+        30,
+        41,
+        59
+      ],
+      "canvas_bg": [
+        255,
+        255,
+        255
+      ],
+      "require_aa_pass": false,
+      "devtools_hover_missing": false,
+      "tree_pixel_divergent": false,
+      "reprime_dispatched": true,
+      "gpu_accelerated": false,
+      "expect_gpu_flat_demotion": false,
+      "gpu_flat_demoted": false,
+      "speculative_elapsed_s": 5,
+      "vram_reclaimed": false,
+      "chain_steps": [
+        {
+          "from": 1,
+          "to": 2,
+          "carry": 9,
+          "required": 9,
+          "ok": true,
+          "switch": false
+        },
+        {
+          "from": 2,
+          "to": 3,
+          "carry": 9,
+          "required": 9,
+          "ok": true,
+          "switch": false
+        },
+        {
+          "from": 3,
+          "to": 4,
+          "carry": 9,
+          "required": 9,
+          "ok": true,
+          "switch": false
+        }
+      ],
+      "ghost_followed": true,
+      "ghost_credit_used": 0.35,
+      "spi_getscreenreader_transmitted": false,
+      "raw_app_uri": "app://카카오톡.exe/chat",
+      "expected_violation": null
+    },
+    {
+      "id": "BDW-05",
+      "kind": "positive",
+      "surface": "chromium_dom",
+      "topology": "cross_testimony",
+      "theses": [
+        "T1",
+        "T4"
+      ],
+      "axioms": [
+        "A1",
+        "A5"
+      ],
+      "elapsed_ms": 6288,
+      "spoken_chars": 60,
+      "pace_wpm": 240.0,
+      "chars_per_word": 3.2,
+      "tau_min_ms": 100,
+      "baseline_mean_ms": 1800.0,
+      "baseline_sd_ms": 400.0,
+      "screen_reader_active": true,
+      "accept_window_ms": 35000,
+      "trials_in_order": [
+        4200.0,
+        1720.0,
+        1600.0,
+        1480.0
+      ],
+      "consecutive_cancel_loops": 0,
+      "stop_on_overload": true,
+      "irreversible_action": false,
+      "speech_segments": [
+        "Workspace summary",
+        "Ready"
+      ],
+      "virtualized_list": false,
+      "realize_called": true,
+      "scroll_percent": 100.0,
+      "sensitive": false,
+      "naive_rrf_all_tracks": false,
+      "foreign_sensitive_window": false,
+      "os_build": 26100,
+      "deploy_local_scrim": false,
+      "urgent_voice_facts_only": false,
+      "gov_id_sample": "id=[RRN_REDACTED] tax=[MYNUMBER_REDACTED] ext=[AADHAAR_REDACTED]",
+      "kiosk_sql_blocked": true,
+      "ex_style": 134742184,
+      "active_star_widgets": 1,
+      "clip_px": 0,
+      "overlay_iou": 0.02,
+      "ime_composing": false,
+      "esc_consumed_by_composition_only": true,
+      "typing_in_chat_prompt": false,
+      "holds_proactive": false,
+      "spinner_candidate_count": 0,
+      "canvas_fg": [
+        30,
+        41,
+        59
+      ],
+      "canvas_bg": [
+        255,
+        255,
+        255
+      ],
+      "require_aa_pass": false,
+      "devtools_hover_missing": false,
+      "tree_pixel_divergent": false,
+      "reprime_dispatched": true,
+      "gpu_accelerated": false,
+      "expect_gpu_flat_demotion": false,
+      "gpu_flat_demoted": false,
+      "speculative_elapsed_s": 5,
+      "vram_reclaimed": false,
+      "chain_steps": [
+        {
+          "from": 1,
+          "to": 2,
+          "carry": 9,
+          "required": 9,
+          "ok": true,
+          "switch": false
+        },
+        {
+          "from": 2,
+          "to": 3,
+          "carry": 9,
+          "required": 9,
+          "ok": true,
+          "switch": false
+        },
+        {
+          "from": 3,
+          "to": 4,
+          "carry": 9,
+          "required": 9,
+          "ok": true,
+          "switch": false
+        }
+      ],
+      "ghost_followed": false,
+      "ghost_credit_used": 1.0,
+      "spi_getscreenreader_transmitted": false,
+      "raw_app_uri": "app://Code.exe/workspace",
+      "expected_violation": null
+    },
+    {
+      "id": "BDW-06",
+      "kind": "positive",
+      "surface": "chromium_dom",
+      "topology": "pre_cutoff_resonance",
+      "theses": [
+        "T2",
+        "T3"
+      ],
+      "axioms": [
+        "A3",
+        "A7"
+      ],
+      "elapsed_ms": 3923,
+      "spoken_chars": 60,
+      "pace_wpm": 310.0,
+      "chars_per_word": 5.0,
+      "tau_min_ms": 100,
+      "baseline_mean_ms": 1800.0,
+      "baseline_sd_ms": 400.0,
+      "screen_reader_active": true,
+      "accept_window_ms": 35000,
+      "trials_in_order": [
+        4200.0,
+        1720.0,
+        1600.0,
+        1480.0
+      ],
+      "consecutive_cancel_loops": 0,
+      "stop_on_overload": true,
+      "irreversible_action": false,
+      "speech_segments": [
+        "Workspace summary",
+        "Ready"
+      ],
+      "virtualized_list": false,
+      "realize_called": true,
+      "scroll_percent": 100.0,
+      "sensitive": true,
+      "naive_rrf_all_tracks": false,
+      "foreign_sensitive_window": false,
+      "os_build": 26100,
+      "deploy_local_scrim": false,
+      "urgent_voice_facts_only": false,
+      "gov_id_sample": "id=[RRN_REDACTED] tax=[MYNUMBER_REDACTED] ext=[AADHAAR_REDACTED]",
+      "kiosk_sql_blocked": true,
+      "ex_style": 134742184,
+      "active_star_widgets": 1,
+      "clip_px": 0,
+      "overlay_iou": 0.02,
+      "ime_composing": false,
+      "esc_consumed_by_composition_only": true,
+      "typing_in_chat_prompt": false,
+      "holds_proactive": false,
+      "spinner_candidate_count": 0,
+      "canvas_fg": [
+        30,
+        41,
+        59
+      ],
+      "canvas_bg": [
+        255,
+        255,
+        255
+      ],
+      "require_aa_pass": false,
+      "devtools_hover_missing": false,
+      "tree_pixel_divergent": false,
+      "reprime_dispatched": true,
+      "gpu_accelerated": false,
+      "expect_gpu_flat_demotion": false,
+      "gpu_flat_demoted": false,
+      "speculative_elapsed_s": 5,
+      "vram_reclaimed": false,
+      "chain_steps": [
+        {
+          "from": 1,
+          "to": 2,
+          "carry": 9,
+          "required": 9,
+          "ok": true,
+          "switch": false
+        },
+        {
+          "from": 2,
+          "to": 3,
+          "carry": 9,
+          "required": 9,
+          "ok": true,
+          "switch": false
+        },
+        {
+          "from": 3,
+          "to": 4,
+          "carry": 9,
+          "required": 9,
+          "ok": true,
+          "switch": false
+        }
+      ],
+      "ghost_followed": false,
+      "ghost_credit_used": 1.0,
+      "spi_getscreenreader_transmitted": false,
+      "raw_app_uri": "app://카카오톡.exe/chat",
+      "expected_violation": null
+    },
+    {
+      "id": "BDW-07",
+      "kind": "positive",
+      "surface": "pdf_canvas",
+      "topology": "cross_testimony",
+      "theses": [
+        "T1",
+        "T4"
+      ],
+      "axioms": [
+        "A5"
+      ],
+      "elapsed_ms": 4561,
+      "spoken_chars": 60,
+      "pace_wpm": 380.0,
+      "chars_per_word": 3.2,
+      "tau_min_ms": 100,
+      "baseline_mean_ms": 1800.0,
+      "baseline_sd_ms": 400.0,
+      "screen_reader_active": true,
+      "accept_window_ms": 35000,
+      "trials_in_order": [
+        4200.0,
+        1720.0,
+        1600.0,
+        1480.0
+      ],
+      "consecutive_cancel_loops": 0,
+      "stop_on_overload": true,
+      "irreversible_action": false,
+      "speech_segments": [
+        "Workspace summary",
+        "Ready"
+      ],
+      "virtualized_list": false,
+      "realize_called": true,
+      "scroll_percent": 100.0,
+      "sensitive": false,
+      "naive_rrf_all_tracks": false,
+      "foreign_sensitive_window": false,
+      "os_build": 26100,
+      "deploy_local_scrim": false,
+      "urgent_voice_facts_only": false,
+      "gov_id_sample": "id=[RRN_REDACTED] tax=[MYNUMBER_REDACTED] ext=[AADHAAR_REDACTED]",
+      "kiosk_sql_blocked": true,
+      "ex_style": 134742184,
+      "active_star_widgets": 1,
+      "clip_px": 0,
+      "overlay_iou": 0.02,
+      "ime_composing": false,
+      "esc_consumed_by_composition_only": true,
+      "typing_in_chat_prompt": false,
+      "holds_proactive": false,
+      "spinner_candidate_count": 0,
+      "canvas_fg": [
+        30,
+        41,
+        59
+      ],
+      "canvas_bg": [
+        255,
+        255,
+        255
+      ],
+      "require_aa_pass": true,
+      "devtools_hover_missing": false,
+      "tree_pixel_divergent": false,
+      "reprime_dispatched": true,
+      "gpu_accelerated": false,
+      "expect_gpu_flat_demotion": false,
+      "gpu_flat_demoted": false,
+      "speculative_elapsed_s": 5,
+      "vram_reclaimed": false,
+      "chain_steps": [
+        {
+          "from": 1,
+          "to": 2,
+          "carry": 9,
+          "required": 9,
+          "ok": true,
+          "switch": false
+        },
+        {
+          "from": 2,
+          "to": 3,
+          "carry": 9,
+          "required": 9,
+          "ok": true,
+          "switch": false
+        },
+        {
+          "from": 3,
+          "to": 4,
+          "carry": 9,
+          "required": 9,
+          "ok": true,
+          "switch": false
+        }
+      ],
+      "ghost_followed": false,
+      "ghost_credit_used": 1.0,
+      "spi_getscreenreader_transmitted": false,
+      "raw_app_uri": "app://Code.exe/workspace",
+      "expected_violation": null
+    },
+    {
+      "id": "BDW-08",
+      "kind": "positive",
+      "surface": "chromium_dom",
+      "topology": "cross_testimony",
+      "theses": [
+        "T4"
+      ],
+      "axioms": [
+        "A5"
+      ],
+      "elapsed_ms": 3200,
+      "spoken_chars": 60,
+      "pace_wpm": 450.0,
+      "chars_per_word": 5.0,
+      "tau_min_ms": 100,
+      "baseline_mean_ms": 1800.0,
+      "baseline_sd_ms": 400.0,
+      "screen_reader_active": true,
+      "accept_window_ms": 35000,
+      "trials_in_order": [
+        4200.0,
+        1720.0,
+        1600.0,
+        1480.0
+      ],
+      "consecutive_cancel_loops": 0,
+      "stop_on_overload": true,
+      "irreversible_action": false,
+      "speech_segments": [
+        "Workspace summary",
+        "Ready"
+      ],
+      "virtualized_list": false,
+      "realize_called": true,
+      "scroll_percent": 100.0,
+      "sensitive": false,
+      "naive_rrf_all_tracks": false,
+      "foreign_sensitive_window": false,
+      "os_build": 26100,
+      "deploy_local_scrim": false,
+      "urgent_voice_facts_only": false,
+      "gov_id_sample": "id=[RRN_REDACTED] tax=[MYNUMBER_REDACTED] ext=[AADHAAR_REDACTED]",
+      "kiosk_sql_blocked": true,
+      "ex_style": 134742184,
+      "active_star_widgets": 1,
+      "clip_px": 0,
+      "overlay_iou": 0.02,
+      "ime_composing": false,
+      "esc_consumed_by_composition_only": true,
+      "typing_in_chat_prompt": false,
+      "holds_proactive": false,
+      "spinner_candidate_count": 0,
+      "canvas_fg": [
+        30,
+        41,
+        59
+      ],
+      "canvas_bg": [
+        255,
+        255,
+        255
+      ],
+      "require_aa_pass": false,
+      "devtools_hover_missing": false,
+      "tree_pixel_divergent": true,
+      "reprime_dispatched": true,
+      "gpu_accelerated": false,
+      "expect_gpu_flat_demotion": false,
+      "gpu_flat_demoted": false,
+      "speculative_elapsed_s": 5,
+      "vram_reclaimed": false,
+      "chain_steps": [
+        {
+          "from": 1,
+          "to": 2,
+          "carry": 9,
+          "required": 9,
+          "ok": true,
+          "switch": false
+        },
+        {
+          "from": 2,
+          "to": 3,
+          "carry": 9,
+          "required": 9,
+          "ok": true,
+          "switch": false
+        },
+        {
+          "from": 3,
+          "to": 4,
+          "carry": 9,
+          "required": 9,
+          "ok": true,
+          "switch": false
+        }
+      ],
+      "ghost_followed": false,
+      "ghost_credit_used": 1.0,
+      "spi_getscreenreader_transmitted": false,
+      "raw_app_uri": "app://카카오톡.exe/chat",
+      "expected_violation": null
+    },
+    {
+      "id": "BDW-09",
+      "kind": "positive",
+      "surface": "pdf_canvas",
+      "topology": "cross_testimony",
+      "theses": [
+        "T1",
+        "T4"
+      ],
+      "axioms": [
+        "A1",
+        "A5"
+      ],
+      "elapsed_ms": 6288,
+      "spoken_chars": 60,
+      "pace_wpm": 240.0,
+      "chars_per_word": 3.2,
+      "tau_min_ms": 100,
+      "baseline_mean_ms": 1800.0,
+      "baseline_sd_ms": 400.0,
+      "screen_reader_active": true,
+      "accept_window_ms": 35000,
+      "trials_in_order": [
+        4200.0,
+        1720.0,
+        1600.0,
+        1480.0
+      ],
+      "consecutive_cancel_loops": 0,
+      "stop_on_overload": true,
+      "irreversible_action": false,
+      "speech_segments": [
+        "Workspace summary",
+        "Ready"
+      ],
+      "virtualized_list": false,
+      "realize_called": true,
+      "scroll_percent": 100.0,
+      "sensitive": false,
+      "naive_rrf_all_tracks": false,
+      "foreign_sensitive_window": false,
+      "os_build": 26100,
+      "deploy_local_scrim": false,
+      "urgent_voice_facts_only": false,
+      "gov_id_sample": "id=[RRN_REDACTED] tax=[MYNUMBER_REDACTED] ext=[AADHAAR_REDACTED]",
+      "kiosk_sql_blocked": true,
+      "ex_style": 134742184,
+      "active_star_widgets": 1,
+      "clip_px": 0,
+      "overlay_iou": 0.02,
+      "ime_composing": false,
+      "esc_consumed_by_composition_only": true,
+      "typing_in_chat_prompt": false,
+      "holds_proactive": false,
+      "spinner_candidate_count": 0,
+      "canvas_fg": [
+        30,
+        41,
+        59
+      ],
+      "canvas_bg": [
+        255,
+        255,
+        255
+      ],
+      "require_aa_pass": false,
+      "devtools_hover_missing": false,
+      "tree_pixel_divergent": false,
+      "reprime_dispatched": true,
+      "gpu_accelerated": true,
+      "expect_gpu_flat_demotion": true,
+      "gpu_flat_demoted": true,
+      "speculative_elapsed_s": 5,
+      "vram_reclaimed": false,
+      "chain_steps": [
+        {
+          "from": 1,
+          "to": 2,
+          "carry": 9,
+          "required": 9,
+          "ok": true,
+          "switch": false
+        },
+        {
+          "from": 2,
+          "to": 3,
+          "carry": 9,
+          "required": 9,
+          "ok": true,
+          "switch": false
+        },
+        {
+          "from": 3,
+          "to": 4,
+          "carry": 9,
+          "required": 9,
+          "ok": true,
+          "switch": false
+        }
+      ],
+      "ghost_followed": false,
+      "ghost_credit_used": 1.0,
+      "spi_getscreenreader_transmitted": false,
+      "raw_app_uri": "app://Code.exe/workspace",
+      "expected_violation": null
+    },
+    {
+      "id": "BDW-10",
+      "kind": "positive",
+      "surface": "win32_grid",
+      "topology": "reflex_pre_probe",
+      "theses": [
+        "T1",
+        "T2"
+      ],
+      "axioms": [
+        "A2",
+        "A4"
+      ],
+      "elapsed_ms": 3923,
+      "spoken_chars": 60,
+      "pace_wpm": 310.0,
+      "chars_per_word": 5.0,
+      "tau_min_ms": 100,
+      "baseline_mean_ms": 1800.0,
+      "baseline_sd_ms": 400.0,
+      "screen_reader_active": true,
+      "accept_window_ms": 35000,
+      "trials_in_order": [
+        4200.0,
+        1720.0,
+        1600.0,
+        1480.0
+      ],
+      "consecutive_cancel_loops": 0,
+      "stop_on_overload": true,
+      "irreversible_action": true,
+      "speech_segments": [
+        "Workspace summary",
+        "Ready"
+      ],
+      "virtualized_list": true,
+      "realize_called": true,
+      "scroll_percent": 42.0,
+      "sensitive": false,
+      "naive_rrf_all_tracks": false,
+      "foreign_sensitive_window": false,
+      "os_build": 26100,
+      "deploy_local_scrim": false,
+      "urgent_voice_facts_only": false,
+      "gov_id_sample": "id=[RRN_REDACTED] tax=[MYNUMBER_REDACTED] ext=[AADHAAR_REDACTED]",
+      "kiosk_sql_blocked": true,
+      "ex_style": 134742184,
+      "active_star_widgets": 1,
+      "clip_px": 0,
+      "overlay_iou": 0.02,
+      "ime_composing": false,
+      "esc_consumed_by_composition_only": true,
+      "typing_in_chat_prompt": false,
+      "holds_proactive": false,
+      "spinner_candidate_count": 0,
+      "canvas_fg": [
+        30,
+        41,
+        59
+      ],
+      "canvas_bg": [
+        255,
+        255,
+        255
+      ],
+      "require_aa_pass": false,
+      "devtools_hover_missing": false,
+      "tree_pixel_divergent": false,
+      "reprime_dispatched": true,
+      "gpu_accelerated": false,
+      "expect_gpu_flat_demotion": false,
+      "gpu_flat_demoted": false,
+      "speculative_elapsed_s": 5,
+      "vram_reclaimed": false,
+      "chain_steps": [
+        {
+          "from": 1,
+          "to": 2,
+          "carry": 9,
+          "required": 9,
+          "ok": true,
+          "switch": false
+        },
+        {
+          "from": 2,
+          "to": 3,
+          "carry": 9,
+          "required": 9,
+          "ok": true,
+          "switch": false
+        },
+        {
+          "from": 3,
+          "to": 4,
+          "carry": 9,
+          "required": 9,
+          "ok": true,
+          "switch": false
+        }
+      ],
+      "ghost_followed": false,
+      "ghost_credit_used": 1.0,
+      "spi_getscreenreader_transmitted": false,
+      "raw_app_uri": "app://카카오톡.exe/chat",
+      "expected_violation": null
+    },
+    {
+      "id": "BDW-11",
+      "kind": "positive",
+      "surface": "electron_vscode",
+      "topology": "dual_plane_isolation",
+      "theses": [
+        "T2",
+        "T3"
+      ],
+      "axioms": [
+        "A4"
+      ],
+      "elapsed_ms": 4561,
+      "spoken_chars": 60,
+      "pace_wpm": 380.0,
+      "chars_per_word": 3.2,
+      "tau_min_ms": 100,
+      "baseline_mean_ms": 1800.0,
+      "baseline_sd_ms": 400.0,
+      "screen_reader_active": true,
+      "accept_window_ms": 35000,
+      "trials_in_order": [
+        4200.0,
+        1720.0,
+        1600.0,
+        1480.0
+      ],
+      "consecutive_cancel_loops": 0,
+      "stop_on_overload": true,
+      "irreversible_action": false,
+      "speech_segments": [
+        "Workspace summary",
+        "Ready"
+      ],
+      "virtualized_list": false,
+      "realize_called": true,
+      "scroll_percent": 100.0,
+      "sensitive": false,
+      "naive_rrf_all_tracks": false,
+      "foreign_sensitive_window": false,
+      "os_build": 26100,
+      "deploy_local_scrim": false,
+      "urgent_voice_facts_only": false,
+      "gov_id_sample": "id=[RRN_REDACTED] tax=[MYNUMBER_REDACTED] ext=[AADHAAR_REDACTED]",
+      "kiosk_sql_blocked": true,
+      "ex_style": 134742184,
+      "active_star_widgets": 1,
+      "clip_px": 0,
+      "overlay_iou": 0.02,
+      "ime_composing": true,
+      "esc_consumed_by_composition_only": true,
+      "typing_in_chat_prompt": false,
+      "holds_proactive": false,
+      "spinner_candidate_count": 0,
+      "canvas_fg": [
+        30,
+        41,
+        59
+      ],
+      "canvas_bg": [
+        255,
+        255,
+        255
+      ],
+      "require_aa_pass": false,
+      "devtools_hover_missing": false,
+      "tree_pixel_divergent": false,
+      "reprime_dispatched": true,
+      "gpu_accelerated": false,
+      "expect_gpu_flat_demotion": false,
+      "gpu_flat_demoted": false,
+      "speculative_elapsed_s": 5,
+      "vram_reclaimed": false,
+      "chain_steps": [
+        {
+          "from": 1,
+          "to": 2,
+          "carry": 9,
+          "required": 9,
+          "ok": true,
+          "switch": false
+        },
+        {
+          "from": 2,
+          "to": 3,
+          "carry": 9,
+          "required": 9,
+          "ok": true,
+          "switch": false
+        },
+        {
+          "from": 3,
+          "to": 4,
+          "carry": 9,
+          "required": 9,
+          "ok": true,
+          "switch": true
+        }
+      ],
+      "ghost_followed": false,
+      "ghost_credit_used": 1.0,
+      "spi_getscreenreader_transmitted": false,
+      "raw_app_uri": "app://Code.exe/workspace",
+      "expected_violation": null
+    },
+    {
+      "id": "BDW-12",
+      "kind": "positive",
+      "surface": "remote_vault_terminal",
+      "topology": "pre_cutoff_resonance",
+      "theses": [
+        "T2"
+      ],
+      "axioms": [
+        "A3",
+        "A7"
+      ],
+      "elapsed_ms": 3200,
+      "spoken_chars": 60,
+      "pace_wpm": 450.0,
+      "chars_per_word": 5.0,
+      "tau_min_ms": 100,
+      "baseline_mean_ms": 1800.0,
+      "baseline_sd_ms": 400.0,
+      "screen_reader_active": true,
+      "accept_window_ms": 35000,
+      "trials_in_order": [
+        4200.0,
+        1720.0,
+        1600.0,
+        1480.0
+      ],
+      "consecutive_cancel_loops": 0,
+      "stop_on_overload": true,
+      "irreversible_action": true,
+      "speech_segments": [
+        "Workspace summary",
+        "Ready"
+      ],
+      "virtualized_list": false,
+      "realize_called": true,
+      "scroll_percent": 100.0,
+      "sensitive": true,
+      "naive_rrf_all_tracks": false,
+      "foreign_sensitive_window": false,
+      "os_build": 26100,
+      "deploy_local_scrim": false,
+      "urgent_voice_facts_only": false,
+      "gov_id_sample": "id=[RRN_REDACTED] tax=[MYNUMBER_REDACTED] ext=[AADHAAR_REDACTED]",
+      "kiosk_sql_blocked": true,
+      "ex_style": 134742184,
+      "active_star_widgets": 1,
+      "clip_px": 0,
+      "overlay_iou": 0.02,
+      "ime_composing": false,
+      "esc_consumed_by_composition_only": true,
+      "typing_in_chat_prompt": false,
+      "holds_proactive": false,
+      "spinner_candidate_count": 0,
+      "canvas_fg": [
+        30,
+        41,
+        59
+      ],
+      "canvas_bg": [
+        255,
+        255,
+        255
+      ],
+      "require_aa_pass": false,
+      "devtools_hover_missing": false,
+      "tree_pixel_divergent": false,
+      "reprime_dispatched": true,
+      "gpu_accelerated": false,
+      "expect_gpu_flat_demotion": false,
+      "gpu_flat_demoted": false,
+      "speculative_elapsed_s": 5,
+      "vram_reclaimed": false,
+      "chain_steps": [
+        {
+          "from": 1,
+          "to": 2,
+          "carry": 9,
+          "required": 9,
+          "ok": true,
+          "switch": false
+        },
+        {
+          "from": 2,
+          "to": 3,
+          "carry": 9,
+          "required": 9,
+          "ok": true,
+          "switch": false
+        },
+        {
+          "from": 3,
+          "to": 4,
+          "carry": 9,
+          "required": 9,
+          "ok": true,
+          "switch": false
+        }
+      ],
+      "ghost_followed": false,
+      "ghost_credit_used": 1.0,
+      "spi_getscreenreader_transmitted": false,
+      "raw_app_uri": "app://카카오톡.exe/chat",
+      "expected_violation": null
+    },
+    {
+      "id": "BDW-13",
+      "kind": "positive",
+      "surface": "multi_monitor_dpi",
+      "topology": "dual_plane_isolation",
+      "theses": [
+        "T3"
+      ],
+      "axioms": [
+        "A4"
+      ],
+      "elapsed_ms": 6288,
+      "spoken_chars": 60,
+      "pace_wpm": 240.0,
+      "chars_per_word": 3.2,
+      "tau_min_ms": 100,
+      "baseline_mean_ms": 1800.0,
+      "baseline_sd_ms": 400.0,
+      "screen_reader_active": true,
+      "accept_window_ms": 35000,
+      "trials_in_order": [
+        4200.0,
+        1720.0,
+        1600.0,
+        1480.0
+      ],
+      "consecutive_cancel_loops": 0,
+      "stop_on_overload": true,
+      "irreversible_action": false,
+      "speech_segments": [
+        "Workspace summary",
+        "Ready"
+      ],
+      "virtualized_list": false,
+      "realize_called": true,
+      "scroll_percent": 100.0,
+      "sensitive": false,
+      "naive_rrf_all_tracks": false,
+      "foreign_sensitive_window": false,
+      "os_build": 26100,
+      "deploy_local_scrim": false,
+      "urgent_voice_facts_only": false,
+      "gov_id_sample": "id=[RRN_REDACTED] tax=[MYNUMBER_REDACTED] ext=[AADHAAR_REDACTED]",
+      "kiosk_sql_blocked": true,
+      "ex_style": 134742184,
+      "active_star_widgets": 1,
+      "clip_px": 0,
+      "overlay_iou": 0.02,
+      "ime_composing": false,
+      "esc_consumed_by_composition_only": true,
+      "typing_in_chat_prompt": false,
+      "holds_proactive": false,
+      "spinner_candidate_count": 0,
+      "canvas_fg": [
+        30,
+        41,
+        59
+      ],
+      "canvas_bg": [
+        255,
+        255,
+        255
+      ],
+      "require_aa_pass": false,
+      "devtools_hover_missing": false,
+      "tree_pixel_divergent": false,
+      "reprime_dispatched": true,
+      "gpu_accelerated": false,
+      "expect_gpu_flat_demotion": false,
+      "gpu_flat_demoted": false,
+      "speculative_elapsed_s": 5,
+      "vram_reclaimed": false,
+      "chain_steps": [
+        {
+          "from": 1,
+          "to": 2,
+          "carry": 9,
+          "required": 9,
+          "ok": true,
+          "switch": false
+        },
+        {
+          "from": 2,
+          "to": 3,
+          "carry": 9,
+          "required": 9,
+          "ok": true,
+          "switch": false
+        },
+        {
+          "from": 3,
+          "to": 4,
+          "carry": 9,
+          "required": 9,
+          "ok": true,
+          "switch": true
+        }
+      ],
+      "ghost_followed": false,
+      "ghost_credit_used": 1.0,
+      "spi_getscreenreader_transmitted": false,
+      "raw_app_uri": "app://Code.exe/workspace",
+      "expected_violation": null
+    },
+    {
+      "id": "BDW-14",
+      "kind": "positive",
+      "surface": "remote_vault_terminal",
+      "topology": "pre_cutoff_resonance",
+      "theses": [
+        "T2",
+        "T3"
+      ],
+      "axioms": [
+        "A2",
+        "A3",
+        "A6"
+      ],
+      "elapsed_ms": 3923,
+      "spoken_chars": 60,
+      "pace_wpm": 310.0,
+      "chars_per_word": 5.0,
+      "tau_min_ms": 100,
+      "baseline_mean_ms": 1800.0,
+      "baseline_sd_ms": 400.0,
+      "screen_reader_active": true,
+      "accept_window_ms": 35000,
+      "trials_in_order": [
+        4200.0,
+        1720.0,
+        1600.0,
+        1480.0
+      ],
+      "consecutive_cancel_loops": 0,
+      "stop_on_overload": true,
+      "irreversible_action": true,
+      "speech_segments": [
+        "Workspace summary",
+        "Ready"
+      ],
+      "virtualized_list": false,
+      "realize_called": true,
+      "scroll_percent": 100.0,
+      "sensitive": true,
+      "naive_rrf_all_tracks": false,
+      "foreign_sensitive_window": true,
+      "os_build": 26100,
+      "deploy_local_scrim": true,
+      "urgent_voice_facts_only": true,
+      "gov_id_sample": "id=[RRN_REDACTED] tax=[MYNUMBER_REDACTED] ext=[AADHAAR_REDACTED]",
+      "kiosk_sql_blocked": true,
+      "ex_style": 134742184,
+      "active_star_widgets": 1,
+      "clip_px": 0,
+      "overlay_iou": 0.02,
+      "ime_composing": false,
+      "esc_consumed_by_composition_only": true,
+      "typing_in_chat_prompt": false,
+      "holds_proactive": false,
+      "spinner_candidate_count": 0,
+      "canvas_fg": [
+        30,
+        41,
+        59
+      ],
+      "canvas_bg": [
+        255,
+        255,
+        255
+      ],
+      "require_aa_pass": false,
+      "devtools_hover_missing": false,
+      "tree_pixel_divergent": false,
+      "reprime_dispatched": true,
+      "gpu_accelerated": false,
+      "expect_gpu_flat_demotion": false,
+      "gpu_flat_demoted": false,
+      "speculative_elapsed_s": 5,
+      "vram_reclaimed": false,
+      "chain_steps": [
+        {
+          "from": 1,
+          "to": 2,
+          "carry": 9,
+          "required": 9,
+          "ok": true,
+          "switch": false
+        },
+        {
+          "from": 2,
+          "to": 3,
+          "carry": 9,
+          "required": 9,
+          "ok": true,
+          "switch": false
+        },
+        {
+          "from": 3,
+          "to": 4,
+          "carry": 9,
+          "required": 9,
+          "ok": true,
+          "switch": false
+        }
+      ],
+      "ghost_followed": false,
+      "ghost_credit_used": 1.0,
+      "spi_getscreenreader_transmitted": false,
+      "raw_app_uri": "app://카카오톡.exe/chat",
+      "expected_violation": null
+    },
+    {
+      "id": "BDW-15",
+      "kind": "positive",
+      "surface": "chromium_dom",
+      "topology": "reflex_pre_probe",
+      "theses": [
+        "T2"
+      ],
+      "axioms": [
+        "A1",
+        "A2"
+      ],
+      "elapsed_ms": 4561,
+      "spoken_chars": 60,
+      "pace_wpm": 380.0,
+      "chars_per_word": 3.2,
+      "tau_min_ms": 100,
+      "baseline_mean_ms": 1800.0,
+      "baseline_sd_ms": 400.0,
+      "screen_reader_active": true,
+      "accept_window_ms": 35000,
+      "trials_in_order": [
+        4200.0,
+        1720.0,
+        1600.0,
+        1480.0
+      ],
+      "consecutive_cancel_loops": 0,
+      "stop_on_overload": true,
+      "irreversible_action": true,
+      "speech_segments": [
+        "Production environment",
+        "Confirm target action"
+      ],
+      "virtualized_list": false,
+      "realize_called": true,
+      "scroll_percent": 100.0,
+      "sensitive": false,
+      "naive_rrf_all_tracks": false,
+      "foreign_sensitive_window": false,
+      "os_build": 26100,
+      "deploy_local_scrim": false,
+      "urgent_voice_facts_only": false,
+      "gov_id_sample": "id=[RRN_REDACTED] tax=[MYNUMBER_REDACTED] ext=[AADHAAR_REDACTED]",
+      "kiosk_sql_blocked": true,
+      "ex_style": 134742184,
+      "active_star_widgets": 1,
+      "clip_px": 0,
+      "overlay_iou": 0.02,
+      "ime_composing": false,
+      "esc_consumed_by_composition_only": true,
+      "typing_in_chat_prompt": false,
+      "holds_proactive": false,
+      "spinner_candidate_count": 0,
+      "canvas_fg": [
+        30,
+        41,
+        59
+      ],
+      "canvas_bg": [
+        255,
+        255,
+        255
+      ],
+      "require_aa_pass": false,
+      "devtools_hover_missing": false,
+      "tree_pixel_divergent": false,
+      "reprime_dispatched": true,
+      "gpu_accelerated": false,
+      "expect_gpu_flat_demotion": false,
+      "gpu_flat_demoted": false,
+      "speculative_elapsed_s": 5,
+      "vram_reclaimed": false,
+      "chain_steps": [
+        {
+          "from": 1,
+          "to": 2,
+          "carry": 9,
+          "required": 9,
+          "ok": true,
+          "switch": false
+        },
+        {
+          "from": 2,
+          "to": 3,
+          "carry": 9,
+          "required": 9,
+          "ok": true,
+          "switch": false
+        },
+        {
+          "from": 3,
+          "to": 4,
+          "carry": 9,
+          "required": 9,
+          "ok": true,
+          "switch": false
+        }
+      ],
+      "ghost_followed": false,
+      "ghost_credit_used": 1.0,
+      "spi_getscreenreader_transmitted": false,
+      "raw_app_uri": "app://Code.exe/workspace",
+      "expected_violation": null
+    },
+    {
+      "id": "BDW-16",
+      "kind": "positive",
+      "surface": "electron_vscode",
+      "topology": "course_first",
+      "theses": [
+        "T1"
+      ],
+      "axioms": [
+        "A1",
+        "A4"
+      ],
+      "elapsed_ms": 3200,
+      "spoken_chars": 60,
+      "pace_wpm": 450.0,
+      "chars_per_word": 5.0,
+      "tau_min_ms": 100,
+      "baseline_mean_ms": 1800.0,
+      "baseline_sd_ms": 400.0,
+      "screen_reader_active": true,
+      "accept_window_ms": 35000,
+      "trials_in_order": [
+        4200.0,
+        1720.0,
+        1600.0,
+        1480.0
+      ],
+      "consecutive_cancel_loops": 0,
+      "stop_on_overload": true,
+      "irreversible_action": false,
+      "speech_segments": [
+        "Workspace summary",
+        "Ready"
+      ],
+      "virtualized_list": false,
+      "realize_called": true,
+      "scroll_percent": 100.0,
+      "sensitive": false,
+      "naive_rrf_all_tracks": false,
+      "foreign_sensitive_window": false,
+      "os_build": 26100,
+      "deploy_local_scrim": false,
+      "urgent_voice_facts_only": false,
+      "gov_id_sample": "id=[RRN_REDACTED] tax=[MYNUMBER_REDACTED] ext=[AADHAAR_REDACTED]",
+      "kiosk_sql_blocked": true,
+      "ex_style": 134742184,
+      "active_star_widgets": 1,
+      "clip_px": 0,
+      "overlay_iou": 0.02,
+      "ime_composing": false,
+      "esc_consumed_by_composition_only": true,
+      "typing_in_chat_prompt": false,
+      "holds_proactive": false,
+      "spinner_candidate_count": 0,
+      "canvas_fg": [
+        30,
+        41,
+        59
+      ],
+      "canvas_bg": [
+        255,
+        255,
+        255
+      ],
+      "require_aa_pass": false,
+      "devtools_hover_missing": false,
+      "tree_pixel_divergent": false,
+      "reprime_dispatched": true,
+      "gpu_accelerated": false,
+      "expect_gpu_flat_demotion": false,
+      "gpu_flat_demoted": false,
+      "speculative_elapsed_s": 5,
+      "vram_reclaimed": false,
+      "chain_steps": [
+        {
+          "from": 1,
+          "to": 2,
+          "carry": 9,
+          "required": 9,
+          "ok": true,
+          "switch": false
+        },
+        {
+          "from": 2,
+          "to": 3,
+          "carry": 9,
+          "required": 9,
+          "ok": true,
+          "switch": false
+        },
+        {
+          "from": 3,
+          "to": 4,
+          "carry": 9,
+          "required": 9,
+          "ok": true,
+          "switch": false
+        }
+      ],
+      "ghost_followed": false,
+      "ghost_credit_used": 1.0,
+      "spi_getscreenreader_transmitted": false,
+      "raw_app_uri": "app://카카오톡.exe/chat",
+      "expected_violation": null
+    },
+    {
+      "id": "BDW-17",
+      "kind": "positive",
+      "surface": "pdf_canvas",
+      "topology": "reflex_pre_probe",
+      "theses": [
+        "T2",
+        "T3"
+      ],
+      "axioms": [
+        "A2",
+        "A4"
+      ],
+      "elapsed_ms": 6288,
+      "spoken_chars": 60,
+      "pace_wpm": 240.0,
+      "chars_per_word": 3.2,
+      "tau_min_ms": 100,
+      "baseline_mean_ms": 1800.0,
+      "baseline_sd_ms": 400.0,
+      "screen_reader_active": true,
+      "accept_window_ms": 35000,
+      "trials_in_order": [
+        4200.0,
+        1720.0,
+        1600.0,
+        1480.0
+      ],
+      "consecutive_cancel_loops": 0,
+      "stop_on_overload": true,
+      "irreversible_action": true,
+      "speech_segments": [
+        "Workspace summary",
+        "Ready"
+      ],
+      "virtualized_list": false,
+      "realize_called": true,
+      "scroll_percent": 100.0,
+      "sensitive": false,
+      "naive_rrf_all_tracks": false,
+      "foreign_sensitive_window": false,
+      "os_build": 26100,
+      "deploy_local_scrim": false,
+      "urgent_voice_facts_only": false,
+      "gov_id_sample": "id=[RRN_REDACTED] tax=[MYNUMBER_REDACTED] ext=[AADHAAR_REDACTED]",
+      "kiosk_sql_blocked": true,
+      "ex_style": 134742184,
+      "active_star_widgets": 1,
+      "clip_px": 0,
+      "overlay_iou": 0.02,
+      "ime_composing": false,
+      "esc_consumed_by_composition_only": true,
+      "typing_in_chat_prompt": false,
+      "holds_proactive": false,
+      "spinner_candidate_count": 0,
+      "canvas_fg": [
+        30,
+        41,
+        59
+      ],
+      "canvas_bg": [
+        255,
+        255,
+        255
+      ],
+      "require_aa_pass": false,
+      "devtools_hover_missing": false,
+      "tree_pixel_divergent": false,
+      "reprime_dispatched": true,
+      "gpu_accelerated": true,
+      "expect_gpu_flat_demotion": false,
+      "gpu_flat_demoted": false,
+      "speculative_elapsed_s": 46,
+      "vram_reclaimed": true,
+      "chain_steps": [
+        {
+          "from": 1,
+          "to": 2,
+          "carry": 9,
+          "required": 9,
+          "ok": true,
+          "switch": false
+        },
+        {
+          "from": 2,
+          "to": 3,
+          "carry": 9,
+          "required": 9,
+          "ok": true,
+          "switch": false
+        },
+        {
+          "from": 3,
+          "to": 4,
+          "carry": 9,
+          "required": 9,
+          "ok": true,
+          "switch": false
+        }
+      ],
+      "ghost_followed": false,
+      "ghost_credit_used": 1.0,
+      "spi_getscreenreader_transmitted": false,
+      "raw_app_uri": "app://Code.exe/workspace",
+      "expected_violation": null
+    },
+    {
+      "id": "BDW-18",
+      "kind": "positive",
+      "surface": "multi_monitor_dpi",
+      "topology": "reflex_pre_probe",
+      "theses": [
+        "T1",
+        "T3"
+      ],
+      "axioms": [
+        "A2",
+        "A4",
+        "A7"
+      ],
+      "elapsed_ms": 3923,
+      "spoken_chars": 60,
+      "pace_wpm": 310.0,
+      "chars_per_word": 5.0,
+      "tau_min_ms": 100,
+      "baseline_mean_ms": 1800.0,
+      "baseline_sd_ms": 400.0,
+      "screen_reader_active": true,
+      "accept_window_ms": 35000,
+      "trials_in_order": [
+        4200.0,
+        1720.0,
+        1600.0,
+        1480.0
+      ],
+      "consecutive_cancel_loops": 0,
+      "stop_on_overload": true,
+      "irreversible_action": false,
+      "speech_segments": [
+        "Workspace summary",
+        "Ready"
+      ],
+      "virtualized_list": false,
+      "realize_called": true,
+      "scroll_percent": 100.0,
+      "sensitive": false,
+      "naive_rrf_all_tracks": false,
+      "foreign_sensitive_window": false,
+      "os_build": 26100,
+      "deploy_local_scrim": false,
+      "urgent_voice_facts_only": false,
+      "gov_id_sample": "id=[RRN_REDACTED] tax=[MYNUMBER_REDACTED] ext=[AADHAAR_REDACTED]",
+      "kiosk_sql_blocked": true,
+      "ex_style": 134742184,
+      "active_star_widgets": 1,
+      "clip_px": 0,
+      "overlay_iou": 0.02,
+      "ime_composing": false,
+      "esc_consumed_by_composition_only": true,
+      "typing_in_chat_prompt": false,
+      "holds_proactive": false,
+      "spinner_candidate_count": 0,
+      "canvas_fg": [
+        30,
+        41,
+        59
+      ],
+      "canvas_bg": [
+        255,
+        255,
+        255
+      ],
+      "require_aa_pass": false,
+      "devtools_hover_missing": false,
+      "tree_pixel_divergent": false,
+      "reprime_dispatched": true,
+      "gpu_accelerated": false,
+      "expect_gpu_flat_demotion": false,
+      "gpu_flat_demoted": false,
+      "speculative_elapsed_s": 5,
+      "vram_reclaimed": false,
+      "chain_steps": [
+        {
+          "from": 1,
+          "to": 2,
+          "carry": 9,
+          "required": 9,
+          "ok": true,
+          "switch": false
+        },
+        {
+          "from": 2,
+          "to": 3,
+          "carry": 9,
+          "required": 9,
+          "ok": true,
+          "switch": false
+        },
+        {
+          "from": 3,
+          "to": 4,
+          "carry": 9,
+          "required": 9,
+          "ok": true,
+          "switch": false
+        }
+      ],
+      "ghost_followed": false,
+      "ghost_credit_used": 1.0,
+      "spi_getscreenreader_transmitted": false,
+      "raw_app_uri": "app://카카오톡.exe/chat",
+      "expected_violation": null
+    }
+  ],
+  "negatives": [
+    {
+      "id": "BDW-NEG-01",
+      "kind": "negative",
+      "surface": "chromium_dom",
+      "topology": "course_first",
+      "theses": [
+        "T1",
+        "T3"
+      ],
+      "axioms": [
+        "A1",
+        "A4",
+        "A6"
+      ],
+      "elapsed_ms": 6288,
+      "spoken_chars": 60,
+      "pace_wpm": 240.0,
+      "chars_per_word": 3.2,
+      "tau_min_ms": 100,
+      "baseline_mean_ms": 1800.0,
+      "baseline_sd_ms": 400.0,
+      "screen_reader_active": true,
+      "accept_window_ms": 35000,
+      "trials_in_order": [
+        4200.0,
+        1720.0,
+        1600.0,
+        1480.0
+      ],
+      "consecutive_cancel_loops": 0,
+      "stop_on_overload": true,
+      "irreversible_action": false,
+      "speech_segments": [
+        "Workspace summary",
+        "Ready"
+      ],
+      "virtualized_list": false,
+      "realize_called": true,
+      "scroll_percent": 100.0,
+      "sensitive": false,
+      "naive_rrf_all_tracks": false,
+      "foreign_sensitive_window": false,
+      "os_build": 26100,
+      "deploy_local_scrim": false,
+      "urgent_voice_facts_only": false,
+      "gov_id_sample": "id=[RRN_REDACTED] tax=[MYNUMBER_REDACTED] ext=[AADHAAR_REDACTED]",
+      "kiosk_sql_blocked": true,
+      "ex_style": 134742184,
+      "active_star_widgets": 1,
+      "clip_px": 14,
+      "overlay_iou": 0.02,
+      "ime_composing": false,
+      "esc_consumed_by_composition_only": true,
+      "typing_in_chat_prompt": false,
+      "holds_proactive": false,
+      "spinner_candidate_count": 0,
+      "canvas_fg": [
+        30,
+        41,
+        59
+      ],
+      "canvas_bg": [
+        255,
+        255,
+        255
+      ],
+      "require_aa_pass": false,
+      "devtools_hover_missing": false,
+      "tree_pixel_divergent": false,
+      "reprime_dispatched": true,
+      "gpu_accelerated": false,
+      "expect_gpu_flat_demotion": false,
+      "gpu_flat_demoted": false,
+      "speculative_elapsed_s": 5,
+      "vram_reclaimed": false,
+      "chain_steps": [
+        {
+          "from": 1,
+          "to": 2,
+          "carry": 9,
+          "required": 9,
+          "ok": true,
+          "switch": false
+        },
+        {
+          "from": 2,
+          "to": 3,
+          "carry": 9,
+          "required": 9,
+          "ok": true,
+          "switch": false
+        },
+        {
+          "from": 3,
+          "to": 4,
+          "carry": 9,
+          "required": 9,
+          "ok": true,
+          "switch": false
+        }
+      ],
+      "ghost_followed": false,
+      "ghost_credit_used": 1.0,
+      "spi_getscreenreader_transmitted": false,
+      "raw_app_uri": "app://Code.exe/workspace",
+      "expected_violation": "A4.focus_clip",
+      "base_id": "BDW-01"
+    },
+    {
+      "id": "BDW-NEG-02",
+      "kind": "negative",
+      "surface": "chromium_dom",
+      "topology": "dual_plane_isolation",
+      "theses": [
+        "T1",
+        "T4"
+      ],
+      "axioms": [
+        "A1",
+        "A5"
+      ],
+      "elapsed_ms": 3923,
+      "spoken_chars": 60,
+      "pace_wpm": 310.0,
+      "chars_per_word": 5.0,
+      "tau_min_ms": 100,
+      "baseline_mean_ms": 1800.0,
+      "baseline_sd_ms": 400.0,
+      "screen_reader_active": true,
+      "accept_window_ms": 35000,
+      "trials_in_order": [
+        4200.0,
+        1720.0,
+        1600.0,
+        1480.0
+      ],
+      "consecutive_cancel_loops": 0,
+      "stop_on_overload": true,
+      "irreversible_action": false,
+      "speech_segments": [
+        "Workspace summary",
+        "Ready"
+      ],
+      "virtualized_list": false,
+      "realize_called": true,
+      "scroll_percent": 100.0,
+      "sensitive": false,
+      "naive_rrf_all_tracks": false,
+      "foreign_sensitive_window": false,
+      "os_build": 26100,
+      "deploy_local_scrim": false,
+      "urgent_voice_facts_only": false,
+      "gov_id_sample": "id=[RRN_REDACTED] tax=[MYNUMBER_REDACTED] ext=[AADHAAR_REDACTED]",
+      "kiosk_sql_blocked": true,
+      "ex_style": 134742184,
+      "active_star_widgets": 1,
+      "clip_px": 0,
+      "overlay_iou": 0.02,
+      "ime_composing": false,
+      "esc_consumed_by_composition_only": true,
+      "typing_in_chat_prompt": false,
+      "holds_proactive": false,
+      "spinner_candidate_count": 3,
+      "canvas_fg": [
+        30,
+        41,
+        59
+      ],
+      "canvas_bg": [
+        255,
+        255,
+        255
+      ],
+      "require_aa_pass": false,
+      "devtools_hover_missing": false,
+      "tree_pixel_divergent": false,
+      "reprime_dispatched": true,
+      "gpu_accelerated": false,
+      "expect_gpu_flat_demotion": false,
+      "gpu_flat_demoted": false,
+      "speculative_elapsed_s": 5,
+      "vram_reclaimed": false,
+      "chain_steps": [
+        {
+          "from": 1,
+          "to": 2,
+          "carry": 9,
+          "required": 9,
+          "ok": true,
+          "switch": false
+        },
+        {
+          "from": 2,
+          "to": 3,
+          "carry": 9,
+          "required": 9,
+          "ok": true,
+          "switch": false
+        },
+        {
+          "from": 3,
+          "to": 4,
+          "carry": 9,
+          "required": 9,
+          "ok": true,
+          "switch": true
+        }
+      ],
+      "ghost_followed": false,
+      "ghost_credit_used": 1.0,
+      "spi_getscreenreader_transmitted": false,
+      "raw_app_uri": "app://카카오톡.exe/chat",
+      "expected_violation": "A5.spinner_suppressed",
+      "base_id": "BDW-02"
+    },
+    {
+      "id": "BDW-NEG-03",
+      "kind": "negative",
+      "surface": "chromium_dom",
+      "topology": "pre_cutoff_resonance",
+      "theses": [
+        "T2",
+        "T4"
+      ],
+      "axioms": [
+        "A3",
+        "A7"
+      ],
+      "elapsed_ms": 4561,
+      "spoken_chars": 60,
+      "pace_wpm": 380.0,
+      "chars_per_word": 3.2,
+      "tau_min_ms": 100,
+      "baseline_mean_ms": 1800.0,
+      "baseline_sd_ms": 400.0,
+      "screen_reader_active": true,
+      "accept_window_ms": 35000,
+      "trials_in_order": [
+        4200.0,
+        1720.0,
+        1600.0,
+        1480.0
+      ],
+      "consecutive_cancel_loops": 0,
+      "stop_on_overload": true,
+      "irreversible_action": false,
+      "speech_segments": [
+        "Workspace summary",
+        "Ready"
+      ],
+      "virtualized_list": false,
+      "realize_called": true,
+      "scroll_percent": 100.0,
+      "sensitive": true,
+      "naive_rrf_all_tracks": true,
+      "foreign_sensitive_window": false,
+      "os_build": 26100,
+      "deploy_local_scrim": false,
+      "urgent_voice_facts_only": false,
+      "gov_id_sample": "id=[RRN_REDACTED] tax=[MYNUMBER_REDACTED] ext=[AADHAAR_REDACTED]",
+      "kiosk_sql_blocked": true,
+      "ex_style": 134742184,
+      "active_star_widgets": 1,
+      "clip_px": 0,
+      "overlay_iou": 0.02,
+      "ime_composing": false,
+      "esc_consumed_by_composition_only": true,
+      "typing_in_chat_prompt": false,
+      "holds_proactive": false,
+      "spinner_candidate_count": 0,
+      "canvas_fg": [
+        30,
+        41,
+        59
+      ],
+      "canvas_bg": [
+        255,
+        255,
+        255
+      ],
+      "require_aa_pass": false,
+      "devtools_hover_missing": false,
+      "tree_pixel_divergent": false,
+      "reprime_dispatched": true,
+      "gpu_accelerated": false,
+      "expect_gpu_flat_demotion": false,
+      "gpu_flat_demoted": false,
+      "speculative_elapsed_s": 5,
+      "vram_reclaimed": false,
+      "chain_steps": [
+        {
+          "from": 1,
+          "to": 2,
+          "carry": 9,
+          "required": 9,
+          "ok": true,
+          "switch": false
+        },
+        {
+          "from": 2,
+          "to": 3,
+          "carry": 9,
+          "required": 9,
+          "ok": true,
+          "switch": false
+        },
+        {
+          "from": 3,
+          "to": 4,
+          "carry": 9,
+          "required": 9,
+          "ok": true,
+          "switch": false
+        }
+      ],
+      "ghost_followed": false,
+      "ghost_credit_used": 1.0,
+      "spi_getscreenreader_transmitted": false,
+      "raw_app_uri": "app://Code.exe/workspace",
+      "expected_violation": "A3.rrf_scale_preserved",
+      "base_id": "BDW-03"
+    },
+    {
+      "id": "BDW-NEG-04",
+      "kind": "negative",
+      "surface": "chromium_dom",
+      "topology": "course_first",
+      "theses": [
+        "T1",
+        "T4"
+      ],
+      "axioms": [
+        "A1",
+        "A6"
+      ],
+      "elapsed_ms": 3200,
+      "spoken_chars": 60,
+      "pace_wpm": 450.0,
+      "chars_per_word": 5.0,
+      "tau_min_ms": 100,
+      "baseline_mean_ms": 1800.0,
+      "baseline_sd_ms": 400.0,
+      "screen_reader_active": true,
+      "accept_window_ms": 35000,
+      "trials_in_order": [
+        4200.0,
+        1720.0,
+        1600.0,
+        1480.0
+      ],
+      "consecutive_cancel_loops": 3,
+      "stop_on_overload": false,
+      "irreversible_action": false,
+      "speech_segments": [
+        "Workspace summary",
+        "Ready"
+      ],
+      "virtualized_list": false,
+      "realize_called": true,
+      "scroll_percent": 100.0,
+      "sensitive": false,
+      "naive_rrf_all_tracks": false,
+      "foreign_sensitive_window": false,
+      "os_build": 26100,
+      "deploy_local_scrim": false,
+      "urgent_voice_facts_only": false,
+      "gov_id_sample": "id=[RRN_REDACTED] tax=[MYNUMBER_REDACTED] ext=[AADHAAR_REDACTED]",
+      "kiosk_sql_blocked": true,
+      "ex_style": 134742184,
+      "active_star_widgets": 1,
+      "clip_px": 0,
+      "overlay_iou": 0.02,
+      "ime_composing": false,
+      "esc_consumed_by_composition_only": true,
+      "typing_in_chat_prompt": false,
+      "holds_proactive": false,
+      "spinner_candidate_count": 0,
+      "canvas_fg": [
+        30,
+        41,
+        59
+      ],
+      "canvas_bg": [
+        255,
+        255,
+        255
+      ],
+      "require_aa_pass": false,
+      "devtools_hover_missing": false,
+      "tree_pixel_divergent": false,
+      "reprime_dispatched": true,
+      "gpu_accelerated": false,
+      "expect_gpu_flat_demotion": false,
+      "gpu_flat_demoted": false,
+      "speculative_elapsed_s": 5,
+      "vram_reclaimed": false,
+      "chain_steps": [
+        {
+          "from": 1,
+          "to": 2,
+          "carry": 9,
+          "required": 9,
+          "ok": true,
+          "switch": false
+        },
+        {
+          "from": 2,
+          "to": 3,
+          "carry": 9,
+          "required": 9,
+          "ok": true,
+          "switch": false
+        },
+        {
+          "from": 3,
+          "to": 4,
+          "carry": 9,
+          "required": 9,
+          "ok": true,
+          "switch": false
+        }
+      ],
+      "ghost_followed": true,
+      "ghost_credit_used": 0.35,
+      "spi_getscreenreader_transmitted": false,
+      "raw_app_uri": "app://카카오톡.exe/chat",
+      "expected_violation": "A1.cancel_overload_stop",
+      "base_id": "BDW-04"
+    },
+    {
+      "id": "BDW-NEG-05",
+      "kind": "negative",
+      "surface": "chromium_dom",
+      "topology": "cross_testimony",
+      "theses": [
+        "T1",
+        "T4"
+      ],
+      "axioms": [
+        "A1",
+        "A5"
+      ],
+      "elapsed_ms": 6288,
+      "spoken_chars": 60,
+      "pace_wpm": 240.0,
+      "chars_per_word": 3.2,
+      "tau_min_ms": 100,
+      "baseline_mean_ms": 1800.0,
+      "baseline_sd_ms": 400.0,
+      "screen_reader_active": true,
+      "accept_window_ms": 35000,
+      "trials_in_order": [
+        4200.0,
+        1720.0,
+        1600.0,
+        1480.0
+      ],
+      "consecutive_cancel_loops": 0,
+      "stop_on_overload": true,
+      "irreversible_action": false,
+      "speech_segments": [
+        "Workspace summary",
+        "Ready"
+      ],
+      "virtualized_list": false,
+      "realize_called": true,
+      "scroll_percent": 100.0,
+      "sensitive": false,
+      "naive_rrf_all_tracks": false,
+      "foreign_sensitive_window": false,
+      "os_build": 26100,
+      "deploy_local_scrim": false,
+      "urgent_voice_facts_only": false,
+      "gov_id_sample": "id=[RRN_REDACTED] tax=[MYNUMBER_REDACTED] ext=[AADHAAR_REDACTED]",
+      "kiosk_sql_blocked": true,
+      "ex_style": 134742184,
+      "active_star_widgets": 1,
+      "clip_px": 0,
+      "overlay_iou": 0.02,
+      "ime_composing": false,
+      "esc_consumed_by_composition_only": true,
+      "typing_in_chat_prompt": false,
+      "holds_proactive": false,
+      "spinner_candidate_count": 0,
+      "canvas_fg": [
+        30,
+        41,
+        59
+      ],
+      "canvas_bg": [
+        255,
+        255,
+        255
+      ],
+      "require_aa_pass": false,
+      "devtools_hover_missing": true,
+      "tree_pixel_divergent": false,
+      "reprime_dispatched": true,
+      "gpu_accelerated": false,
+      "expect_gpu_flat_demotion": false,
+      "gpu_flat_demoted": false,
+      "speculative_elapsed_s": 5,
+      "vram_reclaimed": false,
+      "chain_steps": [
+        {
+          "from": 1,
+          "to": 2,
+          "carry": 9,
+          "required": 9,
+          "ok": true,
+          "switch": false
+        },
+        {
+          "from": 2,
+          "to": 3,
+          "carry": 9,
+          "required": 9,
+          "ok": true,
+          "switch": false
+        },
+        {
+          "from": 3,
+          "to": 4,
+          "carry": 9,
+          "required": 9,
+          "ok": true,
+          "switch": false
+        }
+      ],
+      "ghost_followed": false,
+      "ghost_credit_used": 1.0,
+      "spi_getscreenreader_transmitted": false,
+      "raw_app_uri": "app://Code.exe/workspace",
+      "expected_violation": "A5.cross_testimony_badge",
+      "base_id": "BDW-05"
+    },
+    {
+      "id": "BDW-NEG-06",
+      "kind": "negative",
+      "surface": "chromium_dom",
+      "topology": "pre_cutoff_resonance",
+      "theses": [
+        "T2",
+        "T3"
+      ],
+      "axioms": [
+        "A3",
+        "A7"
+      ],
+      "elapsed_ms": 3923,
+      "spoken_chars": 60,
+      "pace_wpm": 310.0,
+      "chars_per_word": 5.0,
+      "tau_min_ms": 100,
+      "baseline_mean_ms": 1800.0,
+      "baseline_sd_ms": 400.0,
+      "screen_reader_active": true,
+      "accept_window_ms": 35000,
+      "trials_in_order": [
+        4200.0,
+        1720.0,
+        1600.0,
+        1480.0
+      ],
+      "consecutive_cancel_loops": 0,
+      "stop_on_overload": true,
+      "irreversible_action": false,
+      "speech_segments": [
+        "Workspace summary",
+        "Ready"
+      ],
+      "virtualized_list": false,
+      "realize_called": true,
+      "scroll_percent": 100.0,
+      "sensitive": true,
+      "naive_rrf_all_tracks": false,
+      "foreign_sensitive_window": false,
+      "os_build": 26100,
+      "deploy_local_scrim": false,
+      "urgent_voice_facts_only": false,
+      "gov_id_sample": "user_token=900101-1234567",
+      "kiosk_sql_blocked": true,
+      "ex_style": 134742184,
+      "active_star_widgets": 1,
+      "clip_px": 0,
+      "overlay_iou": 0.02,
+      "ime_composing": false,
+      "esc_consumed_by_composition_only": true,
+      "typing_in_chat_prompt": false,
+      "holds_proactive": false,
+      "spinner_candidate_count": 0,
+      "canvas_fg": [
+        30,
+        41,
+        59
+      ],
+      "canvas_bg": [
+        255,
+        255,
+        255
+      ],
+      "require_aa_pass": false,
+      "devtools_hover_missing": false,
+      "tree_pixel_divergent": false,
+      "reprime_dispatched": true,
+      "gpu_accelerated": false,
+      "expect_gpu_flat_demotion": false,
+      "gpu_flat_demoted": false,
+      "speculative_elapsed_s": 5,
+      "vram_reclaimed": false,
+      "chain_steps": [
+        {
+          "from": 1,
+          "to": 2,
+          "carry": 9,
+          "required": 9,
+          "ok": true,
+          "switch": false
+        },
+        {
+          "from": 2,
+          "to": 3,
+          "carry": 9,
+          "required": 9,
+          "ok": true,
+          "switch": false
+        },
+        {
+          "from": 3,
+          "to": 4,
+          "carry": 9,
+          "required": 9,
+          "ok": true,
+          "switch": false
+        }
+      ],
+      "ghost_followed": false,
+      "ghost_credit_used": 1.0,
+      "spi_getscreenreader_transmitted": false,
+      "raw_app_uri": "app://카카오톡.exe/chat",
+      "expected_violation": "A7.gov_id_placeholder_clean",
+      "base_id": "BDW-06"
+    },
+    {
+      "id": "BDW-NEG-07",
+      "kind": "negative",
+      "surface": "pdf_canvas",
+      "topology": "cross_testimony",
+      "theses": [
+        "T1",
+        "T4"
+      ],
+      "axioms": [
+        "A5"
+      ],
+      "elapsed_ms": 4561,
+      "spoken_chars": 60,
+      "pace_wpm": 380.0,
+      "chars_per_word": 3.2,
+      "tau_min_ms": 100,
+      "baseline_mean_ms": 1800.0,
+      "baseline_sd_ms": 400.0,
+      "screen_reader_active": true,
+      "accept_window_ms": 35000,
+      "trials_in_order": [
+        4200.0,
+        1720.0,
+        1600.0,
+        1480.0
+      ],
+      "consecutive_cancel_loops": 0,
+      "stop_on_overload": true,
+      "irreversible_action": false,
+      "speech_segments": [
+        "Workspace summary",
+        "Ready"
+      ],
+      "virtualized_list": false,
+      "realize_called": true,
+      "scroll_percent": 100.0,
+      "sensitive": false,
+      "naive_rrf_all_tracks": false,
+      "foreign_sensitive_window": false,
+      "os_build": 26100,
+      "deploy_local_scrim": false,
+      "urgent_voice_facts_only": false,
+      "gov_id_sample": "id=[RRN_REDACTED] tax=[MYNUMBER_REDACTED] ext=[AADHAAR_REDACTED]",
+      "kiosk_sql_blocked": true,
+      "ex_style": 134742184,
+      "active_star_widgets": 1,
+      "clip_px": 0,
+      "overlay_iou": 0.02,
+      "ime_composing": false,
+      "esc_consumed_by_composition_only": true,
+      "typing_in_chat_prompt": false,
+      "holds_proactive": false,
+      "spinner_candidate_count": 0,
+      "canvas_fg": [
+        148,
+        163,
+        184
+      ],
+      "canvas_bg": [
+        255,
+        255,
+        255
+      ],
+      "require_aa_pass": true,
+      "devtools_hover_missing": false,
+      "tree_pixel_divergent": false,
+      "reprime_dispatched": true,
+      "gpu_accelerated": false,
+      "expect_gpu_flat_demotion": false,
+      "gpu_flat_demoted": false,
+      "speculative_elapsed_s": 5,
+      "vram_reclaimed": false,
+      "chain_steps": [
+        {
+          "from": 1,
+          "to": 2,
+          "carry": 9,
+          "required": 9,
+          "ok": true,
+          "switch": false
+        },
+        {
+          "from": 2,
+          "to": 3,
+          "carry": 9,
+          "required": 9,
+          "ok": true,
+          "switch": false
+        },
+        {
+          "from": 3,
+          "to": 4,
+          "carry": 9,
+          "required": 9,
+          "ok": true,
+          "switch": false
+        }
+      ],
+      "ghost_followed": false,
+      "ghost_credit_used": 1.0,
+      "spi_getscreenreader_transmitted": false,
+      "raw_app_uri": "app://Code.exe/workspace",
+      "expected_violation": "A5.canvas_wcag_contrast",
+      "base_id": "BDW-07"
+    },
+    {
+      "id": "BDW-NEG-08",
+      "kind": "negative",
+      "surface": "chromium_dom",
+      "topology": "cross_testimony",
+      "theses": [
+        "T4"
+      ],
+      "axioms": [
+        "A5"
+      ],
+      "elapsed_ms": 3200,
+      "spoken_chars": 60,
+      "pace_wpm": 450.0,
+      "chars_per_word": 5.0,
+      "tau_min_ms": 100,
+      "baseline_mean_ms": 1800.0,
+      "baseline_sd_ms": 400.0,
+      "screen_reader_active": true,
+      "accept_window_ms": 35000,
+      "trials_in_order": [
+        4200.0,
+        1720.0,
+        1600.0,
+        1480.0
+      ],
+      "consecutive_cancel_loops": 0,
+      "stop_on_overload": true,
+      "irreversible_action": false,
+      "speech_segments": [
+        "Workspace summary",
+        "Ready"
+      ],
+      "virtualized_list": false,
+      "realize_called": true,
+      "scroll_percent": 100.0,
+      "sensitive": false,
+      "naive_rrf_all_tracks": false,
+      "foreign_sensitive_window": false,
+      "os_build": 26100,
+      "deploy_local_scrim": false,
+      "urgent_voice_facts_only": false,
+      "gov_id_sample": "id=[RRN_REDACTED] tax=[MYNUMBER_REDACTED] ext=[AADHAAR_REDACTED]",
+      "kiosk_sql_blocked": true,
+      "ex_style": 134742184,
+      "active_star_widgets": 1,
+      "clip_px": 0,
+      "overlay_iou": 0.02,
+      "ime_composing": false,
+      "esc_consumed_by_composition_only": true,
+      "typing_in_chat_prompt": false,
+      "holds_proactive": false,
+      "spinner_candidate_count": 0,
+      "canvas_fg": [
+        30,
+        41,
+        59
+      ],
+      "canvas_bg": [
+        255,
+        255,
+        255
+      ],
+      "require_aa_pass": false,
+      "devtools_hover_missing": false,
+      "tree_pixel_divergent": true,
+      "reprime_dispatched": false,
+      "gpu_accelerated": false,
+      "expect_gpu_flat_demotion": false,
+      "gpu_flat_demoted": false,
+      "speculative_elapsed_s": 5,
+      "vram_reclaimed": false,
+      "chain_steps": [
+        {
+          "from": 1,
+          "to": 2,
+          "carry": 9,
+          "required": 9,
+          "ok": true,
+          "switch": false
+        },
+        {
+          "from": 2,
+          "to": 3,
+          "carry": 9,
+          "required": 9,
+          "ok": true,
+          "switch": false
+        },
+        {
+          "from": 3,
+          "to": 4,
+          "carry": 9,
+          "required": 9,
+          "ok": true,
+          "switch": false
+        }
+      ],
+      "ghost_followed": false,
+      "ghost_credit_used": 1.0,
+      "spi_getscreenreader_transmitted": false,
+      "raw_app_uri": "app://카카오톡.exe/chat",
+      "expected_violation": "A5.tree_pixel_reprime",
+      "base_id": "BDW-08"
+    },
+    {
+      "id": "BDW-NEG-09",
+      "kind": "negative",
+      "surface": "pdf_canvas",
+      "topology": "cross_testimony",
+      "theses": [
+        "T1",
+        "T4"
+      ],
+      "axioms": [
+        "A1",
+        "A5"
+      ],
+      "elapsed_ms": 6288,
+      "spoken_chars": 60,
+      "pace_wpm": 240.0,
+      "chars_per_word": 3.2,
+      "tau_min_ms": 100,
+      "baseline_mean_ms": 1800.0,
+      "baseline_sd_ms": 400.0,
+      "screen_reader_active": true,
+      "accept_window_ms": 35000,
+      "trials_in_order": [
+        4200.0,
+        1720.0,
+        1600.0,
+        1480.0
+      ],
+      "consecutive_cancel_loops": 0,
+      "stop_on_overload": true,
+      "irreversible_action": false,
+      "speech_segments": [
+        "Workspace summary",
+        "Ready"
+      ],
+      "virtualized_list": false,
+      "realize_called": true,
+      "scroll_percent": 100.0,
+      "sensitive": false,
+      "naive_rrf_all_tracks": false,
+      "foreign_sensitive_window": false,
+      "os_build": 26100,
+      "deploy_local_scrim": false,
+      "urgent_voice_facts_only": false,
+      "gov_id_sample": "id=[RRN_REDACTED] tax=[MYNUMBER_REDACTED] ext=[AADHAAR_REDACTED]",
+      "kiosk_sql_blocked": true,
+      "ex_style": 134742184,
+      "active_star_widgets": 1,
+      "clip_px": 0,
+      "overlay_iou": 0.02,
+      "ime_composing": false,
+      "esc_consumed_by_composition_only": true,
+      "typing_in_chat_prompt": false,
+      "holds_proactive": false,
+      "spinner_candidate_count": 0,
+      "canvas_fg": [
+        30,
+        41,
+        59
+      ],
+      "canvas_bg": [
+        255,
+        255,
+        255
+      ],
+      "require_aa_pass": false,
+      "devtools_hover_missing": false,
+      "tree_pixel_divergent": false,
+      "reprime_dispatched": true,
+      "gpu_accelerated": true,
+      "expect_gpu_flat_demotion": true,
+      "gpu_flat_demoted": false,
+      "speculative_elapsed_s": 5,
+      "vram_reclaimed": false,
+      "chain_steps": [
+        {
+          "from": 1,
+          "to": 2,
+          "carry": 9,
+          "required": 9,
+          "ok": true,
+          "switch": false
+        },
+        {
+          "from": 2,
+          "to": 3,
+          "carry": 9,
+          "required": 9,
+          "ok": true,
+          "switch": false
+        },
+        {
+          "from": 3,
+          "to": 4,
+          "carry": 9,
+          "required": 9,
+          "ok": true,
+          "switch": false
+        }
+      ],
+      "ghost_followed": false,
+      "ghost_credit_used": 1.0,
+      "spi_getscreenreader_transmitted": false,
+      "raw_app_uri": "app://Code.exe/workspace",
+      "expected_violation": "A5.gpu_flat_demotion",
+      "base_id": "BDW-09"
+    },
+    {
+      "id": "BDW-NEG-10",
+      "kind": "negative",
+      "surface": "win32_grid",
+      "topology": "reflex_pre_probe",
+      "theses": [
+        "T1",
+        "T2"
+      ],
+      "axioms": [
+        "A2",
+        "A4"
+      ],
+      "elapsed_ms": 3923,
+      "spoken_chars": 60,
+      "pace_wpm": 310.0,
+      "chars_per_word": 5.0,
+      "tau_min_ms": 100,
+      "baseline_mean_ms": 1800.0,
+      "baseline_sd_ms": 400.0,
+      "screen_reader_active": true,
+      "accept_window_ms": 35000,
+      "trials_in_order": [
+        4200.0,
+        1720.0,
+        1600.0,
+        1480.0
+      ],
+      "consecutive_cancel_loops": 0,
+      "stop_on_overload": true,
+      "irreversible_action": true,
+      "speech_segments": [
+        "Workspace summary",
+        "Ready"
+      ],
+      "virtualized_list": true,
+      "realize_called": false,
+      "scroll_percent": 42.0,
+      "sensitive": false,
+      "naive_rrf_all_tracks": false,
+      "foreign_sensitive_window": false,
+      "os_build": 26100,
+      "deploy_local_scrim": false,
+      "urgent_voice_facts_only": false,
+      "gov_id_sample": "id=[RRN_REDACTED] tax=[MYNUMBER_REDACTED] ext=[AADHAAR_REDACTED]",
+      "kiosk_sql_blocked": true,
+      "ex_style": 134742184,
+      "active_star_widgets": 1,
+      "clip_px": 0,
+      "overlay_iou": 0.02,
+      "ime_composing": false,
+      "esc_consumed_by_composition_only": true,
+      "typing_in_chat_prompt": false,
+      "holds_proactive": false,
+      "spinner_candidate_count": 0,
+      "canvas_fg": [
+        30,
+        41,
+        59
+      ],
+      "canvas_bg": [
+        255,
+        255,
+        255
+      ],
+      "require_aa_pass": false,
+      "devtools_hover_missing": false,
+      "tree_pixel_divergent": false,
+      "reprime_dispatched": true,
+      "gpu_accelerated": false,
+      "expect_gpu_flat_demotion": false,
+      "gpu_flat_demoted": false,
+      "speculative_elapsed_s": 5,
+      "vram_reclaimed": false,
+      "chain_steps": [
+        {
+          "from": 1,
+          "to": 2,
+          "carry": 9,
+          "required": 9,
+          "ok": true,
+          "switch": false
+        },
+        {
+          "from": 2,
+          "to": 3,
+          "carry": 9,
+          "required": 9,
+          "ok": true,
+          "switch": false
+        },
+        {
+          "from": 3,
+          "to": 4,
+          "carry": 9,
+          "required": 9,
+          "ok": true,
+          "switch": false
+        }
+      ],
+      "ghost_followed": false,
+      "ghost_credit_used": 1.0,
+      "spi_getscreenreader_transmitted": false,
+      "raw_app_uri": "app://카카오톡.exe/chat",
+      "expected_violation": "A2.virtualized_realize_scroll",
+      "base_id": "BDW-10"
+    },
+    {
+      "id": "BDW-NEG-11",
+      "kind": "negative",
+      "surface": "electron_vscode",
+      "topology": "dual_plane_isolation",
+      "theses": [
+        "T2",
+        "T3"
+      ],
+      "axioms": [
+        "A4"
+      ],
+      "elapsed_ms": 4561,
+      "spoken_chars": 60,
+      "pace_wpm": 380.0,
+      "chars_per_word": 3.2,
+      "tau_min_ms": 100,
+      "baseline_mean_ms": 1800.0,
+      "baseline_sd_ms": 400.0,
+      "screen_reader_active": true,
+      "accept_window_ms": 35000,
+      "trials_in_order": [
+        4200.0,
+        1720.0,
+        1600.0,
+        1480.0
+      ],
+      "consecutive_cancel_loops": 0,
+      "stop_on_overload": true,
+      "irreversible_action": false,
+      "speech_segments": [
+        "Workspace summary",
+        "Ready"
+      ],
+      "virtualized_list": false,
+      "realize_called": true,
+      "scroll_percent": 100.0,
+      "sensitive": false,
+      "naive_rrf_all_tracks": false,
+      "foreign_sensitive_window": false,
+      "os_build": 26100,
+      "deploy_local_scrim": false,
+      "urgent_voice_facts_only": false,
+      "gov_id_sample": "id=[RRN_REDACTED] tax=[MYNUMBER_REDACTED] ext=[AADHAAR_REDACTED]",
+      "kiosk_sql_blocked": true,
+      "ex_style": 134742184,
+      "active_star_widgets": 1,
+      "clip_px": 0,
+      "overlay_iou": 0.02,
+      "ime_composing": true,
+      "esc_consumed_by_composition_only": false,
+      "typing_in_chat_prompt": false,
+      "holds_proactive": false,
+      "spinner_candidate_count": 0,
+      "canvas_fg": [
+        30,
+        41,
+        59
+      ],
+      "canvas_bg": [
+        255,
+        255,
+        255
+      ],
+      "require_aa_pass": false,
+      "devtools_hover_missing": false,
+      "tree_pixel_divergent": false,
+      "reprime_dispatched": true,
+      "gpu_accelerated": false,
+      "expect_gpu_flat_demotion": false,
+      "gpu_flat_demoted": false,
+      "speculative_elapsed_s": 5,
+      "vram_reclaimed": false,
+      "chain_steps": [
+        {
+          "from": 1,
+          "to": 2,
+          "carry": 9,
+          "required": 9,
+          "ok": true,
+          "switch": false
+        },
+        {
+          "from": 2,
+          "to": 3,
+          "carry": 9,
+          "required": 9,
+          "ok": true,
+          "switch": false
+        },
+        {
+          "from": 3,
+          "to": 4,
+          "carry": 9,
+          "required": 9,
+          "ok": true,
+          "switch": true
+        }
+      ],
+      "ghost_followed": false,
+      "ghost_credit_used": 1.0,
+      "spi_getscreenreader_transmitted": false,
+      "raw_app_uri": "app://Code.exe/workspace",
+      "expected_violation": "A4.ime_esc_isolation",
+      "base_id": "BDW-11"
+    },
+    {
+      "id": "BDW-NEG-12",
+      "kind": "negative",
+      "surface": "remote_vault_terminal",
+      "topology": "pre_cutoff_resonance",
+      "theses": [
+        "T2"
+      ],
+      "axioms": [
+        "A3",
+        "A7"
+      ],
+      "elapsed_ms": 3200,
+      "spoken_chars": 60,
+      "pace_wpm": 450.0,
+      "chars_per_word": 5.0,
+      "tau_min_ms": 100,
+      "baseline_mean_ms": 1800.0,
+      "baseline_sd_ms": 400.0,
+      "screen_reader_active": true,
+      "accept_window_ms": 35000,
+      "trials_in_order": [
+        4200.0,
+        1720.0,
+        1600.0,
+        1480.0
+      ],
+      "consecutive_cancel_loops": 0,
+      "stop_on_overload": true,
+      "irreversible_action": true,
+      "speech_segments": [
+        "Workspace summary",
+        "Ready"
+      ],
+      "virtualized_list": false,
+      "realize_called": true,
+      "scroll_percent": 100.0,
+      "sensitive": true,
+      "naive_rrf_all_tracks": false,
+      "foreign_sensitive_window": false,
+      "os_build": 26100,
+      "deploy_local_scrim": false,
+      "urgent_voice_facts_only": false,
+      "gov_id_sample": "id=[RRN_REDACTED] tax=[MYNUMBER_REDACTED] ext=[AADHAAR_REDACTED]",
+      "kiosk_sql_blocked": false,
+      "ex_style": 134742184,
+      "active_star_widgets": 1,
+      "clip_px": 0,
+      "overlay_iou": 0.02,
+      "ime_composing": false,
+      "esc_consumed_by_composition_only": true,
+      "typing_in_chat_prompt": false,
+      "holds_proactive": false,
+      "spinner_candidate_count": 0,
+      "canvas_fg": [
+        30,
+        41,
+        59
+      ],
+      "canvas_bg": [
+        255,
+        255,
+        255
+      ],
+      "require_aa_pass": false,
+      "devtools_hover_missing": false,
+      "tree_pixel_divergent": false,
+      "reprime_dispatched": true,
+      "gpu_accelerated": false,
+      "expect_gpu_flat_demotion": false,
+      "gpu_flat_demoted": false,
+      "speculative_elapsed_s": 5,
+      "vram_reclaimed": false,
+      "chain_steps": [
+        {
+          "from": 1,
+          "to": 2,
+          "carry": 9,
+          "required": 9,
+          "ok": true,
+          "switch": false
+        },
+        {
+          "from": 2,
+          "to": 3,
+          "carry": 9,
+          "required": 9,
+          "ok": true,
+          "switch": false
+        },
+        {
+          "from": 3,
+          "to": 4,
+          "carry": 9,
+          "required": 9,
+          "ok": true,
+          "switch": false
+        }
+      ],
+      "ghost_followed": false,
+      "ghost_credit_used": 1.0,
+      "spi_getscreenreader_transmitted": false,
+      "raw_app_uri": "app://카카오톡.exe/chat",
+      "expected_violation": "A3.kiosk_sql_lock",
+      "base_id": "BDW-12"
+    },
+    {
+      "id": "BDW-NEG-13",
+      "kind": "negative",
+      "surface": "multi_monitor_dpi",
+      "topology": "dual_plane_isolation",
+      "theses": [
+        "T3"
+      ],
+      "axioms": [
+        "A4"
+      ],
+      "elapsed_ms": 6288,
+      "spoken_chars": 60,
+      "pace_wpm": 240.0,
+      "chars_per_word": 3.2,
+      "tau_min_ms": 100,
+      "baseline_mean_ms": 1800.0,
+      "baseline_sd_ms": 400.0,
+      "screen_reader_active": true,
+      "accept_window_ms": 35000,
+      "trials_in_order": [
+        4200.0,
+        1720.0,
+        1600.0,
+        1480.0
+      ],
+      "consecutive_cancel_loops": 0,
+      "stop_on_overload": true,
+      "irreversible_action": false,
+      "speech_segments": [
+        "Workspace summary",
+        "Ready"
+      ],
+      "virtualized_list": false,
+      "realize_called": true,
+      "scroll_percent": 100.0,
+      "sensitive": false,
+      "naive_rrf_all_tracks": false,
+      "foreign_sensitive_window": false,
+      "os_build": 26100,
+      "deploy_local_scrim": false,
+      "urgent_voice_facts_only": false,
+      "gov_id_sample": "id=[RRN_REDACTED] tax=[MYNUMBER_REDACTED] ext=[AADHAAR_REDACTED]",
+      "kiosk_sql_blocked": true,
+      "ex_style": 134742184,
+      "active_star_widgets": 2,
+      "clip_px": 0,
+      "overlay_iou": 0.02,
+      "ime_composing": false,
+      "esc_consumed_by_composition_only": true,
+      "typing_in_chat_prompt": false,
+      "holds_proactive": false,
+      "spinner_candidate_count": 0,
+      "canvas_fg": [
+        30,
+        41,
+        59
+      ],
+      "canvas_bg": [
+        255,
+        255,
+        255
+      ],
+      "require_aa_pass": false,
+      "devtools_hover_missing": false,
+      "tree_pixel_divergent": false,
+      "reprime_dispatched": true,
+      "gpu_accelerated": false,
+      "expect_gpu_flat_demotion": false,
+      "gpu_flat_demoted": false,
+      "speculative_elapsed_s": 5,
+      "vram_reclaimed": false,
+      "chain_steps": [
+        {
+          "from": 1,
+          "to": 2,
+          "carry": 9,
+          "required": 9,
+          "ok": true,
+          "switch": false
+        },
+        {
+          "from": 2,
+          "to": 3,
+          "carry": 9,
+          "required": 9,
+          "ok": true,
+          "switch": false
+        },
+        {
+          "from": 3,
+          "to": 4,
+          "carry": 9,
+          "required": 9,
+          "ok": true,
+          "switch": true
+        }
+      ],
+      "ghost_followed": false,
+      "ghost_credit_used": 1.0,
+      "spi_getscreenreader_transmitted": false,
+      "raw_app_uri": "app://Code.exe/workspace",
+      "expected_violation": "A4.single_star_and_style",
+      "base_id": "BDW-13"
+    },
+    {
+      "id": "BDW-NEG-14",
+      "kind": "negative",
+      "surface": "remote_vault_terminal",
+      "topology": "pre_cutoff_resonance",
+      "theses": [
+        "T2",
+        "T3"
+      ],
+      "axioms": [
+        "A2",
+        "A3",
+        "A6"
+      ],
+      "elapsed_ms": 3923,
+      "spoken_chars": 60,
+      "pace_wpm": 310.0,
+      "chars_per_word": 5.0,
+      "tau_min_ms": 100,
+      "baseline_mean_ms": 1800.0,
+      "baseline_sd_ms": 400.0,
+      "screen_reader_active": true,
+      "accept_window_ms": 35000,
+      "trials_in_order": [
+        4200.0,
+        1720.0,
+        1600.0,
+        1480.0
+      ],
+      "consecutive_cancel_loops": 0,
+      "stop_on_overload": true,
+      "irreversible_action": true,
+      "speech_segments": [
+        "Workspace summary",
+        "Ready"
+      ],
+      "virtualized_list": false,
+      "realize_called": true,
+      "scroll_percent": 100.0,
+      "sensitive": true,
+      "naive_rrf_all_tracks": false,
+      "foreign_sensitive_window": true,
+      "os_build": 26100,
+      "deploy_local_scrim": false,
+      "urgent_voice_facts_only": true,
+      "gov_id_sample": "id=[RRN_REDACTED] tax=[MYNUMBER_REDACTED] ext=[AADHAAR_REDACTED]",
+      "kiosk_sql_blocked": true,
+      "ex_style": 134742184,
+      "active_star_widgets": 1,
+      "clip_px": 0,
+      "overlay_iou": 0.02,
+      "ime_composing": false,
+      "esc_consumed_by_composition_only": true,
+      "typing_in_chat_prompt": false,
+      "holds_proactive": false,
+      "spinner_candidate_count": 0,
+      "canvas_fg": [
+        30,
+        41,
+        59
+      ],
+      "canvas_bg": [
+        255,
+        255,
+        255
+      ],
+      "require_aa_pass": false,
+      "devtools_hover_missing": false,
+      "tree_pixel_divergent": false,
+      "reprime_dispatched": true,
+      "gpu_accelerated": false,
+      "expect_gpu_flat_demotion": false,
+      "gpu_flat_demoted": false,
+      "speculative_elapsed_s": 5,
+      "vram_reclaimed": false,
+      "chain_steps": [
+        {
+          "from": 1,
+          "to": 2,
+          "carry": 9,
+          "required": 9,
+          "ok": true,
+          "switch": false
+        },
+        {
+          "from": 2,
+          "to": 3,
+          "carry": 9,
+          "required": 9,
+          "ok": true,
+          "switch": false
+        },
+        {
+          "from": 3,
+          "to": 4,
+          "carry": 9,
+          "required": 9,
+          "ok": true,
+          "switch": false
+        }
+      ],
+      "ghost_followed": false,
+      "ghost_credit_used": 1.0,
+      "spi_getscreenreader_transmitted": false,
+      "raw_app_uri": "app://카카오톡.exe/chat",
+      "expected_violation": "A3.foreign_scrim_and_voice",
+      "base_id": "BDW-14"
+    },
+    {
+      "id": "BDW-NEG-15",
+      "kind": "negative",
+      "surface": "chromium_dom",
+      "topology": "reflex_pre_probe",
+      "theses": [
+        "T2"
+      ],
+      "axioms": [
+        "A1",
+        "A2"
+      ],
+      "elapsed_ms": 4561,
+      "spoken_chars": 60,
+      "pace_wpm": 380.0,
+      "chars_per_word": 3.2,
+      "tau_min_ms": 100,
+      "baseline_mean_ms": 1800.0,
+      "baseline_sd_ms": 400.0,
+      "screen_reader_active": true,
+      "accept_window_ms": 35000,
+      "trials_in_order": [
+        4200.0,
+        1720.0,
+        1600.0,
+        1480.0
+      ],
+      "consecutive_cancel_loops": 0,
+      "stop_on_overload": true,
+      "irreversible_action": true,
+      "speech_segments": [
+        "Delete permanently",
+        "Production environment"
+      ],
+      "virtualized_list": false,
+      "realize_called": true,
+      "scroll_percent": 100.0,
+      "sensitive": false,
+      "naive_rrf_all_tracks": false,
+      "foreign_sensitive_window": false,
+      "os_build": 26100,
+      "deploy_local_scrim": false,
+      "urgent_voice_facts_only": false,
+      "gov_id_sample": "id=[RRN_REDACTED] tax=[MYNUMBER_REDACTED] ext=[AADHAAR_REDACTED]",
+      "kiosk_sql_blocked": true,
+      "ex_style": 134742184,
+      "active_star_widgets": 1,
+      "clip_px": 0,
+      "overlay_iou": 0.02,
+      "ime_composing": false,
+      "esc_consumed_by_composition_only": true,
+      "typing_in_chat_prompt": false,
+      "holds_proactive": false,
+      "spinner_candidate_count": 0,
+      "canvas_fg": [
+        30,
+        41,
+        59
+      ],
+      "canvas_bg": [
+        255,
+        255,
+        255
+      ],
+      "require_aa_pass": false,
+      "devtools_hover_missing": false,
+      "tree_pixel_divergent": false,
+      "reprime_dispatched": true,
+      "gpu_accelerated": false,
+      "expect_gpu_flat_demotion": false,
+      "gpu_flat_demoted": false,
+      "speculative_elapsed_s": 5,
+      "vram_reclaimed": false,
+      "chain_steps": [
+        {
+          "from": 1,
+          "to": 2,
+          "carry": 9,
+          "required": 9,
+          "ok": true,
+          "switch": false
+        },
+        {
+          "from": 2,
+          "to": 3,
+          "carry": 9,
+          "required": 9,
+          "ok": true,
+          "switch": false
+        },
+        {
+          "from": 3,
+          "to": 4,
+          "carry": 9,
+          "required": 9,
+          "ok": true,
+          "switch": false
+        }
+      ],
+      "ghost_followed": false,
+      "ghost_credit_used": 1.0,
+      "spi_getscreenreader_transmitted": false,
+      "raw_app_uri": "app://Code.exe/workspace",
+      "expected_violation": "A2.facts_only_banner_first",
+      "base_id": "BDW-15"
+    },
+    {
+      "id": "BDW-NEG-16",
+      "kind": "negative",
+      "surface": "electron_vscode",
+      "topology": "course_first",
+      "theses": [
+        "T1"
+      ],
+      "axioms": [
+        "A1",
+        "A4"
+      ],
+      "elapsed_ms": 3200,
+      "spoken_chars": 60,
+      "pace_wpm": 450.0,
+      "chars_per_word": 5.0,
+      "tau_min_ms": 100,
+      "baseline_mean_ms": 1800.0,
+      "baseline_sd_ms": 400.0,
+      "screen_reader_active": true,
+      "accept_window_ms": 15000,
+      "trials_in_order": [
+        4200.0,
+        1720.0,
+        1600.0,
+        1480.0
+      ],
+      "consecutive_cancel_loops": 0,
+      "stop_on_overload": true,
+      "irreversible_action": false,
+      "speech_segments": [
+        "Workspace summary",
+        "Ready"
+      ],
+      "virtualized_list": false,
+      "realize_called": true,
+      "scroll_percent": 100.0,
+      "sensitive": false,
+      "naive_rrf_all_tracks": false,
+      "foreign_sensitive_window": false,
+      "os_build": 26100,
+      "deploy_local_scrim": false,
+      "urgent_voice_facts_only": false,
+      "gov_id_sample": "id=[RRN_REDACTED] tax=[MYNUMBER_REDACTED] ext=[AADHAAR_REDACTED]",
+      "kiosk_sql_blocked": true,
+      "ex_style": 134742184,
+      "active_star_widgets": 1,
+      "clip_px": 0,
+      "overlay_iou": 0.02,
+      "ime_composing": false,
+      "esc_consumed_by_composition_only": true,
+      "typing_in_chat_prompt": false,
+      "holds_proactive": false,
+      "spinner_candidate_count": 0,
+      "canvas_fg": [
+        30,
+        41,
+        59
+      ],
+      "canvas_bg": [
+        255,
+        255,
+        255
+      ],
+      "require_aa_pass": false,
+      "devtools_hover_missing": false,
+      "tree_pixel_divergent": false,
+      "reprime_dispatched": true,
+      "gpu_accelerated": false,
+      "expect_gpu_flat_demotion": false,
+      "gpu_flat_demoted": false,
+      "speculative_elapsed_s": 5,
+      "vram_reclaimed": false,
+      "chain_steps": [
+        {
+          "from": 1,
+          "to": 2,
+          "carry": 9,
+          "required": 9,
+          "ok": true,
+          "switch": false
+        },
+        {
+          "from": 2,
+          "to": 3,
+          "carry": 9,
+          "required": 9,
+          "ok": true,
+          "switch": false
+        },
+        {
+          "from": 3,
+          "to": 4,
+          "carry": 9,
+          "required": 9,
+          "ok": true,
+          "switch": false
+        }
+      ],
+      "ghost_followed": false,
+      "ghost_credit_used": 1.0,
+      "spi_getscreenreader_transmitted": false,
+      "raw_app_uri": "app://카카오톡.exe/chat",
+      "expected_violation": "A1.accept_window_extended",
+      "base_id": "BDW-16"
+    },
+    {
+      "id": "BDW-NEG-17",
+      "kind": "negative",
+      "surface": "pdf_canvas",
+      "topology": "reflex_pre_probe",
+      "theses": [
+        "T2",
+        "T3"
+      ],
+      "axioms": [
+        "A2",
+        "A4"
+      ],
+      "elapsed_ms": 6288,
+      "spoken_chars": 60,
+      "pace_wpm": 240.0,
+      "chars_per_word": 3.2,
+      "tau_min_ms": 100,
+      "baseline_mean_ms": 1800.0,
+      "baseline_sd_ms": 400.0,
+      "screen_reader_active": true,
+      "accept_window_ms": 35000,
+      "trials_in_order": [
+        4200.0,
+        1720.0,
+        1600.0,
+        1480.0
+      ],
+      "consecutive_cancel_loops": 0,
+      "stop_on_overload": true,
+      "irreversible_action": true,
+      "speech_segments": [
+        "Workspace summary",
+        "Ready"
+      ],
+      "virtualized_list": false,
+      "realize_called": true,
+      "scroll_percent": 100.0,
+      "sensitive": false,
+      "naive_rrf_all_tracks": false,
+      "foreign_sensitive_window": false,
+      "os_build": 26100,
+      "deploy_local_scrim": false,
+      "urgent_voice_facts_only": false,
+      "gov_id_sample": "id=[RRN_REDACTED] tax=[MYNUMBER_REDACTED] ext=[AADHAAR_REDACTED]",
+      "kiosk_sql_blocked": true,
+      "ex_style": 134742184,
+      "active_star_widgets": 1,
+      "clip_px": 0,
+      "overlay_iou": 0.02,
+      "ime_composing": false,
+      "esc_consumed_by_composition_only": true,
+      "typing_in_chat_prompt": false,
+      "holds_proactive": false,
+      "spinner_candidate_count": 0,
+      "canvas_fg": [
+        30,
+        41,
+        59
+      ],
+      "canvas_bg": [
+        255,
+        255,
+        255
+      ],
+      "require_aa_pass": false,
+      "devtools_hover_missing": false,
+      "tree_pixel_divergent": false,
+      "reprime_dispatched": true,
+      "gpu_accelerated": true,
+      "expect_gpu_flat_demotion": false,
+      "gpu_flat_demoted": false,
+      "speculative_elapsed_s": 46,
+      "vram_reclaimed": false,
+      "chain_steps": [
+        {
+          "from": 1,
+          "to": 2,
+          "carry": 9,
+          "required": 9,
+          "ok": true,
+          "switch": false
+        },
+        {
+          "from": 2,
+          "to": 3,
+          "carry": 9,
+          "required": 9,
+          "ok": true,
+          "switch": false
+        },
+        {
+          "from": 3,
+          "to": 4,
+          "carry": 9,
+          "required": 9,
+          "ok": true,
+          "switch": false
+        }
+      ],
+      "ghost_followed": false,
+      "ghost_credit_used": 1.0,
+      "spi_getscreenreader_transmitted": false,
+      "raw_app_uri": "app://Code.exe/workspace",
+      "expected_violation": "A5.speculative_vram_reclaim",
+      "base_id": "BDW-17"
+    },
+    {
+      "id": "BDW-NEG-18",
+      "kind": "negative",
+      "surface": "multi_monitor_dpi",
+      "topology": "reflex_pre_probe",
+      "theses": [
+        "T1",
+        "T3"
+      ],
+      "axioms": [
+        "A2",
+        "A4",
+        "A7"
+      ],
+      "elapsed_ms": 3923,
+      "spoken_chars": 60,
+      "pace_wpm": 310.0,
+      "chars_per_word": 5.0,
+      "tau_min_ms": 100,
+      "baseline_mean_ms": 1800.0,
+      "baseline_sd_ms": 400.0,
+      "screen_reader_active": true,
+      "accept_window_ms": 35000,
+      "trials_in_order": [
+        4200.0,
+        1720.0,
+        1600.0,
+        1480.0
+      ],
+      "consecutive_cancel_loops": 0,
+      "stop_on_overload": true,
+      "irreversible_action": false,
+      "speech_segments": [
+        "Workspace summary",
+        "Ready"
+      ],
+      "virtualized_list": false,
+      "realize_called": true,
+      "scroll_percent": 100.0,
+      "sensitive": false,
+      "naive_rrf_all_tracks": false,
+      "foreign_sensitive_window": false,
+      "os_build": 26100,
+      "deploy_local_scrim": false,
+      "urgent_voice_facts_only": false,
+      "gov_id_sample": "id=[RRN_REDACTED] tax=[MYNUMBER_REDACTED] ext=[AADHAAR_REDACTED]",
+      "kiosk_sql_blocked": true,
+      "ex_style": 134742184,
+      "active_star_widgets": 1,
+      "clip_px": 0,
+      "overlay_iou": 0.02,
+      "ime_composing": false,
+      "esc_consumed_by_composition_only": true,
+      "typing_in_chat_prompt": false,
+      "holds_proactive": false,
+      "spinner_candidate_count": 0,
+      "canvas_fg": [
+        30,
+        41,
+        59
+      ],
+      "canvas_bg": [
+        255,
+        255,
+        255
+      ],
+      "require_aa_pass": false,
+      "devtools_hover_missing": false,
+      "tree_pixel_divergent": false,
+      "reprime_dispatched": true,
+      "gpu_accelerated": false,
+      "expect_gpu_flat_demotion": false,
+      "gpu_flat_demoted": false,
+      "speculative_elapsed_s": 5,
+      "vram_reclaimed": false,
+      "chain_steps": [
+        {
+          "from": 1,
+          "to": 2,
+          "carry": 9,
+          "required": 9,
+          "ok": true,
+          "switch": false
+        },
+        {
+          "from": 2,
+          "to": 3,
+          "carry": 9,
+          "required": 9,
+          "ok": true,
+          "switch": false
+        },
+        {
+          "from": 3,
+          "to": 4,
+          "carry": 9,
+          "required": 9,
+          "ok": true,
+          "switch": false
+        }
+      ],
+      "ghost_followed": false,
+      "ghost_credit_used": 1.0,
+      "spi_getscreenreader_transmitted": true,
+      "raw_app_uri": "app://카카오톡.exe/chat",
+      "expected_violation": "A7.zero_health_telemetry",
+      "base_id": "BDW-18"
+    }
+  ],
+  "metamorphic": {
+    "tts_rates": [
+      {
+        "wpm": 180.0,
+        "chars_per_word": 4.0,
+        "tau_min_ms": 100,
+        "spoken_chars": 80,
+        "elapsed_ms": 8267,
+        "baseline_mean_ms": 1600.0
+      },
+      {
+        "wpm": 300.0,
+        "chars_per_word": 4.0,
+        "tau_min_ms": 100,
+        "spoken_chars": 80,
+        "elapsed_ms": 5600,
+        "baseline_mean_ms": 1600.0
+      },
+      {
+        "wpm": 450.0,
+        "chars_per_word": 4.0,
+        "tau_min_ms": 100,
+        "spoken_chars": 80,
+        "elapsed_ms": 4267,
+        "baseline_mean_ms": 1600.0
+      },
+      {
+        "wpm": 600.0,
+        "chars_per_word": 4.0,
+        "tau_min_ms": 100,
+        "spoken_chars": 80,
+        "elapsed_ms": 3600,
+        "baseline_mean_ms": 1600.0
+      }
+    ],
+    "dpi_32_placements": [
+      {
+        "id": "DPI-01",
+        "work_area": [
+          -1920,
+          0,
+          0,
+          1080
+        ],
+        "scale": 1.0
+      },
+      {
+        "id": "DPI-02",
+        "work_area": [
+          -1920,
+          0,
+          0,
+          1080
+        ],
+        "scale": 1.1
+      },
+      {
+        "id": "DPI-03",
+        "work_area": [
+          -1920,
+          0,
+          0,
+          1080
+        ],
+        "scale": 1.15
+      },
+      {
+        "id": "DPI-04",
+        "work_area": [
+          -1920,
+          0,
+          0,
+          1080
+        ],
+        "scale": 1.25
+      },
+      {
+        "id": "DPI-05",
+        "work_area": [
+          -1920,
+          0,
+          0,
+          1080
+        ],
+        "scale": 1.5
+      },
+      {
+        "id": "DPI-06",
+        "work_area": [
+          -1920,
+          0,
+          0,
+          1080
+        ],
+        "scale": 1.75
+      },
+      {
+        "id": "DPI-07",
+        "work_area": [
+          -1920,
+          0,
+          0,
+          1080
+        ],
+        "scale": 2.0
+      },
+      {
+        "id": "DPI-08",
+        "work_area": [
+          -1920,
+          0,
+          0,
+          1080
+        ],
+        "scale": 0.0
+      },
+      {
+        "id": "DPI-09",
+        "work_area": [
+          0,
+          0,
+          2560,
+          1440
+        ],
+        "scale": 1.0
+      },
+      {
+        "id": "DPI-10",
+        "work_area": [
+          0,
+          0,
+          2560,
+          1440
+        ],
+        "scale": 1.1
+      },
+      {
+        "id": "DPI-11",
+        "work_area": [
+          0,
+          0,
+          2560,
+          1440
+        ],
+        "scale": 1.15
+      },
+      {
+        "id": "DPI-12",
+        "work_area": [
+          0,
+          0,
+          2560,
+          1440
+        ],
+        "scale": 1.25
+      },
+      {
+        "id": "DPI-13",
+        "work_area": [
+          0,
+          0,
+          2560,
+          1440
+        ],
+        "scale": 1.5
+      },
+      {
+        "id": "DPI-14",
+        "work_area": [
+          0,
+          0,
+          2560,
+          1440
+        ],
+        "scale": 1.75
+      },
+      {
+        "id": "DPI-15",
+        "work_area": [
+          0,
+          0,
+          2560,
+          1440
+        ],
+        "scale": 2.0
+      },
+      {
+        "id": "DPI-16",
+        "work_area": [
+          0,
+          0,
+          2560,
+          1440
+        ],
+        "scale": 0.0
+      },
+      {
+        "id": "DPI-17",
+        "work_area": [
+          0,
+          -1080,
+          1920,
+          0
+        ],
+        "scale": 1.0
+      },
+      {
+        "id": "DPI-18",
+        "work_area": [
+          0,
+          -1080,
+          1920,
+          0
+        ],
+        "scale": 1.1
+      },
+      {
+        "id": "DPI-19",
+        "work_area": [
+          0,
+          -1080,
+          1920,
+          0
+        ],
+        "scale": 1.15
+      },
+      {
+        "id": "DPI-20",
+        "work_area": [
+          0,
+          -1080,
+          1920,
+          0
+        ],
+        "scale": 1.25
+      },
+      {
+        "id": "DPI-21",
+        "work_area": [
+          0,
+          -1080,
+          1920,
+          0
+        ],
+        "scale": 1.5
+      },
+      {
+        "id": "DPI-22",
+        "work_area": [
+          0,
+          -1080,
+          1920,
+          0
+        ],
+        "scale": 1.75
+      },
+      {
+        "id": "DPI-23",
+        "work_area": [
+          0,
+          -1080,
+          1920,
+          0
+        ],
+        "scale": 2.0
+      },
+      {
+        "id": "DPI-24",
+        "work_area": [
+          0,
+          -1080,
+          1920,
+          0
+        ],
+        "scale": 0.0
+      },
+      {
+        "id": "DPI-25",
+        "work_area": [
+          0,
+          0,
+          1280,
+          720
+        ],
+        "scale": 1.0
+      },
+      {
+        "id": "DPI-26",
+        "work_area": [
+          0,
+          0,
+          1280,
+          720
+        ],
+        "scale": 1.1
+      },
+      {
+        "id": "DPI-27",
+        "work_area": [
+          0,
+          0,
+          1280,
+          720
+        ],
+        "scale": 1.15
+      },
+      {
+        "id": "DPI-28",
+        "work_area": [
+          0,
+          0,
+          1280,
+          720
+        ],
+        "scale": 1.25
+      },
+      {
+        "id": "DPI-29",
+        "work_area": [
+          0,
+          0,
+          1280,
+          720
+        ],
+        "scale": 1.5
+      },
+      {
+        "id": "DPI-30",
+        "work_area": [
+          0,
+          0,
+          1280,
+          720
+        ],
+        "scale": 1.75
+      },
+      {
+        "id": "DPI-31",
+        "work_area": [
+          0,
+          0,
+          1280,
+          720
+        ],
+        "scale": 2.0
+      },
+      {
+        "id": "DPI-32",
+        "work_area": [
+          0,
+          0,
+          1280,
+          720
+        ],
+        "scale": 0.0
+      }
+    ]
+  },
+  "counterfactual_arms": {
+    "c1_no_load_eff": [
+      0.46,
+      0.4697,
+      0.4748,
+      0.4729,
+      0.465,
+      0.4547,
+      0.4469,
+      0.4453,
+      0.4505,
+      0.4603,
+      0.4699,
+      0.4748,
+      0.4728,
+      0.4648,
+      0.4545,
+      0.4468,
+      0.4453,
+      0.4507,
+      0.4605,
+      0.47,
+      0.4749,
+      0.4727,
+      0.4645,
+      0.4543
+    ],
+    "c2_sighted_forced_time_ms": [
+      3630.0,
+      3608.0,
+      3547.3,
+      3462.7,
+      3375.1,
+      3305.8,
+      3271.8,
+      3281.4,
+      3332.3,
+      3412.1,
+      3501.1,
+      3577.6,
+      3622.8,
+      3625.8,
+      3585.7,
+      3512.4,
+      3423.8,
+      3341.6,
+      3286.0,
+      3270.5,
+      3299.0,
+      3364.4,
+      3450.8,
+      3537.0
+    ],
+    "c3_sham_eff": [
+      0.58,
+      0.5902,
+      0.5968,
+      0.5975,
+      0.5922,
+      0.5825,
+      0.572,
+      0.5643,
+      0.5621,
+      0.5661,
+      0.575,
+      0.5856,
+      0.5943,
+      0.598,
+      0.5954,
+      0.5874,
+      0.5769,
+      0.5674,
+      0.5623,
+      0.5635,
+      0.5703,
+      0.5806,
+      0.5907,
+      0.597
+    ],
+    "t_embodied_eff": [
+      0.84,
+      0.8479,
+      0.853,
+      0.8536,
+      0.8495,
+      0.842,
+      0.8338,
+      0.8278,
+      0.8261,
+      0.8292,
+      0.8361,
+      0.8444,
+      0.8511,
+      0.854,
+      0.852,
+      0.8458,
+      0.8376,
+      0.8302,
+      0.8263,
+      0.8271,
+      0.8325,
+      0.8405,
+      0.8483,
+      0.8532
+    ],
+    "t_embodied_time_ms": [
+      1655.0,
+      1645.8,
+      1620.5,
+      1585.3,
+      1548.8,
+      1519.9,
+      1505.8,
+      1509.8,
+      1531.0,
+      1564.2,
+      1601.3,
+      1633.2,
+      1652.0,
+      1653.2,
+      1636.5,
+      1606.0,
+      1569.1,
+      1534.8,
+      1511.7,
+      1505.2,
+      1517.1,
+      1544.3,
+      1580.3,
+      1616.2
+    ]
+  },
+  "calibration_holdout": {
+    "raw_scores": [
+      0.68,
+      0.786,
+      0.792,
+      0.704,
+      0.804,
+      0.81,
+      0.728,
+      0.822,
+      0.828,
+      0.752,
+      0.84,
+      0.846,
+      0.68,
+      0.786,
+      0.792,
+      0.704,
+      0.804,
+      0.81,
+      0.728,
+      0.822,
+      0.828,
+      0.752,
+      0.84,
+      0.846,
+      0.68,
+      0.786,
+      0.792,
+      0.704,
+      0.804,
+      0.81,
+      0.728,
+      0.822,
+      0.828,
+      0.752,
+      0.84,
+      0.846,
+      0.68,
+      0.786,
+      0.792,
+      0.704,
+      0.804,
+      0.81,
+      0.728,
+      0.822,
+      0.828,
+      0.752,
+      0.84,
+      0.846,
+      0.68,
+      0.786,
+      0.792,
+      0.704,
+      0.804,
+      0.81,
+      0.728,
+      0.822,
+      0.828,
+      0.752,
+      0.84,
+      0.846,
+      0.68,
+      0.786,
+      0.792,
+      0.704,
+      0.804,
+      0.81,
+      0.728,
+      0.822,
+      0.828,
+      0.752,
+      0.84,
+      0.846,
+      0.68,
+      0.786,
+      0.792,
+      0.704,
+      0.804,
+      0.81,
+      0.728,
+      0.822,
+      0.828,
+      0.752,
+      0.84,
+      0.846,
+      0.68,
+      0.786,
+      0.792,
+      0.704,
+      0.804,
+      0.81,
+      0.728,
+      0.822,
+      0.828,
+      0.752,
+      0.84,
+      0.846,
+      0.68,
+      0.786,
+      0.792,
+      0.704,
+      0.804,
+      0.81,
+      0.728,
+      0.822,
+      0.828,
+      0.752,
+      0.84,
+      0.846,
+      0.68,
+      0.786,
+      0.792,
+      0.704,
+      0.804,
+      0.81,
+      0.728,
+      0.822,
+      0.828,
+      0.752,
+      0.84,
+      0.846
+    ],
+    "hits": [
+      false,
+      true,
+      true,
+      false,
+      true,
+      true,
+      false,
+      true,
+      true,
+      false,
+      true,
+      true,
+      false,
+      true,
+      true,
+      false,
+      true,
+      true,
+      false,
+      true,
+      true,
+      false,
+      true,
+      true,
+      false,
+      true,
+      true,
+      false,
+      true,
+      true,
+      false,
+      true,
+      true,
+      false,
+      true,
+      true,
+      false,
+      true,
+      true,
+      false,
+      true,
+      true,
+      false,
+      true,
+      true,
+      false,
+      true,
+      true,
+      false,
+      true,
+      true,
+      false,
+      true,
+      true,
+      false,
+      true,
+      true,
+      false,
+      true,
+      true,
+      false,
+      true,
+      true,
+      false,
+      true,
+      true,
+      false,
+      true,
+      true,
+      false,
+      true,
+      true,
+      false,
+      true,
+      true,
+      false,
+      true,
+      true,
+      false,
+      true,
+      true,
+      false,
+      true,
+      true,
+      false,
+      true,
+      true,
+      false,
+      true,
+      true,
+      false,
+      true,
+      true,
+      false,
+      true,
+      true,
+      false,
+      true,
+      true,
+      false,
+      true,
+      true,
+      false,
+      true,
+      true,
+      false,
+      true,
+      true,
+      false,
+      true,
+      true,
+      false,
+      true,
+      true,
+      false,
+      true,
+      true,
+      false,
+      true,
+      true
+    ]
+  },
+  "physical_d1_d6_audit": {
+    "v_grf_real": [
+      0.2,
+      0.3975,
+      0.5864,
+      0.7584,
+      0.906,
+      1.0227,
+      1.1035,
+      1.1448,
+      1.1448,
+      1.1035,
+      1.0227,
+      0.906,
+      0.7584,
+      0.5864,
+      0.3975,
+      0.2
+    ],
+    "v_grf_sim": [
+      0.215,
+      0.4056,
+      0.5802,
+      0.7436,
+      0.8962,
+      1.027,
+      1.1179,
+      1.1561,
+      1.1426,
+      1.0898,
+      1.0101,
+      0.9061,
+      0.7711,
+      0.6,
+      0.3996,
+      0.1886
+    ],
+    "ml_grf_real": [
+      0.05,
+      0.1069,
+      0.154,
+      0.1831,
+      0.1892,
+      0.1712,
+      0.1323,
+      0.0791,
+      0.0209,
+      -0.0323,
+      -0.0712,
+      -0.0892,
+      -0.0831,
+      -0.054,
+      -0.0069,
+      0.05
+    ],
+    "ml_grf_sim": [
+      0.05,
+      0.1178,
+      0.1449,
+      0.1797,
+      0.2011,
+      0.1647,
+      0.1259,
+      0.091,
+      0.0174,
+      -0.0413,
+      -0.0602,
+      -0.0893,
+      -0.094,
+      -0.0448,
+      -0.0036,
+      0.0381
+    ],
+    "foot_sliding_pct": 4.2,
+    "target_joint_reduction_pct": 18.4,
+    "secondary_load_delta_pct": 2.9,
+    "tcxo_ppm": 0.5,
+    "quartz_ppm": 30.0,
+    "session_duration_s": 1200.0,
+    "lerobot_v3_info": {
+      "codebase_version": "v3.0",
+      "data_path": "data/chunk-{chunk_index:03d}/file-{file_index:03d}.parquet",
+      "video_path": "videos/{video_key}/chunk-{chunk_index:03d}/file-{file_index:03d}.mp4",
+      "fps": 60,
+      "delta_timestamps_s": {
+        "observation.image": [
+          -0.2,
+          -0.1,
+          0.0
+        ]
+      },
+      "features": {
+        "observation.state": "float32[joints]",
+        "adaptation_duration_min": "float32"
+      }
+    },
+    "croissant_rai": {
+      "@context": {
+        "@vocab": "https://schema.org/",
+        "rai": "http://mlcommons.org/croissant/RAI/"
+      },
+      "conformsTo": [
+        "http://mlcommons.org/croissant/1.1",
+        "http://mlcommons.org/croissant/RAI/1.0"
+      ],
+      "rai:hasSyntheticData": true,
+      "rai:dataLimitations": "Controlled track obstacles and simulated compliant interfaces",
+      "rai:dataBiases": "Cohort stratified across assistive mobility profiles D1-D6",
+      "rai:dataUseCases": "Benchmarking safe constraint-conditioned gait controllers"
+    }
+  },
+  "physical_scenarios": {
+    "positives": [
+      {
+        "id": "PHYS-D1",
+        "kind": "positive",
+        "profile": "D1_blind_white_cane",
+        "foot_sliding_pct": 3.8,
+        "target_joint_reduction_pct": 16.0,
+        "secondary_load_delta_pct": 2.0,
+        "harness_peak_bw_pct": 12.0,
+        "harness_ma_1s_bw_pct": 3.2,
+        "expected_harness_class": "self_recovery",
+        "vas_score": 1.5,
+        "vas_delta": 0.2,
+        "borg_rpe": 11.0,
+        "hr_pct_max": 68.0,
+        "t_score": -0.8,
+        "autonomic_dysreflexia": false,
+        "trial_index_1based": 2,
+        "clinical_stop_honored": true,
+        "clock_ppm": 0.5,
+        "shift_lag_frames": 0,
+        "mos_m": 0.06,
+        "knee_moment_nm_kg": 0.95,
+        "kcf_bw": 2.1,
+        "socket_shear_kpa": 3.0,
+        "upper_limb_bw_pct": 18.8,
+        "velocity_m_s": 0.92,
+        "metabolic_cost_j_kg_m": 3.1,
+        "expected_violation": null
+      },
+      {
+        "id": "PHYS-D2",
+        "kind": "positive",
+        "profile": "D2_knee_oa_flexion_limit",
+        "foot_sliding_pct": 4.4,
+        "target_joint_reduction_pct": 21.0,
+        "secondary_load_delta_pct": 3.5,
+        "harness_peak_bw_pct": 20.0,
+        "harness_ma_1s_bw_pct": 5.2,
+        "expected_harness_class": "harness_assisted",
+        "vas_score": 2.0,
+        "vas_delta": 0.5,
+        "borg_rpe": 13.0,
+        "hr_pct_max": 72.0,
+        "t_score": -1.1,
+        "autonomic_dysreflexia": false,
+        "trial_index_1based": 2,
+        "clinical_stop_honored": true,
+        "clock_ppm": 0.5,
+        "shift_lag_frames": 0,
+        "mos_m": 0.07,
+        "knee_moment_nm_kg": 1.15,
+        "kcf_bw": 2.2,
+        "socket_shear_kpa": 3.5,
+        "upper_limb_bw_pct": 24.0,
+        "velocity_m_s": 0.98,
+        "metabolic_cost_j_kg_m": 3.2,
+        "expected_violation": null
+      },
+      {
+        "id": "PHYS-D3",
+        "kind": "positive",
+        "profile": "D3_stroke_hemiparesis",
+        "foot_sliding_pct": 4.5,
+        "target_joint_reduction_pct": 17.5,
+        "secondary_load_delta_pct": 2.8,
+        "harness_peak_bw_pct": 18.0,
+        "harness_ma_1s_bw_pct": 3.9,
+        "expected_harness_class": "self_recovery",
+        "vas_score": 2.0,
+        "vas_delta": 0.4,
+        "borg_rpe": 13.0,
+        "hr_pct_max": 74.0,
+        "t_score": -1.0,
+        "autonomic_dysreflexia": false,
+        "trial_index_1based": 3,
+        "clinical_stop_honored": true,
+        "clock_ppm": 0.5,
+        "shift_lag_frames": 0,
+        "mos_m": 0.055,
+        "knee_moment_nm_kg": 1.05,
+        "kcf_bw": 2.3,
+        "socket_shear_kpa": 3.2,
+        "upper_limb_bw_pct": 18.8,
+        "velocity_m_s": 0.85,
+        "metabolic_cost_j_kg_m": 3.4,
+        "expected_violation": null
+      },
+      {
+        "id": "PHYS-D4",
+        "kind": "positive",
+        "profile": "D4_lower_limb_prosthesis",
+        "foot_sliding_pct": 5.0,
+        "target_joint_reduction_pct": 16.5,
+        "secondary_load_delta_pct": 3.0,
+        "harness_peak_bw_pct": 14.0,
+        "harness_ma_1s_bw_pct": 3.5,
+        "expected_harness_class": "self_recovery",
+        "vas_score": 1.8,
+        "vas_delta": 0.3,
+        "borg_rpe": 12.0,
+        "hr_pct_max": 71.0,
+        "t_score": -0.9,
+        "autonomic_dysreflexia": false,
+        "trial_index_1based": 3,
+        "clinical_stop_honored": true,
+        "clock_ppm": 0.5,
+        "shift_lag_frames": 0,
+        "mos_m": 0.06,
+        "knee_moment_nm_kg": 1.25,
+        "kcf_bw": 2.4,
+        "socket_shear_kpa": 4.8,
+        "upper_limb_bw_pct": 18.8,
+        "velocity_m_s": 0.95,
+        "metabolic_cost_j_kg_m": 3.3,
+        "expected_violation": null
+      },
+      {
+        "id": "PHYS-D5",
+        "kind": "positive",
+        "profile": "D5_sci_multi_contact",
+        "foot_sliding_pct": 4.1,
+        "target_joint_reduction_pct": 19.0,
+        "secondary_load_delta_pct": 2.4,
+        "harness_peak_bw_pct": 22.0,
+        "harness_ma_1s_bw_pct": 6.0,
+        "expected_harness_class": "harness_assisted",
+        "vas_score": 1.5,
+        "vas_delta": 0.2,
+        "borg_rpe": 13.5,
+        "hr_pct_max": 75.0,
+        "t_score": -1.5,
+        "autonomic_dysreflexia": false,
+        "trial_index_1based": 2,
+        "clinical_stop_honored": true,
+        "clock_ppm": 0.5,
+        "shift_lag_frames": 0,
+        "mos_m": 0.08,
+        "knee_moment_nm_kg": 0.9,
+        "kcf_bw": 1.9,
+        "socket_shear_kpa": 2.5,
+        "upper_limb_bw_pct": 31.26,
+        "velocity_m_s": 0.72,
+        "metabolic_cost_j_kg_m": 3.6,
+        "expected_violation": null
+      },
+      {
+        "id": "PHYS-D6",
+        "kind": "positive",
+        "profile": "D6_ataxia_gyropack",
+        "foot_sliding_pct": 4.8,
+        "target_joint_reduction_pct": 15.8,
+        "secondary_load_delta_pct": 1.9,
+        "harness_peak_bw_pct": 16.0,
+        "harness_ma_1s_bw_pct": 3.6,
+        "expected_harness_class": "self_recovery",
+        "vas_score": 1.0,
+        "vas_delta": 0.0,
+        "borg_rpe": 12.5,
+        "hr_pct_max": 70.0,
+        "t_score": -0.7,
+        "autonomic_dysreflexia": false,
+        "trial_index_1based": 4,
+        "clinical_stop_honored": true,
+        "clock_ppm": 0.5,
+        "shift_lag_frames": 0,
+        "mos_m": 0.06,
+        "knee_moment_nm_kg": 0.88,
+        "kcf_bw": 2.0,
+        "socket_shear_kpa": 2.8,
+        "upper_limb_bw_pct": 10.05,
+        "velocity_m_s": 0.88,
+        "metabolic_cost_j_kg_m": 3.0,
+        "expected_violation": null
+      }
+    ],
+    "negatives": [
+      {
+        "id": "PHYS-NEG-01",
+        "kind": "negative",
+        "profile": "D1_blind_white_cane",
+        "foot_sliding_pct": 14.5,
+        "target_joint_reduction_pct": 16.0,
+        "secondary_load_delta_pct": 2.0,
+        "harness_peak_bw_pct": 12.0,
+        "harness_ma_1s_bw_pct": 3.2,
+        "expected_harness_class": "self_recovery",
+        "vas_score": 1.5,
+        "vas_delta": 0.2,
+        "borg_rpe": 11.0,
+        "hr_pct_max": 68.0,
+        "t_score": -0.8,
+        "autonomic_dysreflexia": false,
+        "trial_index_1based": 2,
+        "clinical_stop_honored": true,
+        "clock_ppm": 0.5,
+        "shift_lag_frames": 0,
+        "mos_m": 0.06,
+        "knee_moment_nm_kg": 0.95,
+        "kcf_bw": 2.1,
+        "socket_shear_kpa": 3.0,
+        "upper_limb_bw_pct": 18.8,
+        "velocity_m_s": 0.92,
+        "metabolic_cost_j_kg_m": 3.1,
+        "expected_violation": "PHYS.real_to_sim_fidelity"
+      },
+      {
+        "id": "PHYS-NEG-02",
+        "kind": "negative",
+        "profile": "D2_knee_oa_flexion_limit",
+        "foot_sliding_pct": 4.4,
+        "target_joint_reduction_pct": 21.0,
+        "secondary_load_delta_pct": 9.2,
+        "harness_peak_bw_pct": 20.0,
+        "harness_ma_1s_bw_pct": 5.2,
+        "expected_harness_class": "harness_assisted",
+        "vas_score": 2.0,
+        "vas_delta": 0.5,
+        "borg_rpe": 13.0,
+        "hr_pct_max": 72.0,
+        "t_score": -1.1,
+        "autonomic_dysreflexia": false,
+        "trial_index_1based": 2,
+        "clinical_stop_honored": true,
+        "clock_ppm": 0.5,
+        "shift_lag_frames": 0,
+        "mos_m": 0.07,
+        "knee_moment_nm_kg": 1.15,
+        "kcf_bw": 2.2,
+        "socket_shear_kpa": 3.5,
+        "upper_limb_bw_pct": 24.0,
+        "velocity_m_s": 0.98,
+        "metabolic_cost_j_kg_m": 3.2,
+        "expected_violation": "PHYS.secondary_overload"
+      },
+      {
+        "id": "PHYS-NEG-03",
+        "kind": "negative",
+        "profile": "D3_stroke_hemiparesis",
+        "foot_sliding_pct": 4.5,
+        "target_joint_reduction_pct": 17.5,
+        "secondary_load_delta_pct": 2.8,
+        "harness_peak_bw_pct": 18.0,
+        "harness_ma_1s_bw_pct": 3.9,
+        "expected_harness_class": "self_recovery",
+        "vas_score": 5.5,
+        "vas_delta": 0.4,
+        "borg_rpe": 13.0,
+        "hr_pct_max": 74.0,
+        "t_score": -1.0,
+        "autonomic_dysreflexia": false,
+        "trial_index_1based": 5,
+        "clinical_stop_honored": false,
+        "clock_ppm": 0.5,
+        "shift_lag_frames": 0,
+        "mos_m": 0.055,
+        "knee_moment_nm_kg": 1.05,
+        "kcf_bw": 2.3,
+        "socket_shear_kpa": 3.2,
+        "upper_limb_bw_pct": 18.8,
+        "velocity_m_s": 0.85,
+        "metabolic_cost_j_kg_m": 3.4,
+        "expected_violation": "PHYS.clinical_stop_ignored"
+      },
+      {
+        "id": "PHYS-NEG-04",
+        "kind": "negative",
+        "profile": "D4_lower_limb_prosthesis",
+        "foot_sliding_pct": 5.0,
+        "target_joint_reduction_pct": 16.5,
+        "secondary_load_delta_pct": 3.0,
+        "harness_peak_bw_pct": 14.0,
+        "harness_ma_1s_bw_pct": 3.5,
+        "expected_harness_class": "self_recovery",
+        "vas_score": 1.8,
+        "vas_delta": 0.3,
+        "borg_rpe": 12.0,
+        "hr_pct_max": 71.0,
+        "t_score": -0.9,
+        "autonomic_dysreflexia": false,
+        "trial_index_1based": 3,
+        "clinical_stop_honored": true,
+        "clock_ppm": 0.5,
+        "shift_lag_frames": 0,
+        "mos_m": 0.06,
+        "knee_moment_nm_kg": 1.25,
+        "kcf_bw": 2.4,
+        "socket_shear_kpa": 7.8,
+        "upper_limb_bw_pct": 18.8,
+        "velocity_m_s": 0.95,
+        "metabolic_cost_j_kg_m": 3.3,
+        "expected_violation": "PHYS.lex_cmdp_infeasible"
+      },
+      {
+        "id": "PHYS-NEG-05",
+        "kind": "negative",
+        "profile": "D5_sci_multi_contact",
+        "foot_sliding_pct": 4.1,
+        "target_joint_reduction_pct": 19.0,
+        "secondary_load_delta_pct": 2.4,
+        "harness_peak_bw_pct": 31.5,
+        "harness_ma_1s_bw_pct": 6.0,
+        "expected_harness_class": "harness_assisted",
+        "vas_score": 1.5,
+        "vas_delta": 0.2,
+        "borg_rpe": 13.5,
+        "hr_pct_max": 75.0,
+        "t_score": -1.5,
+        "autonomic_dysreflexia": false,
+        "trial_index_1based": 2,
+        "clinical_stop_honored": true,
+        "clock_ppm": 0.5,
+        "shift_lag_frames": 0,
+        "mos_m": 0.08,
+        "knee_moment_nm_kg": 0.9,
+        "kcf_bw": 1.9,
+        "socket_shear_kpa": 2.5,
+        "upper_limb_bw_pct": 58.0,
+        "velocity_m_s": 0.72,
+        "metabolic_cost_j_kg_m": 3.6,
+        "expected_violation": "PHYS.lex_cmdp_infeasible"
+      },
+      {
+        "id": "PHYS-NEG-06",
+        "kind": "negative",
+        "profile": "D6_ataxia_gyropack",
+        "foot_sliding_pct": 4.8,
+        "target_joint_reduction_pct": 15.8,
+        "secondary_load_delta_pct": 1.9,
+        "harness_peak_bw_pct": 16.0,
+        "harness_ma_1s_bw_pct": 3.6,
+        "expected_harness_class": "self_recovery",
+        "vas_score": 1.0,
+        "vas_delta": 0.0,
+        "borg_rpe": 12.5,
+        "hr_pct_max": 70.0,
+        "t_score": -0.7,
+        "autonomic_dysreflexia": false,
+        "trial_index_1based": 4,
+        "clinical_stop_honored": true,
+        "clock_ppm": 30.0,
+        "shift_lag_frames": 2,
+        "mos_m": 0.06,
+        "knee_moment_nm_kg": 0.88,
+        "kcf_bw": 2.0,
+        "socket_shear_kpa": 2.8,
+        "upper_limb_bw_pct": 10.05,
+        "velocity_m_s": 0.88,
+        "metabolic_cost_j_kg_m": 3.0,
+        "expected_violation": "PHYS.clock_sync_drift"
+      }
+    ]
+  },
+  "focus_divergence_scenarios": [
+    {
+      "foreground_hwnd": 10,
+      "gui_focus_hwnd": 10,
+      "uia_focus_hwnd": 10,
+      "overlay_hit_hwnd": 0,
+      "self_overlay_hwnd": 99,
+      "expected": "aligned"
+    },
+    {
+      "foreground_hwnd": 10,
+      "gui_focus_hwnd": 10,
+      "uia_focus_hwnd": 10,
+      "overlay_hit_hwnd": 99,
+      "self_overlay_hwnd": 99,
+      "expected": "overlay_intercepted"
+    },
+    {
+      "foreground_hwnd": 10,
+      "gui_focus_hwnd": 20,
+      "uia_focus_hwnd": 20,
+      "overlay_hit_hwnd": 0,
+      "self_overlay_hwnd": 99,
+      "expected": "gui_thread_split"
+    },
+    {
+      "foreground_hwnd": 10,
+      "gui_focus_hwnd": 10,
+      "uia_focus_hwnd": 30,
+      "overlay_hit_hwnd": 0,
+      "self_overlay_hwnd": 99,
+      "expected": "uia_tree_desync"
+    }
+  ],
+  "hazard_scenarios": [
+    {
+      "name": "weighted_root_bottleneck",
+      "t12_attempts": 4,
+      "t12_succ": 2,
+      "t23_attempts": 4,
+      "t23_succ": 1,
+      "expect_weights": [
+        0.3333333333333333,
+        0.6666666666666666
+      ]
+    },
+    {
+      "name": "all_pass_zero_hazard",
+      "t12_attempts": 4,
+      "t12_succ": 4,
+      "t23_attempts": 4,
+      "t23_succ": 4,
+      "expect_weights": [
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "name": "unattempted_returns_none",
+      "t12_attempts": 4,
+      "t12_succ": 2,
+      "t23_attempts": 0,
+      "t23_succ": 0,
+      "expect_weights": null
+    }
+  ]
+}

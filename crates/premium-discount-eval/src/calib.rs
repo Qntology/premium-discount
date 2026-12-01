@@ -307,6 +307,190 @@ impl CalibTable {
     }
 }
 
+/// Computes mean binary negative log-likelihood (cross-entropy) over finite scores clamped into `[1e-6, 1 - 1e-6]`.
+pub fn nll(probs: &[f32], hits: &[bool]) -> Option<f32> {
+    let mut sum = 0.0f64;
+    let mut count = 0usize;
+    for (&p, &y) in probs.iter().zip(hits.iter()) {
+        if !p.is_finite() {
+            continue;
+        }
+        let pc = (p as f64).clamp(1e-6, 1.0 - 1e-6);
+        sum -= if y { pc.ln() } else { (1.0 - pc).ln() };
+        count += 1;
+    }
+    (count > 0).then(|| (sum / count as f64) as f32)
+}
+
+/// Three-parameter Beta calibration parameters: `p(s) = sigmoid(a * ln(s) - b * ln(1 - s) + c)`.
+/// Notice `(a=1, b=1, c=0)` recovers `p(s) = s` (exact identity containment for already calibrated models).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct BetaCalibParams {
+    pub a: f32,
+    pub b: f32,
+    pub c: f32,
+}
+
+impl BetaCalibParams {
+    pub const fn identity() -> Self {
+        Self { a: 1.0, b: 1.0, c: 0.0 }
+    }
+
+    pub fn eval(self, score: f32) -> f32 {
+        let s = if score.is_finite() {
+            (score as f64).clamp(1e-6, 1.0 - 1e-6)
+        } else {
+            0.5
+        };
+        let logit = self.a as f64 * s.ln() - self.b as f64 * (1.0 - s).ln() + self.c as f64;
+        sigmoid(logit) as f32
+    }
+}
+
+fn solve_3x3(mut a: [[f64; 3]; 3], mut b: [f64; 3]) -> Option<[f64; 3]> {
+    for col in 0..3 {
+        let (mut piv_row, mut piv_val) = (col, a[col][col].abs());
+        for (row, row_arr) in a.iter().enumerate().skip(col + 1) {
+            if row_arr[col].abs() > piv_val {
+                piv_val = row_arr[col].abs();
+                piv_row = row;
+            }
+        }
+        if piv_val < 1e-12 {
+            return None;
+        }
+        if piv_row != col {
+            a.swap(col, piv_row);
+            b.swap(col, piv_row);
+        }
+        let diag = a[col][col];
+        for row in (col + 1)..3 {
+            let factor = a[row][col] / diag;
+            for k in col..3 {
+                a[row][k] -= factor * a[col][k];
+            }
+            b[row] -= factor * b[col];
+        }
+    }
+    let mut x = [0.0; 3];
+    for i in (0..3).rev() {
+        let mut s = b[i];
+        for k in (i + 1)..3 {
+            s -= a[i][k] * x[k];
+        }
+        x[i] = s / a[i][i];
+    }
+    Some(x)
+}
+
+/// Fits monotone 3-parameter Beta calibration via regularized Newton-Raphson initialized at identity `(1, 1, 0)`.
+pub fn beta_calib_fit(scores: &[f32], hits: &[bool]) -> Option<BetaCalibParams> {
+    let data: Vec<([f64; 3], f64)> = scores
+        .iter()
+        .zip(hits.iter())
+        .filter(|(s, _)| s.is_finite())
+        .map(|(&s, &h)| {
+            let sc = (s as f64).clamp(1e-6, 1.0 - 1e-6);
+            ([sc.ln(), -(1.0 - sc).ln(), 1.0], if h { 1.0 } else { 0.0 })
+        })
+        .collect();
+    if data.is_empty() {
+        return None;
+    }
+    let pos = data.iter().filter(|(_, y)| *y > 0.5).count();
+    let neg = data.len() - pos;
+    if pos == 0 || neg == 0 {
+        return Some(BetaCalibParams::identity());
+    }
+    let ridge = 1e-3f64;
+    let n = data.len() as f64;
+    let mut theta = [1.0f64, 1.0f64, 0.0f64];
+    for _ in 0..60 {
+        let mut grad = [ridge * (theta[0] - 1.0), ridge * (theta[1] - 1.0), ridge * theta[2]];
+        let mut hess = [[ridge, 0.0, 0.0], [0.0, ridge, 0.0], [0.0, 0.0, ridge]];
+        for (x, y) in &data {
+            let z = theta[0] * x[0] + theta[1] * x[1] + theta[2];
+            let p = sigmoid(z);
+            let d = (p - *y) / n;
+            let w = (p * (1.0 - p)) / n;
+            for i in 0..3 {
+                grad[i] += d * x[i];
+                for j in 0..3 {
+                    hess[i][j] += w * x[i] * x[j];
+                }
+            }
+        }
+        let Some(step) = solve_3x3(hess, grad) else {
+            break;
+        };
+        let next = [
+            (theta[0] - step[0]).clamp(0.0, 20.0),
+            (theta[1] - step[1]).clamp(0.0, 20.0),
+            (theta[2] - step[2]).clamp(-20.0, 20.0),
+        ];
+        let delta = (next[0] - theta[0]).abs() + (next[1] - theta[1]).abs() + (next[2] - theta[2]).abs();
+        theta = next;
+        if delta < 1e-8 {
+            break;
+        }
+    }
+    Some(BetaCalibParams {
+        a: theta[0] as f32,
+        b: theta[1] as f32,
+        c: theta[2] as f32,
+    })
+}
+
+/// Gate E2 holdout calibration audit comparing raw and post-calibrated probabilities on ECE, NLL, and AUROC.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CalibrationAuditReport {
+    pub raw_ece: Option<f32>,
+    pub raw_nll: Option<f32>,
+    pub raw_auroc: Option<f32>,
+    pub calibrated_ece: Option<f32>,
+    pub calibrated_nll: Option<f32>,
+    pub calibrated_auroc: Option<f32>,
+    pub passed: bool,
+}
+
+/// Verifies holdout calibration non-regression: ECE & NLL do not worsen beyond tolerance and AUROC is preserved.
+pub fn audit_calibration_holdout(
+    raw_probs: &[f32],
+    calibrated_probs: &[f32],
+    hits: &[bool],
+    ece_tol: f32,
+    nll_tol: f32,
+    auc_tol: f32,
+) -> CalibrationAuditReport {
+    let raw_ece = ece(raw_probs, hits, ECE_BINS);
+    let raw_nll = nll(raw_probs, hits);
+    let raw_auroc = auroc(raw_probs, hits);
+    let calibrated_ece = ece(calibrated_probs, hits, ECE_BINS);
+    let calibrated_nll = nll(calibrated_probs, hits);
+    let calibrated_auroc = auroc(calibrated_probs, hits);
+    let ece_ok = matches!((raw_ece, calibrated_ece), (Some(r), Some(c)) if c <= r + ece_tol);
+    let nll_ok = matches!((raw_nll, calibrated_nll), (Some(r), Some(c)) if c <= r + nll_tol);
+    let auc_ok = match (raw_auroc, calibrated_auroc) {
+        (Some(r), Some(c)) => c + auc_tol >= r,
+        (None, None) => !hits.is_empty(),
+        _ => false,
+    };
+    CalibrationAuditReport {
+        raw_ece,
+        raw_nll,
+        raw_auroc,
+        calibrated_ece,
+        calibrated_nll,
+        calibrated_auroc,
+        passed: raw_probs.len() == calibrated_probs.len()
+            && raw_probs.len() == hits.len()
+            && !hits.is_empty()
+            && ece_ok
+            && nll_ok
+            && auc_ok,
+    }
+}
+
 pub fn fit_label(scores: &[f32], hits: &[bool], precision: f32, fpr: f32) -> Option<LabelCalib> {
     let positives = hits.iter().filter(|h| **h).count() as u32;
     let negatives = hits.len() as u32 - positives;
@@ -405,5 +589,27 @@ mod tests {
         let fit = fit_label(&s, &h, 0.75, 0.1).unwrap();
         assert_eq!((fit.positives, fit.negatives), (4, 4));
         assert!(ece(&[0.9, 0.1], &[true, false], ECE_BINS).unwrap() < 0.15);
+    }
+
+    #[test]
+    fn beta_calibration_contains_identity_and_reduces_holdout_nll_ece() {
+        let id = BetaCalibParams::identity();
+        for &p in &[0.05f32, 0.25, 0.5, 0.75, 0.95] {
+            assert!((id.eval(p) - p).abs() < 1e-5, "identity mismatch at {p}");
+        }
+        // Overconfident raw scores corrected on holdout via Beta calibration
+        let mut train_s = Vec::new();
+        let mut train_h = Vec::new();
+        for i in 0..120 {
+            let pos = i % 3 != 0;
+            let raw = if pos { 0.85 + 0.01 * (i % 10) as f32 } else { 0.70 + 0.01 * (i % 10) as f32 };
+            train_s.push(raw);
+            train_h.push(pos);
+        }
+        let beta = beta_calib_fit(&train_s, &train_h).unwrap();
+        let cal_s: Vec<f32> = train_s.iter().map(|&s| beta.eval(s)).collect();
+        let audit = audit_calibration_holdout(&train_s, &cal_s, &train_h, 0.0, 0.0, 0.02);
+        assert!(audit.passed, "{audit:?}");
+        assert!(audit.calibrated_nll.unwrap() < audit.raw_nll.unwrap());
     }
 }

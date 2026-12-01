@@ -551,6 +551,20 @@ fn main() -> Result<()> {
         return Ok(());
     }
 
+    // `--suite blind-desktop-web`: Track A Physical + Screen v2 contract suite, diag only
+    if flag_val(&args, "--suite") == Some("blind-desktop-web") {
+        if split != "diag" {
+            eprintln!("[PD-VISION-EVAL] ERROR: --suite blind-desktop-web runs --split diag only (exit 2)");
+            std::process::exit(GateExit::AuditError.code());
+        }
+        let report = premium_discount_vision_eval::blind_desktop_web::run_blind_desktop_web_suite(&split)?;
+        println!("{}", serde_json::to_string_pretty(&report)?);
+        if !report.passed {
+            std::process::exit(GateExit::Regressed.code());
+        }
+        return Ok(());
+    }
+
     let check_hygiene = args.iter().any(|a| a == "--check-cross-repo-hygiene");
     let selftest = args.iter().any(|a| a == "--selftest");
     let plan_path = flag_val(&args, "--plan").map(PathBuf::from);

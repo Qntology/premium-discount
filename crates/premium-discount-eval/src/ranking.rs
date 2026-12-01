@@ -23,7 +23,7 @@ pub enum EquivalenceTier {
 
 /// Gate exit codes matching CI scripts: 0 pass, 1 regression, 2 audit error.
 #[repr(i32)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum GateExit {
     Pass = 0,
     Regressed = 1,
@@ -349,6 +349,250 @@ pub fn group_means(rows: &[(&str, f64)]) -> BTreeMap<String, f64> {
     acc.into_iter().map(|(k, (s, n))| (k, s / n.max(1) as f64)).collect()
 }
 
+/// Standard normal CDF approximation (Abramowitz & Stegun 7.1.26, error < 1.5e-7, `wasm32` clean).
+fn norm_cdf(x: f64) -> f64 {
+    if !x.is_finite() {
+        return if x.is_sign_negative() { 0.0 } else { 1.0 };
+    }
+    let z = x / std::f64::consts::SQRT_2;
+    let t = 1.0 / (1.0 + 0.3275911 * z.abs());
+    let poly = t
+        * (0.254829592
+            + t * (-0.284496736 + t * (1.421413741 + t * (-1.453152027 + t * 1.061405429))));
+    let erf = 1.0 - poly * (-z * z).exp();
+    let signed_erf = if z >= 0.0 { erf } else { -erf };
+    0.5 * (1.0 + signed_erf)
+}
+
+/// Standard normal inverse CDF (Acklam rational approximation, error < 1.15e-9, `wasm32` clean).
+fn norm_inv_cdf(p: f64) -> f64 {
+    const A: [f64; 6] = [
+        -3.969683028665376e1,
+        2.209460984245205e2,
+        -2.759285104469687e2,
+        1.383577518672690e2,
+        -3.066479806614716e1,
+        2.506628277459239e0,
+    ];
+    const B: [f64; 5] = [
+        -5.447609879822406e1,
+        1.615858368580409e2,
+        -1.556989798598866e2,
+        6.680131188771972e1,
+        -1.328068155288572e1,
+    ];
+    const C: [f64; 6] = [
+        -7.784894002430293e-3,
+        -3.223964580411365e-1,
+        -2.400758277161838e0,
+        -2.549732539343734e0,
+        4.374664141464968e0,
+        2.938163982698783e0,
+    ];
+    const D: [f64; 4] = [
+        7.784695709041462e-3,
+        3.224671290700398e-1,
+        2.445134137142996e0,
+        3.754408661907416e0,
+    ];
+    let p = p.clamp(1e-15, 1.0 - 1e-15);
+    let p_low = 0.02425;
+    let p_high = 1.0 - p_low;
+    if p < p_low {
+        let q = (-2.0 * p.ln()).sqrt();
+        (((((C[0] * q + C[1]) * q + C[2]) * q + C[3]) * q + C[4]) * q + C[5])
+            / ((((D[0] * q + D[1]) * q + D[2]) * q + D[3]) * q + 1.0)
+    } else if p <= p_high {
+        let q = p - 0.5;
+        let r = q * q;
+        (((((A[0] * r + A[1]) * r + A[2]) * r + A[3]) * r + A[4]) * r + A[5]) * q
+            / (((((B[0] * r + B[1]) * r + B[2]) * r + B[3]) * r + B[4]) * r + 1.0)
+    } else {
+        let q = (-2.0 * (1.0 - p).ln()).sqrt();
+        -(((((C[0] * q + C[1]) * q + C[2]) * q + C[3]) * q + C[4]) * q + C[5])
+            / ((((D[0] * q + D[1]) * q + D[2]) * q + D[3]) * q + 1.0)
+    }
+}
+
+/// Paired Bias-Corrected and Accelerated (BCa) bootstrap `(1 - alpha)` confidence interval `(ci_lo, ci_hi)`
+/// over `diffs` (`alpha = 0.05` yields 95% BCa CI, `alpha = 0.01` yields 99% BCa CI).
+pub fn paired_bootstrap_bca_ci(diffs: &[f64], alpha: f64, n_boot: usize, seed: u64) -> (f64, f64) {
+    if diffs.is_empty() || diffs.iter().any(|x| !x.is_finite()) || !alpha.is_finite() || alpha <= 0.0 || alpha >= 1.0 {
+        return (f64::NAN, f64::NAN);
+    }
+    let n = diffs.len();
+    let theta_hat = diffs.iter().sum::<f64>() / n as f64;
+    if n_boot == 0 || diffs.iter().all(|&x| (x - theta_hat).abs() <= 1e-15) {
+        return (theta_hat, theta_hat);
+    }
+    let mut rng = SplitMix64::new(seed);
+    let mut boot = Vec::with_capacity(n_boot);
+    for _ in 0..n_boot {
+        let mut acc = 0.0;
+        for _ in 0..n {
+            acc += diffs[rng.next_usize(n)];
+        }
+        boot.push(acc / n as f64);
+    }
+    boot.sort_by(|a, b| a.total_cmp(b));
+    if (boot[n_boot - 1] - boot[0]).abs() <= 1e-15 {
+        return (theta_hat, theta_hat);
+    }
+
+    let less = boot.iter().filter(|&&m| m < theta_hat - 1e-15).count() as f64;
+    let ties = boot.iter().filter(|&&m| (m - theta_hat).abs() <= 1e-15).count() as f64;
+    let p_bias = ((less + 0.5 * ties) / n_boot as f64).clamp(0.5 / (n_boot as f64 + 1.0), 1.0 - 0.5 / (n_boot as f64 + 1.0));
+    let z0 = norm_inv_cdf(p_bias);
+
+    let acc = if n >= 2 {
+        let sum_all: f64 = diffs.iter().sum();
+        let jack: Vec<f64> = diffs.iter().map(|&d| (sum_all - d) / (n - 1) as f64).collect();
+        let jack_mean = jack.iter().sum::<f64>() / n as f64;
+        let (mut num, mut den) = (0.0, 0.0);
+        for j in jack {
+            let diff = jack_mean - j;
+            let sq = diff * diff;
+            num += sq * diff;
+            den += sq;
+        }
+        if den <= 1e-24 {
+            0.0
+        } else {
+            num / (6.0 * den.powf(1.5))
+        }
+    } else {
+        0.0
+    };
+
+    let bca_q = |z_q: f64| -> f64 {
+        let w = z0 + z_q;
+        let denom = 1.0 - acc * w;
+        if denom <= 1e-9 {
+            if w >= 0.0 {
+                1.0
+            } else {
+                0.0
+            }
+        } else {
+            norm_cdf(z0 + w / denom)
+        }
+    };
+    let a1 = bca_q(norm_inv_cdf(alpha * 0.5));
+    let a2 = bca_q(norm_inv_cdf(1.0 - alpha * 0.5));
+    let lo_idx = ((a1 * n_boot as f64).floor() as usize).min(n_boot - 1);
+    let hi_idx = ((a2 * n_boot as f64).floor() as usize).min(n_boot - 1);
+    let (lo, hi) = (boot[lo_idx], boot[hi_idx]);
+    if lo <= hi {
+        (lo, hi)
+    } else {
+        (hi, lo)
+    }
+}
+
+/// Two-sided sign-flip permutation p-value over paired differences `diffs`.
+/// Uses exact $2^n$ enumeration for `diffs.len() <= 14` and deterministic `SplitMix64` sampling otherwise.
+pub fn sign_flip_permutation_p(diffs: &[f64], n_perm: usize, seed: u64) -> f64 {
+    if diffs.is_empty() || diffs.iter().any(|x| !x.is_finite()) {
+        return f64::NAN;
+    }
+    let n = diffs.len();
+    let obs_abs = (diffs.iter().sum::<f64>() / n as f64).abs();
+    if obs_abs <= 1e-15 {
+        return 1.0;
+    }
+    if n <= 14 {
+        let total = 1usize << n;
+        let mut exceed = 0usize;
+        for mask in 0..total {
+            let mut sum = 0.0;
+            for (i, &d) in diffs.iter().enumerate() {
+                sum += if (mask >> i) & 1 == 1 { d } else { -d };
+            }
+            if (sum / n as f64).abs() >= obs_abs - 1e-12 {
+                exceed += 1;
+            }
+        }
+        return exceed as f64 / total as f64;
+    }
+    let perms = n_perm.max(1);
+    let mut rng = SplitMix64::new(seed);
+    let mut exceed = 0usize;
+    for _ in 0..perms {
+        let mut sum = 0.0;
+        let mut bits = rng.next_u64();
+        let mut bit_idx = 0usize;
+        for &d in diffs {
+            if bit_idx == 64 {
+                bits = rng.next_u64();
+                bit_idx = 0;
+            }
+            sum += if (bits >> bit_idx) & 1 == 1 { d } else { -d };
+            bit_idx += 1;
+        }
+        if (sum / n as f64).abs() >= obs_abs - 1e-12 {
+            exceed += 1;
+        }
+    }
+    (exceed + 1) as f64 / (perms + 1) as f64
+}
+
+/// Verdict of Gate E1: requires both 95% BCa CI lower bound `L > 0` and two-sided sign-flip `p < 0.05`.
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct GateE1Verdict {
+    pub observed_mean_diff: f64,
+    pub bca_ci95: (f64, f64),
+    pub bca_ci99: (f64, f64),
+    pub permutation_p: f64,
+    pub passed: bool,
+    pub exit: GateExit,
+}
+
+/// Evaluates paired causal separation between `baseline` and `candidate` under Gate E1.
+pub fn evaluate_gate_e1(
+    baseline: &[f64],
+    candidate: &[f64],
+    polarity: Polarity,
+    n_boot: usize,
+    n_perm: usize,
+    seed: u64,
+) -> GateE1Verdict {
+    if baseline.is_empty()
+        || baseline.len() != candidate.len()
+        || baseline.iter().chain(candidate).any(|x| !x.is_finite())
+        || n_boot == 0
+    {
+        return GateE1Verdict {
+            observed_mean_diff: f64::NAN,
+            bca_ci95: (f64::NAN, f64::NAN),
+            bca_ci99: (f64::NAN, f64::NAN),
+            permutation_p: f64::NAN,
+            passed: false,
+            exit: GateExit::AuditError,
+        };
+    }
+    let diffs: Vec<f64> = baseline
+        .iter()
+        .zip(candidate.iter())
+        .map(|(&b, &c)| match polarity {
+            Polarity::HigherIsBetter => c - b,
+            Polarity::LowerIsBetter => b - c,
+        })
+        .collect();
+    let observed_mean_diff = diffs.iter().sum::<f64>() / diffs.len() as f64;
+    let bca_ci95 = paired_bootstrap_bca_ci(&diffs, 0.05, n_boot, seed);
+    let bca_ci99 = paired_bootstrap_bca_ci(&diffs, 0.01, n_boot, seed.wrapping_add(1));
+    let permutation_p = sign_flip_permutation_p(&diffs, n_perm, seed.wrapping_add(2));
+    let passed = bca_ci95.0.is_finite() && bca_ci95.0 > 0.0 && permutation_p.is_finite() && permutation_p < 0.05;
+    GateE1Verdict {
+        observed_mean_diff,
+        bca_ci95,
+        bca_ci99,
+        permutation_p,
+        passed,
+        exit: if passed { GateExit::Pass } else { GateExit::Regressed },
+    }
+}
+
 #[cfg(test)]
 mod e3_split_tests {
     use super::*;
@@ -447,5 +691,33 @@ mod tests {
             check_expansion_and_non_reversal(&[10.0, 10.0], &[12.0, 12.0], Polarity::LowerIsBetter, 0.05),
             GateExit::Regressed
         );
+    }
+
+    #[test]
+    fn bca_bootstrap_and_sign_flip_permutation_gate_e1() {
+        assert!((norm_cdf(norm_inv_cdf(0.025)) - 0.025).abs() < 1e-6);
+        assert!((norm_inv_cdf(0.975) - 1.95996398).abs() < 1e-5);
+
+        let base = [0.62, 0.65, 0.60, 0.64, 0.63, 0.61, 0.66, 0.59, 0.62, 0.64, 0.60, 0.63];
+        let improved = [0.85, 0.88, 0.82, 0.86, 0.84, 0.83, 0.89, 0.81, 0.86, 0.87, 0.84, 0.88];
+        let pass = evaluate_gate_e1(&base, &improved, Polarity::HigherIsBetter, 2_000, 2_000, 2026_0501);
+        assert!(pass.passed && pass.exit == GateExit::Pass, "{pass:?}");
+        assert!(pass.bca_ci95.0 > 0.0 && pass.bca_ci99.0 > 0.0 && pass.permutation_p < 0.005);
+
+        // Lower-is-better orientation (e.g. listening-adjusted time reduction)
+        let fast = [1200.0, 1150.0, 1300.0, 1180.0, 1220.0, 1100.0, 1250.0, 1190.0, 1210.0, 1170.0];
+        let slow = [2200.0, 2100.0, 2350.0, 2150.0, 2240.0, 2050.0, 2300.0, 2180.0, 2210.0, 2160.0];
+        let pass_low = evaluate_gate_e1(&slow, &fast, Polarity::LowerIsBetter, 2_000, 2_000, 7);
+        assert!(pass_low.passed && pass_low.exit == GateExit::Pass);
+
+        // Null / centered noise around zero must fail Gate E1
+        let mixed_b = [1.0, 2.0, 1.0, 2.0, 1.0, 2.0, 1.0, 2.0, 1.0, 2.0, 1.0, 2.0];
+        let mixed_c = [1.1, 1.9, 0.9, 2.1, 1.05, 1.95, 1.0, 2.0, 0.95, 2.05, 1.0, 2.0];
+        let null_v = evaluate_gate_e1(&mixed_b, &mixed_c, Polarity::HigherIsBetter, 2_000, 2_000, 7);
+        assert!(!null_v.passed && null_v.exit == GateExit::Regressed, "{null_v:?}");
+
+        // Invalid input yields AuditError
+        let err_v = evaluate_gate_e1(&[1.0], &[1.0, 2.0], Polarity::HigherIsBetter, 100, 100, 1);
+        assert_eq!(err_v.exit, GateExit::AuditError);
     }
 }

@@ -56,6 +56,98 @@ pub fn listening_adjusted_ms(elapsed_ms: u64, spoken_chars: usize) -> u64 {
     elapsed_ms.saturating_sub(u64::from(reading_grace_ms(spoken_chars)))
 }
 
+/// Minimum TTS reading rate (words per minute).
+pub const MIN_TTS_WPM: f64 = 150.0;
+/// Maximum TTS burst reading rate (words per minute).
+pub const MAX_TTS_WPM: f64 = 800.0;
+/// Default minimum perceptual/motor key response floor (ms).
+pub const DEFAULT_TAU_MIN_MS: u64 = 100;
+/// Consecutive folded cancel loops on the same stage before triggering an overload pause/stop.
+pub const MAX_CONSECUTIVE_CANCEL_LOOPS: u32 = 3;
+
+/// Per-user TTS listening pace and perceptual floor (`r_tts(u)` + `tau_min`).
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct SpeechPaceProfile {
+    pub wpm: f64,
+    pub chars_per_word: f64,
+    pub tau_min_ms: u64,
+}
+
+impl Default for SpeechPaceProfile {
+    fn default() -> Self {
+        Self::korean_default(250.0)
+    }
+}
+
+impl SpeechPaceProfile {
+    pub fn korean_default(wpm: f64) -> Self {
+        Self {
+            wpm: wpm.clamp(MIN_TTS_WPM, MAX_TTS_WPM),
+            chars_per_word: 3.2,
+            tau_min_ms: DEFAULT_TAU_MIN_MS,
+        }
+    }
+
+    pub fn english_default(wpm: f64) -> Self {
+        Self {
+            wpm: wpm.clamp(MIN_TTS_WPM, MAX_TTS_WPM),
+            chars_per_word: 5.0,
+            tau_min_ms: DEFAULT_TAU_MIN_MS,
+        }
+    }
+
+    pub fn ms_per_char(&self) -> f64 {
+        let eff_wpm = if self.wpm.is_finite() {
+            self.wpm.clamp(MIN_TTS_WPM, MAX_TTS_WPM)
+        } else {
+            250.0
+        };
+        let cpw = if self.chars_per_word.is_finite() && self.chars_per_word >= 1.0 {
+            self.chars_per_word
+        } else {
+            3.2
+        };
+        60_000.0 / (eff_wpm * cpw)
+    }
+}
+
+/// Dimensionless listening-motor normalization: `max(tau_min, T_raw - r_tts(u) * L_spoken)`.
+pub fn listening_adjusted_ms_with_pace(elapsed_ms: u64, spoken_chars: usize, pace: SpeechPaceProfile) -> u64 {
+    let grace = (spoken_chars as f64 * pace.ms_per_char()).round().max(0.0) as u64;
+    let pure = elapsed_ms.saturating_sub(grace);
+    if pure == 0 {
+        0
+    } else {
+        pure.max(pace.tau_min_ms)
+    }
+}
+
+/// Dimensionless time ratio `tau_hat = T_adj / mu_baseline`.
+pub fn dimensionless_time_ratio(adj_ms: u64, baseline_mean_ms: f64) -> Option<f64> {
+    (baseline_mean_ms.is_finite() && baseline_mean_ms > 0.0).then(|| adj_ms as f64 / baseline_mean_ms)
+}
+
+/// Tracks consecutive cancel loops and signals a digital overload stop at `>= 3` repeats.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct DigitalOverloadTracker {
+    pub consecutive_cancel_loops: u32,
+}
+
+impl DigitalOverloadTracker {
+    pub fn record_step(&mut self, folded_cancel_loop: bool) -> bool {
+        if folded_cancel_loop {
+            self.consecutive_cancel_loops = self.consecutive_cancel_loops.saturating_add(1);
+        } else {
+            self.consecutive_cancel_loops = 0;
+        }
+        self.consecutive_cancel_loops >= MAX_CONSECUTIVE_CANCEL_LOOPS
+    }
+
+    pub fn reset(&mut self) {
+        self.consecutive_cancel_loops = 0;
+    }
+}
+
 /// 런 한 단계의 결과
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct StepOutcome {
@@ -174,5 +266,24 @@ mod tests {
         assert!(!InputSurfaceRole::ScreenReaderNav.holds_proactive());
         assert_eq!(accept_window_ms(false), 15_000);
         assert_eq!(accept_window_ms(true), 35_000);
+    }
+
+    #[test]
+    fn personalized_speech_pace_is_rate_invariant_and_detects_overload() {
+        // Same 1600 ms pure motor-cognitive time read at 25 ms/char vs 80 ms/char (80 chars)
+        let fast = SpeechPaceProfile { wpm: 600.0, chars_per_word: 4.0, tau_min_ms: 100 }; // 25 ms/char
+        let slow = SpeechPaceProfile { wpm: 187.5, chars_per_word: 4.0, tau_min_ms: 100 }; // 80 ms/char
+        let adj_fast = listening_adjusted_ms_with_pace(3_600, 80, fast);
+        let adj_slow = listening_adjusted_ms_with_pace(8_000, 80, slow);
+        assert_eq!((adj_fast, adj_slow), (1_600, 1_600));
+        let r_fast = dimensionless_time_ratio(adj_fast, 1_600.0).unwrap();
+        let r_slow = dimensionless_time_ratio(adj_slow, 1_600.0).unwrap();
+        assert!((r_fast - r_slow).abs() < 1e-12);
+
+        let mut tracker = DigitalOverloadTracker::default();
+        assert!(!tracker.record_step(true));
+        assert!(!tracker.record_step(true));
+        assert!(tracker.record_step(true));
+        assert!(!tracker.record_step(false));
     }
 }
