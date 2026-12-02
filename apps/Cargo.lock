@@ -4580,9 +4580,10 @@ checksum = "4050469837a6ff301cd14c1f8f24f88549e6d548f24f64e2148eb0f72cebc51f"
 [[package]]
 name = "lv-core"
 version = "0.1.0"
-source = "git+https://github.com/Qntology/louis-vision?rev=0eac8153b4bdcd43cc7f23b8bfedb99f536ab8dd#0eac8153b4bdcd43cc7f23b8bfedb99f536ab8dd"
+source = "git+https://github.com/Qntology/louis-vision?rev=015626d8e05d4b9ac5ba15239e26d93b0edb56c8#015626d8e05d4b9ac5ba15239e26d93b0edb56c8"
 dependencies = [
  "anyhow",
+ "blake3",
  "candle-core",
  "candle-nn",
  "candle-rocm",
@@ -4593,6 +4594,7 @@ dependencies = [
  "memmap2",
  "once_cell",
  "premium-discount-cpu-kernels",
+ "premium-discount-distill",
  "premium-discount-eval",
  "premium-discount-nms",
  "premium-discount-quant",
@@ -4612,7 +4614,7 @@ dependencies = [
 [[package]]
 name = "lv-doc"
 version = "0.1.0"
-source = "git+https://github.com/Qntology/louis-vision?rev=0eac8153b4bdcd43cc7f23b8bfedb99f536ab8dd#0eac8153b4bdcd43cc7f23b8bfedb99f536ab8dd"
+source = "git+https://github.com/Qntology/louis-vision?rev=015626d8e05d4b9ac5ba15239e26d93b0edb56c8#015626d8e05d4b9ac5ba15239e26d93b0edb56c8"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -4638,7 +4640,7 @@ dependencies = [
 [[package]]
 name = "lv-domain"
 version = "0.1.0"
-source = "git+https://github.com/Qntology/louis-vision?rev=0eac8153b4bdcd43cc7f23b8bfedb99f536ab8dd#0eac8153b4bdcd43cc7f23b8bfedb99f536ab8dd"
+source = "git+https://github.com/Qntology/louis-vision?rev=015626d8e05d4b9ac5ba15239e26d93b0edb56c8#015626d8e05d4b9ac5ba15239e26d93b0edb56c8"
 dependencies = [
  "anyhow",
  "chrono",
@@ -4652,7 +4654,7 @@ dependencies = [
 [[package]]
 name = "lv-kernels"
 version = "0.1.0"
-source = "git+https://github.com/Qntology/louis-vision?rev=0eac8153b4bdcd43cc7f23b8bfedb99f536ab8dd#0eac8153b4bdcd43cc7f23b8bfedb99f536ab8dd"
+source = "git+https://github.com/Qntology/louis-vision?rev=015626d8e05d4b9ac5ba15239e26d93b0edb56c8#015626d8e05d4b9ac5ba15239e26d93b0edb56c8"
 dependencies = [
  "premium-discount-cpu-kernels",
  "rayon",
@@ -4661,7 +4663,7 @@ dependencies = [
 [[package]]
 name = "lv-planar"
 version = "0.1.0"
-source = "git+https://github.com/Qntology/louis-vision?rev=0eac8153b4bdcd43cc7f23b8bfedb99f536ab8dd#0eac8153b4bdcd43cc7f23b8bfedb99f536ab8dd"
+source = "git+https://github.com/Qntology/louis-vision?rev=015626d8e05d4b9ac5ba15239e26d93b0edb56c8#015626d8e05d4b9ac5ba15239e26d93b0edb56c8"
 dependencies = [
  "anyhow",
  "image",
@@ -4684,7 +4686,7 @@ dependencies = [
 [[package]]
 name = "lv-router"
 version = "0.1.0"
-source = "git+https://github.com/Qntology/louis-vision?rev=0eac8153b4bdcd43cc7f23b8bfedb99f536ab8dd#0eac8153b4bdcd43cc7f23b8bfedb99f536ab8dd"
+source = "git+https://github.com/Qntology/louis-vision?rev=015626d8e05d4b9ac5ba15239e26d93b0edb56c8#015626d8e05d4b9ac5ba15239e26d93b0edb56c8"
 dependencies = [
  "anyhow",
  "chacha20poly1305",
@@ -4702,7 +4704,7 @@ dependencies = [
 [[package]]
 name = "lv-screen"
 version = "0.1.0"
-source = "git+https://github.com/Qntology/louis-vision?rev=0eac8153b4bdcd43cc7f23b8bfedb99f536ab8dd#0eac8153b4bdcd43cc7f23b8bfedb99f536ab8dd"
+source = "git+https://github.com/Qntology/louis-vision?rev=015626d8e05d4b9ac5ba15239e26d93b0edb56c8#015626d8e05d4b9ac5ba15239e26d93b0edb56c8"
 dependencies = [
  "anyhow",
  "candle-core",
@@ -4721,7 +4723,7 @@ dependencies = [
 [[package]]
 name = "lv-sds"
 version = "0.1.0"
-source = "git+https://github.com/Qntology/louis-vision?rev=0eac8153b4bdcd43cc7f23b8bfedb99f536ab8dd#0eac8153b4bdcd43cc7f23b8bfedb99f536ab8dd"
+source = "git+https://github.com/Qntology/louis-vision?rev=015626d8e05d4b9ac5ba15239e26d93b0edb56c8#015626d8e05d4b9ac5ba15239e26d93b0edb56c8"
 dependencies = [
  "candle-core",
  "candle-nn",
@@ -4735,7 +4737,7 @@ dependencies = [
 [[package]]
 name = "lv-spatial"
 version = "0.1.0"
-source = "git+https://github.com/Qntology/louis-vision?rev=0eac8153b4bdcd43cc7f23b8bfedb99f536ab8dd#0eac8153b4bdcd43cc7f23b8bfedb99f536ab8dd"
+source = "git+https://github.com/Qntology/louis-vision?rev=015626d8e05d4b9ac5ba15239e26d93b0edb56c8#015626d8e05d4b9ac5ba15239e26d93b0edb56c8"
 dependencies = [
  "anyhow",
  "candle-core",
@@ -5735,6 +5737,7 @@ dependencies = [
  "lv-screen",
  "premium-discount-analytic",
  "premium-discount-cpu-kernels",
+ "premium-discount-distill",
  "premium-discount-eval",
  "premium-discount-filter",
  "premium-discount-manifest",
@@ -5763,6 +5766,22 @@ version = "0.1.0"
 dependencies = [
  "half",
  "rayon",
+]
+
+[[package]]
+name = "premium-discount-distill"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "blake3",
+ "candle-core",
+ "candle-nn",
+ "half",
+ "premium-discount-cpu-kernels",
+ "premium-discount-quant",
+ "serde",
+ "serde_json",
+ "zeroize",
 ]
 
 [[package]]

@@ -26,9 +26,10 @@ use crate::error::AppError;
 use crate::residency::{Modalities, ResidencyReport, SystemMemory, TowerError, Towers};
 
 pub use lv_core::gemma_embed::{
-    attention_kind, weights_file, with_prompt, EmbedIntent, EmbedMode, GemmaAttention as Attention,
-    GemmaQuantCache as QuantCache, Role, FULL_ATTENTION_LAYERS, IMAGE_TOKENS, MAX_INPUT_TOKENS,
-    MODEL_ID, OUTPUT_DIM, PROMPT_DOCUMENT, PROMPT_QUERY, PROMPT_SIMILARITY, ROPE_THETA_FULL,
+    attention_kind, cache_key_blake3, weights_file, with_prompt, with_prompt_titled, EmbedIntent,
+    EmbedMode, GemmaAttention as Attention, GemmaQuantCache as QuantCache, Role,
+    FULL_ATTENTION_LAYERS, IMAGE_TOKENS, MAX_INPUT_TOKENS, MODEL_ID, OUTPUT_DIM,
+    PROMPT_DOCUMENT, PROMPT_FACTCHECK, PROMPT_QUERY, PROMPT_SIMILARITY, ROPE_THETA_FULL,
     ROPE_THETA_SLIDING, SLIDING_WINDOW, TEXT_GLOBAL_HEAD_DIM, TEXT_GLOBAL_KV_HEADS, TEXT_HEAD_DIM,
     TEXT_HIDDEN_SIZE, TEXT_NUM_HEADS, TEXT_NUM_KV_HEADS, TEXT_NUM_LAYERS, TEXT_VOCAB_SIZE,
     TEXT_WEIGHTS_FILE, TOKENIZER_FILE, VIDEO_FRAME_TOKENS, WEIGHTS_FILE,
