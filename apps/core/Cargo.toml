@@ -34,6 +34,7 @@ premium-discount-nms.workspace = true
 # 긴 글 천공의 문단 고르기 (select_perforated_paragraphs)
 premium-discount-relay.workspace = true
 premium-discount-verdict.workspace = true
+premium-discount-distill.workspace = true
 lv-core.workspace = true
 lv-screen.workspace = true
 anyhow.workspace = true

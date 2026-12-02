@@ -11,8 +11,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 EXPECTED_CANDLE_REV = "f73415d4d149d7949e8a6a94911af670e4e10f7f"
-EXPECTED_PD_REV = "7810fdc8c145fa7b5ca28d32d21f8528dddfb3b6"
-EXPECTED_LV_REV = "0eac8153b4bdcd43cc7f23b8bfedb99f536ab8dd"
+EXPECTED_PD_REV = "8043b4d9b1d18d9c2aa7f47fff4fe4b246a8c478"
+EXPECTED_LV_REV = "015626d8e05d4b9ac5ba15239e26d93b0edb56c8"
 FORBIDDEN_CANDLE_REVS = ("ebaf93d", "3abdfab7")
 
 
