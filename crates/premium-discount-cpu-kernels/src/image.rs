@@ -204,6 +204,88 @@ pub fn patchify_norm_hwc_u8_f32(
     }
 }
 
+/// Converts HWC `u8` RGB buffer directly into normalized `f32` patches in CHW-per-patch merge-group
+/// layout `(mr, mc, sr, sc, ch, py, px)` (`temporal_patch_size = 1`).
+#[allow(clippy::too_many_arguments)]
+pub fn patchify_norm_chw_merge_u8_f32(
+    rgb_hwc: &[u8],
+    width: usize,
+    height: usize,
+    patch_size: usize,
+    merge_size: usize,
+    mean: [f32; 3],
+    std: [f32; 3],
+    out: &mut [f32],
+) {
+    assert!(patch_size > 0 && merge_size > 0);
+    assert!(width % (patch_size * merge_size) == 0);
+    assert!(height % (patch_size * merge_size) == 0);
+    assert_eq!(rgb_hwc.len(), width * height * 3);
+
+    let gh = height / patch_size;
+    let gw = width / patch_size;
+    let hm = gh / merge_size;
+    let wm = gw / merge_size;
+    let pp = patch_size * patch_size;
+    let patch_dim = 3 * pp;
+    let group_patches = merge_size * merge_size;
+    let group_floats = group_patches * patch_dim;
+    assert_eq!(out.len(), gh * gw * patch_dim);
+
+    let mut scale = [
+        1.0 / (255.0 * std[0]),
+        1.0 / (255.0 * std[1]),
+        1.0 / (255.0 * std[2]),
+    ];
+    let bias = [-mean[0] / std[0], -mean[1] / std[1], -mean[2] / std[2]];
+    for c in 0..3 {
+        let hi = (1.0 - mean[c]) / std[c];
+        if 255.0f32.mul_add(scale[c], bias[c]) > hi {
+            scale[c] = f32::from_bits(scale[c].to_bits().saturating_sub(1));
+        }
+    }
+    let row_bytes = width * 3;
+
+    let process_mr = |(mr, out_mr): (usize, &mut [f32])| {
+        for mc in 0..wm {
+            let dst_grp = &mut out_mr[mc * group_floats..(mc + 1) * group_floats];
+            let mut sub = 0usize;
+            for sr in 0..merge_size {
+                let y0 = (mr * merge_size + sr) * patch_size;
+                for sc in 0..merge_size {
+                    let x0 = (mc * merge_size + sc) * patch_size;
+                    let dst_patch = &mut dst_grp[sub * patch_dim..(sub + 1) * patch_dim];
+                    let (dst_r, rest) = dst_patch.split_at_mut(pp);
+                    let (dst_g, dst_b) = rest.split_at_mut(pp);
+                    let (sr0, sg0, sb0) = (scale[0], scale[1], scale[2]);
+                    let (br0, bg0, bb0) = (bias[0], bias[1], bias[2]);
+                    for py in 0..patch_size {
+                        let src_row = &rgb_hwc[(y0 + py) * row_bytes + x0 * 3..];
+                        let row_off = py * patch_size;
+                        for px in 0..patch_size {
+                            let b = px * 3;
+                            dst_r[row_off + px] = (src_row[b] as f32).mul_add(sr0, br0);
+                            dst_g[row_off + px] = (src_row[b + 1] as f32).mul_add(sg0, bg0);
+                            dst_b[row_off + px] = (src_row[b + 2] as f32).mul_add(sb0, bb0);
+                        }
+                    }
+                    sub += 1;
+                }
+            }
+        }
+    };
+
+    if hm * wm >= 16 {
+        out.par_chunks_mut(wm * group_floats)
+            .enumerate()
+            .for_each(process_mr);
+    } else {
+        out.chunks_mut(wm * group_floats)
+            .enumerate()
+            .for_each(process_mr);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

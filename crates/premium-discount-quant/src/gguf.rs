@@ -5,6 +5,7 @@
 
 use anyhow::{bail, Context, Result};
 use memmap2::Mmap;
+use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashSet};
 use std::fs::File;
 use std::io::{BufWriter, Seek, Write};
@@ -525,6 +526,14 @@ impl GgufFile {
 
     pub fn file_len(&self) -> usize {
         self.map.len()
+    }
+
+    /// SHA-256 fingerprint over file length + GGUF header (everything before `data_start`).
+    pub fn header_fingerprint_sha256(&self) -> String {
+        let mut h = Sha256::new();
+        h.update((self.map.len() as u64).to_le_bytes());
+        h.update(&self.map[..self.data_start.min(self.map.len())]);
+        h.finalize().iter().map(|b| format!("{b:02x}")).collect()
     }
 }
 
