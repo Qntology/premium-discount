@@ -12,10 +12,13 @@ use rayon::prelude::*;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 pub mod attn;
+pub mod bonsai;
 pub mod image;
+pub mod packed_quant;
 pub mod q8;
 pub use attn::{stream_attention_f32, stream_attention_f32_masked, CpuStreamAttnCfg};
-pub use image::patchify_norm_hwc_u8_f32;
+pub use image::{patchify_norm_chw_merge_u8_f32, patchify_norm_hwc_u8_f32};
+pub use packed_quant::{PackedBF16W, PackedQ8W};
 pub use q8::{
     dot_and_norm_sq_f32_simd, dot_f16_f32_simd, dot_q8_0_f32_simd, score_f16_prejudice_simd,
     score_q8_0_prejudice_simd,
@@ -639,6 +642,79 @@ pub fn silu_mul_halves(src: &[f32], i: usize, out: &mut [f32]) {
     }
 }
 
+/// Parallel GeGLU: `out[j] = gelu_tanh(gate[j]) * up[j]` (F32 element-identical to scalar loop).
+pub fn par_geglu_f32(gate: &[f32], up: &[f32], out: &mut [f32]) {
+    assert_eq!(gate.len(), up.len());
+    assert_eq!(gate.len(), out.len());
+    let f = |(o, (g, u)): (&mut [f32], (&[f32], &[f32]))| {
+        for ((dst, &gv), &uv) in o.iter_mut().zip(g.iter()).zip(u.iter()) {
+            *dst = gelu_tanh(gv) * uv;
+        }
+    };
+    if gate.len() < PAR_MIN_ELEMS {
+        for ((dst, &gv), &uv) in out.iter_mut().zip(gate.iter()).zip(up.iter()) {
+            *dst = gelu_tanh(gv) * uv;
+        }
+    } else {
+        out.par_chunks_mut(PAR_CHUNK)
+            .zip(gate.par_chunks(PAR_CHUNK).zip(up.par_chunks(PAR_CHUNK)))
+            .for_each(f);
+    }
+}
+
+/// Parallel 1-pass RMSNorm (`x / sqrt(mean(x^2) + eps) * w`), optional weight.
+pub fn par_rms_norm_f32(x: &[f32], h: usize, w: Option<&[f32]>, eps: f32, out: &mut [f32]) {
+    assert_eq!(x.len(), out.len());
+    assert!(h > 0 && x.len().is_multiple_of(h));
+    if let Some(wt) = w {
+        assert_eq!(wt.len(), h);
+    }
+    let f = |(row, o): (&[f32], &mut [f32])| {
+        let mut ss = 0.0f32;
+        for &v in row {
+            ss += v * v;
+        }
+        let inv = 1.0 / (ss / h as f32 + eps).sqrt();
+        match w {
+            Some(wt) => {
+                for j in 0..h {
+                    o[j] = row[j] * inv * wt[j];
+                }
+            }
+            None => {
+                for j in 0..h {
+                    o[j] = row[j] * inv;
+                }
+            }
+        }
+    };
+    if x.len() < PAR_MIN_ELEMS {
+        x.chunks_exact(h).zip(out.chunks_exact_mut(h)).for_each(f);
+    } else {
+        x.par_chunks_exact(h).zip(out.par_chunks_exact_mut(h)).for_each(f);
+    }
+}
+
+/// Parallel PLE gating activation: `out[j] = gelu_tanh(gate_pre[j]) * ple[j]`.
+pub fn par_ple_gate_scale_f32(gate_pre: &[f32], ple: &[f32], out: &mut [f32]) {
+    par_geglu_f32(gate_pre, ple, out);
+}
+
+/// Parallel per-layer scalar scaling (`x[j] *= scalar`).
+pub fn par_layer_scalar_f32(x: &mut [f32], scalar: f32) {
+    if x.len() < PAR_MIN_ELEMS {
+        for v in x.iter_mut() {
+            *v *= scalar;
+        }
+    } else {
+        x.par_chunks_mut(PAR_CHUNK).for_each(|c| {
+            for v in c.iter_mut() {
+                *v *= scalar;
+            }
+        });
+    }
+}
+
 // ---------------------------------------------------------------------------------------------
 // 🌟 [VISION-SCORE] 패치 × 구 내적 행렬 (SigLIP2 비전 채점의 배치 경로)
 // 비전 파이프라인은 패치(≤256) × 앵커 구(수백) 쌍마다 1152차원 내적을 `a.iter().zip(b).map(|(x, y)| x * y)
@@ -880,5 +956,36 @@ mod tests {
         let (idx, val) = dot_argmax_rows_f32(&q, &mat, 512, 64).unwrap();
         assert_eq!(idx, 17);
         assert!((val - 128.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn embed_cpu_par_ops_match_scalar_bits() {
+        let len = PAR_MIN_ELEMS + 256;
+        let g = det(len, 61);
+        let u = det(len, 62);
+        let mut out_geglu = vec![0.0f32; len];
+        par_geglu_f32(&g, &u, &mut out_geglu);
+        for i in 0..len {
+            let want = gelu_tanh(g[i]) * u[i];
+            assert_eq!(out_geglu[i].to_bits(), want.to_bits(), "geglu at {i}");
+        }
+
+        let mut out_ple = vec![0.0f32; len];
+        par_ple_gate_scale_f32(&g, &u, &mut out_ple);
+        assert_eq!(bits(&out_ple), bits(&out_geglu));
+
+        let h = 128usize;
+        let w = det(h, 63);
+        let mut out_rms = vec![0.0f32; len];
+        par_rms_norm_f32(&g, h, Some(&w), 1e-6, &mut out_rms);
+        let mut out_small = vec![0.0f32; h];
+        par_rms_norm_f32(&g[..h], h, Some(&w), 1e-6, &mut out_small);
+        assert_eq!(bits(&out_small), bits(&out_rms[..h]));
+
+        let mut scaled = g.clone();
+        par_layer_scalar_f32(&mut scaled, 0.5);
+        for (a, b) in scaled.iter().zip(g.iter()) {
+            assert_eq!(a.to_bits(), (b * 0.5).to_bits());
+        }
     }
 }

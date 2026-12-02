@@ -15,6 +15,7 @@
 //! * [`gguf`], [`safetensors`], [`imatrix`] – 파일 형식.
 
 pub mod artifact_trim;
+pub mod bonsai;
 pub mod gguf;
 pub mod imatrix;
 pub mod kernels;
@@ -25,7 +26,9 @@ pub mod kquant;
 pub mod lmhead;
 #[cfg(feature = "mine")]
 pub mod mine;
+pub mod nvfp;
 pub mod probe;
+pub mod pyramid;
 pub mod safetensors;
 pub mod trim;
 pub mod vocab;

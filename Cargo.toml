@@ -32,6 +32,7 @@ members = [
     "crates/premium-discount-quant",
     "crates/premium-discount-relay",
     "crates/premium-discount-analytic",
+    "crates/premium-discount-distill",
     "crates/onnxruntime-sys",
     "crates/onnxruntime",
 ]
@@ -49,6 +50,7 @@ anyhow = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }
 sha2 = "0.10"
+blake3 = "1"
 zeroize = { version = "1", features = ["derive"] }
 unicode-normalization = "0.1"
 ureq = "2"
@@ -77,6 +79,7 @@ premium-discount-nms = { path = "crates/premium-discount-nms" }
 premium-discount-quant = { path = "crates/premium-discount-quant" }
 premium-discount-relay = { path = "crates/premium-discount-relay" }
 premium-discount-analytic = { path = "crates/premium-discount-analytic" }
+premium-discount-distill = { path = "crates/premium-discount-distill" }
 
 # candle → Qntology/candle-rocm-vulkan 포크 (CUDA · ROCm-HIP · Vulkan · Metal). 전 생태계 단일 커밋 고정.
 [patch.crates-io]
@@ -103,6 +106,8 @@ opt-level = 3
 [profile.dev.package.premium-discount-cpu-kernels]
 opt-level = 3
 [profile.dev.package.premium-discount-quant]
+opt-level = 3
+[profile.dev.package.premium-discount-distill]
 opt-level = 3
 [profile.dev.package.gemm]
 opt-level = 3
