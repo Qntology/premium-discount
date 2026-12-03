@@ -12,6 +12,7 @@ use premium_discount_vision_eval::doc_eval::run_doc_eval_suite;
 use premium_discount_vision_eval::release_seal::{
     evaluate_final_release_seal, ReleaseSealInput, ZeroToleranceViolations,
 };
+use premium_discount_vision_eval::vision_sim_v2::verify_vision_sim_v2_dir;
 use premium_discount_eval::ranking::{check_e3_non_inferiority, GateExit, Polarity};
 use premium_discount_sds::audit::{verify_file, AuditLog, Level};
 use serde::{Deserialize, Serialize};
@@ -573,9 +574,17 @@ fn main() -> Result<()> {
     let worm_path = flag_val(&args, "--worm-ledger").map(PathBuf::from);
     let report_path = flag_val(&args, "--report").map(PathBuf::from);
     let op_dir_path = flag_val(&args, "--op-dir").map(PathBuf::from);
+    let vision_sim_v2_dir = flag_val(&args, "--vision-sim-v2-dir").map(PathBuf::from);
     let bootstrap_samples: usize = flag_val(&args, "--bootstrap-samples")
         .and_then(|s| s.parse().ok())
         .unwrap_or(2_000);
+
+    if let Some(ref v2_dir) = vision_sim_v2_dir {
+        if let Err(err) = verify_vision_sim_v2_dir(v2_dir, release_seal) {
+            eprintln!("[PD-VISION-EVAL] vision-sim-v2 verification failed: {err:#}");
+            std::process::exit(GateExit::AuditError.code());
+        }
+    }
 
     if let Some(ref prof) = profile_path {
         if prof.exists() {

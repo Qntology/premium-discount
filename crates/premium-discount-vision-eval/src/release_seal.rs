@@ -16,6 +16,8 @@ pub struct ZeroToleranceViolations {
     pub sql_ast_or_cross_vault_breach: u32,
     pub pinned_stage_weight_swap_or_overrun: u32,
     pub haring_visual_or_blockies_breach: u32,
+    #[serde(default)]
+    pub vision_sim_v2_violations: u32,
 }
 
 impl ZeroToleranceViolations {
@@ -28,6 +30,7 @@ impl ZeroToleranceViolations {
             + self.sql_ast_or_cross_vault_breach
             + self.pinned_stage_weight_swap_or_overrun
             + self.haring_visual_or_blockies_breach
+            + self.vision_sim_v2_violations
     }
 }
 
