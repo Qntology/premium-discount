@@ -55,6 +55,18 @@ def bf16_u16_to_f32(u16_arr: np.ndarray) -> np.ndarray:
     return u32.view(np.float32)
 
 
+def l2_normalize_f64(vec: np.ndarray) -> np.ndarray:
+    """F64-norm L2 unit normalization compensating bf16 storage rounding drift."""
+    v64 = np.asarray(vec, dtype=np.float64)
+    norm = np.linalg.norm(v64, axis=-1, keepdims=True)
+    safe = np.where(norm > 1e-12, norm, 1.0)
+    return np.where(norm > 1e-12, v64 / safe, v64).astype(np.float32)
+
+
+def bf16_u16_to_unit_f32(u16_arr: np.ndarray) -> np.ndarray:
+    return l2_normalize_f64(bf16_u16_to_f32(u16_arr))
+
+
 @dataclass
 class Gdg2Record:
     doc_id_hash: int
@@ -72,6 +84,9 @@ class Gdg2Record:
 
     def decode_h_tap(self) -> np.ndarray:
         return decode_unit_rms_q8_0(self.raw_rms_f32, self.u_tap_q8_0)
+
+    def decode_y_global_f32(self) -> np.ndarray:
+        return bf16_u16_to_unit_f32(self.y_global_768_bf16)
 
 
 def read_gdg2(path: Path) -> Gdg2Record:
@@ -112,6 +127,9 @@ class Gdr1Crop:
     pos_phrase_id: int
     hard_neg_phrase_ids: Tuple[int, int, int, int]
     neg_kinds: Tuple[int, int, int, int]
+
+    def decode_y_crop_f32(self) -> np.ndarray:
+        return bf16_u16_to_unit_f32(self.y_crop_768_bf16)
 
 
 @dataclass
