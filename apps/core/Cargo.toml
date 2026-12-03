@@ -44,6 +44,7 @@ candle-nn = "0.11.0"
 # 입력 임베딩 표를 파일 매핑에서 행 단위로 읽는다 (candle 포크가 쓰는 판과 같아야 Dtype 타입이 맞는다)
 safetensors = "0.8"
 half = "2"
+image.workspace = true
 rayon.workspace = true
 futures = "0.3"
 getrandom = "0.3"

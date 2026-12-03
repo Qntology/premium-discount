@@ -14,6 +14,7 @@ import math
 import sys
 from pathlib import Path
 
+import numpy as np
 from shard_io import read_gdg2, read_gdr1, read_gdt1
 
 DEFAULT_DEV_SEED = 20260501
@@ -48,10 +49,19 @@ def main() -> int:
     dim, entries = read_gdt1(gdt1_files[0])
     crops = read_gdr1(gdr1_files[0]).crops if gdr1_files else []
     h_tap = rec.decode_h_tap()
+    y_global = rec.decode_y_global_f32()
+    y_crops = [c.decode_y_crop_f32() for c in crops]
+    assert np.all(np.isfinite(y_global)), "non-finite y_global"
+    y_global_norm = float(np.linalg.norm(y_global.astype(np.float64)))
+    assert abs(y_global_norm - 1.0) < 1e-5, f"y_global_norm={y_global_norm}"
+    for yc in y_crops:
+        assert np.all(np.isfinite(yc)), "non-finite y_crop"
+        c_norm = float(np.linalg.norm(yc.astype(np.float64)))
+        assert abs(c_norm - 1.0) < 1e-5, f"y_crop_norm={c_norm}"
     tau0 = math.log(40.0)
     print(
-        f"[gemma_dense_patch_head] loaded gdg2={h_tap.shape}, gdt1_dim={dim} entries={len(entries)}, "
-        f"crops={len(crops)}, tau0={tau0:.4f}, seed={args.seed}, out={args.out}"
+        f"[gemma_dense_patch_head] loaded gdg2={h_tap.shape}, y_global_norm={y_global_norm:.6f}, "
+        f"gdt1_dim={dim} entries={len(entries)}, crops={len(crops)}, tau0={tau0:.4f}, seed={args.seed}, out={args.out}"
     )
     return 0
 
