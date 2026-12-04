@@ -123,6 +123,8 @@ impl NormWatchdog {
     }
 }
 
+pub use premium_discount_sds::{bank_internal_cohesion, gumbel_expected_max_keff};
+
 /// Gumbel expected maximum over `n` independent standard-normal draws (`sqrt(2 ln n)` with Euler correction).
 pub fn gumbel_expected_max(n: usize) -> f32 {
     if n <= 1 {

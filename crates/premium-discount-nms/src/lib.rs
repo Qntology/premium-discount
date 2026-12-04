@@ -34,6 +34,7 @@ pub mod scope;
 pub mod span;
 pub mod spatial;
 pub mod temporal;
+pub mod utterance;
 
 pub use domain::{BankBackend, BankMatch, DomainBank, DomainEntry, DomainSpec, Hit};
 

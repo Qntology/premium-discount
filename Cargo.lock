@@ -2201,6 +2201,7 @@ dependencies = [
  "half",
  "premium-discount-cpu-kernels",
  "premium-discount-quant",
+ "premium-discount-sds",
  "serde",
  "serde_json",
  "zeroize",

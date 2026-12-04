@@ -678,3 +678,274 @@ pub fn read_kpm2(path: &Path) -> Result<KoopmanDynamics> {
     op.validate()?;
     Ok(op)
 }
+
+pub const SNMS1_MAGIC: [u8; 8] = *b"SNMS1\0\0\0";
+pub const SNMS1_VERSION: u32 = 1;
+pub const SNMS1_ALIGN: usize = 32;
+pub const SNMS1_EMBED_DIM: usize = 256;
+
+/// Teacher span supervision target stored in an `SNMS1` binary shard.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Snms1SpanTarget {
+    pub start: u16,
+    pub end: u16,
+    pub teacher_vec_256: Vec<f32>,
+}
+
+/// One distilled training/validation utterance record in an `SNMS1` binary shard.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Snms1Record {
+    pub lang_id: u16,
+    pub upos_ids: Vec<u8>,
+    pub head_ids: Vec<u16>,
+    pub deprel_ids: Vec<u8>,
+    pub polarity: Vec<u8>,
+    pub clause_flags: Vec<u8>,
+    pub words: Vec<String>,
+    pub spans: Vec<Snms1SpanTarget>,
+}
+
+fn crc32_ieee(data: &[u8]) -> u32 {
+    let mut crc = 0xFFFF_FFFFu32;
+    for &b in data {
+        crc ^= b as u32;
+        for _ in 0..8 {
+            let mask = (crc & 1).wrapping_neg();
+            crc = (crc >> 1) ^ (0xEDB8_8320u32 & mask);
+        }
+    }
+    !crc
+}
+
+/// Writes `SNMS1` records aligned to 32 bytes per header/record for zero-copy mmap/parity with `snms_shard_io.py`.
+pub fn write_snms1(path: &Path, records: &[Snms1Record]) -> Result<()> {
+    use std::io::{BufWriter, Write};
+
+    let tmp_path = path.with_extension("snms1.tmp");
+    let mut w = BufWriter::new(File::create(&tmp_path)?);
+    let mut hdr = [0u8; 32];
+    hdr[0..8].copy_from_slice(&SNMS1_MAGIC);
+    hdr[8..12].copy_from_slice(&SNMS1_VERSION.to_le_bytes());
+    let num_records = u32::try_from(records.len()).context("too many SNMS1 records")?;
+    hdr[12..16].copy_from_slice(&num_records.to_le_bytes());
+    hdr[16..20].copy_from_slice(&(SNMS1_EMBED_DIM as u32).to_le_bytes());
+    w.write_all(&hdr)?;
+
+    let mut written: usize = 32;
+    for rec in records {
+        let nw = rec.words.len();
+        if rec.upos_ids.len() != nw
+            || rec.head_ids.len() != nw
+            || rec.deprel_ids.len() != nw
+            || rec.polarity.len() != nw
+            || rec.clause_flags.len() != nw
+        {
+            bail!("SNMS1 record word array length mismatch (words={nw})");
+        }
+        let mut payload = Vec::new();
+        payload.extend_from_slice(&rec.upos_ids);
+        payload.extend_from_slice(&rec.deprel_ids);
+        payload.extend_from_slice(&rec.polarity);
+        payload.extend_from_slice(&rec.clause_flags);
+        for &h in &rec.head_ids {
+            payload.extend_from_slice(&h.to_le_bytes());
+        }
+        let mut text_bytes = Vec::new();
+        for word in &rec.words {
+            let wb = word.as_bytes();
+            let wl = u16::try_from(wb.len()).context("word UTF-8 length overflow")?;
+            payload.extend_from_slice(&wl.to_le_bytes());
+            text_bytes.extend_from_slice(wb);
+        }
+        let text_bytes_len = u32::try_from(text_bytes.len()).context("text bytes length overflow")?;
+        payload.extend_from_slice(&text_bytes);
+        for sp in &rec.spans {
+            if sp.teacher_vec_256.len() != SNMS1_EMBED_DIM {
+                bail!("SNMS1 span vector len {} != {SNMS1_EMBED_DIM}", sp.teacher_vec_256.len());
+            }
+            payload.extend_from_slice(&sp.start.to_le_bytes());
+            payload.extend_from_slice(&sp.end.to_le_bytes());
+            for &v in &sp.teacher_vec_256 {
+                if !v.is_finite() {
+                    bail!("non-finite float in SNMS1 span vector");
+                }
+                payload.extend_from_slice(&v.to_le_bytes());
+            }
+        }
+        let crc = crc32_ieee(&payload);
+        let pad = (SNMS1_ALIGN - (written % SNMS1_ALIGN)) % SNMS1_ALIGN;
+        if pad > 0 {
+            w.write_all(&vec![0u8; pad])?;
+            written += pad;
+        }
+        let mut rec_hdr = [0u8; 16];
+        rec_hdr[0..2].copy_from_slice(&rec.lang_id.to_le_bytes());
+        rec_hdr[2..4].copy_from_slice(&(u16::try_from(nw)?).to_le_bytes());
+        rec_hdr[4..6].copy_from_slice(&(u16::try_from(rec.spans.len())?).to_le_bytes());
+        rec_hdr[8..12].copy_from_slice(&text_bytes_len.to_le_bytes());
+        rec_hdr[12..16].copy_from_slice(&crc.to_le_bytes());
+        w.write_all(&rec_hdr)?;
+        w.write_all(&payload)?;
+        written += 16 + payload.len();
+        let tail_pad = (SNMS1_ALIGN - (written % SNMS1_ALIGN)) % SNMS1_ALIGN;
+        if tail_pad > 0 {
+            w.write_all(&vec![0u8; tail_pad])?;
+            written += tail_pad;
+        }
+    }
+    w.flush()?;
+    drop(w);
+    std::fs::rename(&tmp_path, path)?;
+    Ok(())
+}
+
+/// Reads and validates an `SNMS1` 32-byte aligned binary shard file.
+pub fn read_snms1(path: &Path) -> Result<Vec<Snms1Record>> {
+    use std::io::Read;
+
+    let mut f = File::open(path)?;
+    let mut hdr = [0u8; 32];
+    f.read_exact(&mut hdr)?;
+    if hdr[0..8] != SNMS1_MAGIC {
+        bail!("invalid SNMS1 magic");
+    }
+    let ver = u32::from_le_bytes(hdr[8..12].try_into()?);
+    if ver != SNMS1_VERSION {
+        bail!("unsupported SNMS1 version {ver}");
+    }
+    let num_records = u32::from_le_bytes(hdr[12..16].try_into()?) as usize;
+    let embed_dim = u32::from_le_bytes(hdr[16..20].try_into()?) as usize;
+    if embed_dim != SNMS1_EMBED_DIM {
+        bail!("SNMS1 embed_dim {embed_dim} != {SNMS1_EMBED_DIM}");
+    }
+    let mut rest = Vec::new();
+    f.read_to_end(&mut rest)?;
+    let mut cursor = 0usize;
+    let mut out = Vec::with_capacity(num_records);
+    for rec_idx in 0..num_records {
+        let abs_off = 32 + cursor;
+        let align_skip = (SNMS1_ALIGN - (abs_off % SNMS1_ALIGN)) % SNMS1_ALIGN;
+        cursor += align_skip;
+        if cursor + 16 > rest.len() {
+            bail!("truncated SNMS1 record header at index {rec_idx}");
+        }
+        let rh = &rest[cursor..cursor + 16];
+        cursor += 16;
+        let lang_id = u16::from_le_bytes(rh[0..2].try_into()?);
+        let nw = u16::from_le_bytes(rh[2..4].try_into()?) as usize;
+        let ns = u16::from_le_bytes(rh[4..6].try_into()?) as usize;
+        let text_bytes_len = u32::from_le_bytes(rh[8..12].try_into()?) as usize;
+        let expected_crc = u32::from_le_bytes(rh[12..16].try_into()?);
+        let span_bytes = ns * (4 + SNMS1_EMBED_DIM * 4);
+        let payload_len = nw * 4 + nw * 2 + nw * 2 + text_bytes_len + span_bytes;
+        if cursor + payload_len > rest.len() {
+            bail!("truncated SNMS1 payload at record {rec_idx}");
+        }
+        let payload = &rest[cursor..cursor + payload_len];
+        cursor += payload_len;
+        if crc32_ieee(payload) != expected_crc {
+            bail!("SNMS1 CRC32 mismatch at record {rec_idx}");
+        }
+        let mut p = 0usize;
+        let upos_ids = payload[p..p + nw].to_vec();
+        p += nw;
+        let deprel_ids = payload[p..p + nw].to_vec();
+        p += nw;
+        let polarity = payload[p..p + nw].to_vec();
+        p += nw;
+        let clause_flags = payload[p..p + nw].to_vec();
+        p += nw;
+        let mut head_ids = Vec::with_capacity(nw);
+        for _ in 0..nw {
+            head_ids.push(u16::from_le_bytes(payload[p..p + 2].try_into()?));
+            p += 2;
+        }
+        let mut word_lens = Vec::with_capacity(nw);
+        for _ in 0..nw {
+            word_lens.push(u16::from_le_bytes(payload[p..p + 2].try_into()?) as usize);
+            p += 2;
+        }
+        let text_end = p + text_bytes_len;
+        let text_slice = &payload[p..text_end];
+        p = text_end;
+        let mut words = Vec::with_capacity(nw);
+        let mut tp = 0usize;
+        for wl in word_lens {
+            if tp + wl > text_slice.len() {
+                bail!("SNMS1 word byte slice overflow at record {rec_idx}");
+            }
+            words.push(std::str::from_utf8(&text_slice[tp..tp + wl])?.to_string());
+            tp += wl;
+        }
+        if tp != text_slice.len() {
+            bail!("SNMS1 text_bytes_len mismatch at record {rec_idx}");
+        }
+        let mut spans = Vec::with_capacity(ns);
+        for _ in 0..ns {
+            let start = u16::from_le_bytes(payload[p..p + 2].try_into()?);
+            let end = u16::from_le_bytes(payload[p + 2..p + 4].try_into()?);
+            p += 4;
+            let mut vec256 = Vec::with_capacity(SNMS1_EMBED_DIM);
+            for _ in 0..SNMS1_EMBED_DIM {
+                let v = f32::from_le_bytes(payload[p..p + 4].try_into()?);
+                if !v.is_finite() {
+                    bail!("non-finite float read from SNMS1 span");
+                }
+                vec256.push(v);
+                p += 4;
+            }
+            spans.push(Snms1SpanTarget {
+                start,
+                end,
+                teacher_vec_256: vec256,
+            });
+        }
+        out.push(Snms1Record {
+            lang_id,
+            upos_ids,
+            head_ids,
+            deprel_ids,
+            polarity,
+            clause_flags,
+            words,
+            spans,
+        });
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+mod snms1_tests {
+    use super::*;
+
+    #[test]
+    fn snms1_roundtrip_and_crc_check() {
+        let dir = std::env::temp_dir().join(format!("snms1_test_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("sample.snms1");
+        let rec = Snms1Record {
+            lang_id: 1,
+            upos_ids: vec![1, 2, 3],
+            head_ids: vec![2, 0, 2],
+            deprel_ids: vec![1, 0, 3],
+            polarity: vec![0, 0, 1],
+            clause_flags: vec![0, 1, 1],
+            words: vec!["보스".into(), "패턴".into(), "피해".into()],
+            spans: vec![Snms1SpanTarget {
+                start: 0,
+                end: 3,
+                teacher_vec_256: (0..256).map(|i| (i as f32) * 0.001).collect(),
+            }],
+        };
+        write_snms1(&path, &[rec.clone()]).unwrap();
+        let read_back = read_snms1(&path).unwrap();
+        assert_eq!(read_back, vec![rec]);
+
+        let mut raw = std::fs::read(&path).unwrap();
+        let last = raw.len() - 40;
+        raw[last] ^= 0x55;
+        std::fs::write(&path, raw).unwrap();
+        assert!(read_snms1(&path).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

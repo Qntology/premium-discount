@@ -14,6 +14,7 @@ serde_json.workspace = true
 zeroize.workspace = true
 premium-discount-cpu-kernels.workspace = true
 premium-discount-quant.workspace = true
+premium-discount-sds.workspace = true
 candle-core = { workspace = true, optional = true }
 candle-nn = { workspace = true, optional = true }
 

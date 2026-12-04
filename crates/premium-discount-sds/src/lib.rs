@@ -47,9 +47,10 @@ pub use matrix::{AssignDiag, TieKind};
 pub use moments::{backoff, Moments};
 pub use scope::{team_fate, MinObs, RunRetire, Scope, TeamFate, WriteMode};
 pub use stats::{
-    adaptive_half_life_ms, decay_shape, tie_verdict, CalibrationStat, ConfusionStat, DecayShape,
-    DecayStat, GateStat, RejectStat, ScopeStat, Welford, CALIBRATION_SHRINK_K,
-    DRIFT_HALF_LIFE_GAMMA, DRIFT_HALF_LIFE_TRIGGER_Z, DRIFT_MIN_HALF_LIFE_MS,
+    adaptive_half_life_ms, bank_internal_cohesion, decay_shape, gumbel_expected_max_keff,
+    tie_verdict, CalibrationStat, ConfusionStat, DecayShape, DecayStat, GateStat, RejectStat,
+    ScopeStat, Welford, CALIBRATION_SHRINK_K, DRIFT_HALF_LIFE_GAMMA, DRIFT_HALF_LIFE_TRIGGER_Z,
+    DRIFT_MIN_HALF_LIFE_MS,
 };
 
 /// 장부 · 실행 파일에 적는 세대 표시. 다른 recipe 의 파일은 합치지 않고 비켜 둔다. 기기에 쌓인 장부를 그대로 읽도록
