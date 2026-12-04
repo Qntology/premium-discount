@@ -452,32 +452,101 @@ pub fn read_span(words: &[Word], start: usize, end: usize) -> SpanReading {
 pub struct RuleAnalyzer;
 
 impl RuleAnalyzer {
-    pub fn roles(words: &mut [Word]) {
-        for i in 0..words.len() {
-            let s = words[i].surface.as_str();
-            let after_predicate = i > 0 && is_predicate_like(&words[i - 1]);
-            let long_negation = i > 0 && is_long_negation(&words[i - 1], &words[i]);
-            let other_negation = is_inability(words, i) || contracted_not(words, i);
-            words[i].role = if (PROHIBIT_SURFACES.contains(&s) && after_predicate)
-                || long_negation
-                || other_negation
-                || NEG_ADVERBS.contains(&s)
-                || NEG_CJK_ADJACENT.contains(&s)
-            {
-                Role::Negation
-            } else if AUX_SURFACES.contains(&s) && after_predicate {
-                Role::Auxiliary
-            } else if EN_FUNCTION.contains(&s)
-                || ADVERSATIVE_CONJ.contains(&s)
-                || CONCESSIVE_CONJ.contains(&s)
-                || (KO_DETERMINERS.contains(&s) && i + 1 < words.len())
-            {
-                Role::Function
-            } else {
-                Role::Content
-            };
+    /// Classifies a single word at index `i` using closed-class surface rules.
+    pub(crate) fn role_single(words: &[Word], i: usize) -> Role {
+        let s = words[i].surface.as_str();
+        let after_predicate = i > 0 && is_predicate_like(&words[i - 1]);
+        let long_negation = i > 0 && is_long_negation(&words[i - 1], &words[i]);
+        let other_negation = is_inability(words, i) || contracted_not(words, i);
+        if (PROHIBIT_SURFACES.contains(&s) && after_predicate)
+            || long_negation
+            || other_negation
+            || NEG_ADVERBS.contains(&s)
+            || NEG_CJK_ADJACENT.contains(&s)
+        {
+            Role::Negation
+        } else if AUX_SURFACES.contains(&s) && after_predicate {
+            Role::Auxiliary
+        } else if EN_FUNCTION.contains(&s)
+            || ADVERSATIVE_CONJ.contains(&s)
+            || CONCESSIVE_CONJ.contains(&s)
+            || (KO_DETERMINERS.contains(&s) && i + 1 < words.len())
+        {
+            Role::Function
+        } else {
+            Role::Content
         }
     }
+
+    pub fn roles(words: &mut [Word]) {
+        for i in 0..words.len() {
+            words[i].role = Self::role_single(words, i);
+        }
+    }
+}
+
+/// Monotonic character-span alignment mapping normalized `word_surfaces` to overlapping
+/// Stanza `unit_surfaces` (handles `!whitespace_units` CJK segmentation and punctuation splits).
+pub fn align_surface_units(word_surfaces: &[&str], unit_surfaces: &[&str]) -> Vec<Option<usize>> {
+    fn compact_lower(s: &str) -> String {
+        s.chars()
+            .filter(|c| !c.is_whitespace())
+            .flat_map(|c| c.to_lowercase())
+            .collect()
+    }
+    let w_norm: Vec<String> = word_surfaces.iter().map(|s| compact_lower(s)).collect();
+    let u_norm: Vec<String> = unit_surfaces.iter().map(|s| compact_lower(s)).collect();
+    let w_joined: String = w_norm.concat();
+    let u_joined: String = u_norm.concat();
+    if w_norm.is_empty() || u_norm.is_empty() || w_joined != u_joined {
+        // Best-effort exact sequential surface match if joined character streams differ.
+        let mut out = vec![None; w_norm.len()];
+        let mut ui = 0usize;
+        for (wi, ws) in w_norm.iter().enumerate() {
+            if ws.is_empty() {
+                continue;
+            }
+            if let Some(rel) = u_norm[ui..].iter().position(|u| u == ws) {
+                let idx = ui + rel;
+                out[wi] = Some(idx);
+                ui = idx + 1;
+            }
+        }
+        return out;
+    }
+
+    let mut u_ranges: Vec<(usize, usize)> = Vec::with_capacity(u_norm.len());
+    let mut off = 0usize;
+    for u in &u_norm {
+        let len = u.chars().count();
+        u_ranges.push((off, off + len));
+        off += len;
+    }
+
+    let mut out = vec![None; w_norm.len()];
+    let mut w_off = 0usize;
+    for (wi, w) in w_norm.iter().enumerate() {
+        let len = w.chars().count();
+        let (ws, we) = (w_off, w_off + len);
+        w_off = we;
+        if len == 0 {
+            continue;
+        }
+        // Prefer unit whose char range encloses or maximally overlaps `[ws, we)`.
+        let mut best: Option<(usize, usize)> = None;
+        for (ui, &(us, ue)) in u_ranges.iter().enumerate() {
+            let overlap = we.min(ue).saturating_sub(ws.max(us));
+            if overlap > 0 {
+                match best {
+                    None => best = Some((ui, overlap)),
+                    Some((_, bo)) if overlap > bo => best = Some((ui, overlap)),
+                    _ => {}
+                }
+            }
+        }
+        out[wi] = best.map(|(ui, _)| ui);
+    }
+    out
 }
 
 impl Analyzer for RuleAnalyzer {
@@ -544,6 +613,66 @@ impl StanzaAnalyzer {
             };
         }
     }
+
+    fn roles_aligned(words: &mut [Word], qa: &premium_discount_nlp::stanza::QueryAnalysis) {
+        let word_surfaces: Vec<&str> = words.iter().map(|w| w.surface.as_str()).collect();
+        let unit_surfaces: Vec<&str> = qa.units.iter().map(|u| u.surface.as_str()).collect();
+        let mapping = align_surface_units(&word_surfaces, &unit_surfaces);
+        let parsed: Vec<Vec<usize>> = qa
+            .units
+            .iter()
+            .map(|u| u.words.iter().map(|w| w.head).collect())
+            .collect();
+        let unit_head = crate::span::unit_heads(&parsed);
+        let mut unit_to_word = vec![None; qa.units.len()];
+        for (wi, &m) in mapping.iter().enumerate() {
+            if let Some(ui) = m {
+                if unit_to_word[ui].is_none() {
+                    unit_to_word[ui] = Some(wi);
+                }
+            }
+        }
+        for i in 0..words.len() {
+            let Some(ui) = mapping[i] else {
+                words[i].role = RuleAnalyzer::role_single(words, i);
+                continue;
+            };
+            let u = &qa.units[ui];
+            let lemma = u.words.first().map(|w| w.lemma.as_str()).unwrap_or("");
+            let after_predicate = i > 0 && is_predicate_like(&words[i - 1]);
+            let long_negation = i > 0 && is_long_negation(&words[i - 1], &words[i]);
+            let other_negation = is_inability(words, i) || contracted_not(words, i);
+            let neg_feat = u.words.iter().any(|w| w.feats.contains("Polarity=Neg"));
+            let mapped_head = unit_head
+                .get(ui)
+                .copied()
+                .flatten()
+                .and_then(|hu| unit_to_word.get(hu).copied().flatten())
+                .filter(|&hw| hw != i);
+            let w = &mut words[i];
+            w.upos = u.upos.clone();
+            w.deprel = u.deprel.clone();
+            w.head = mapped_head;
+            if !u.stem.is_empty() && u.stem != w.surface {
+                w.alt = Some(u.stem.to_lowercase());
+            }
+            let verbal = matches!(u.upos.as_str(), "VERB" | "AUX");
+            w.role = if (verbal && PROHIBIT_LEMMAS.contains(&lemma) && after_predicate)
+                || neg_feat
+                || long_negation
+                || other_negation
+                || (u.upos == "ADV" && NEG_ADVERBS.contains(&w.surface.as_str()))
+            {
+                Role::Negation
+            } else if verbal && after_predicate && AUX_LEMMAS.contains(&lemma) {
+                Role::Auxiliary
+            } else if (u.functional && premium_discount_nlp::stanza::is_drop_tag(&u.upos)) || u.upos == "DET" {
+                Role::Function
+            } else {
+                Role::Content
+            };
+        }
+    }
 }
 
 #[cfg(feature = "stanza")]
@@ -556,6 +685,7 @@ impl Analyzer for StanzaAnalyzer {
         let analysis = lang.and_then(|l| premium_discount_nlp::stanza::analyze_query(&n.text, l).ok());
         match analysis {
             Some(qa) if qa.whitespace_units && qa.units.len() == n.words.len() => Self::roles(&mut n.words, &qa),
+            Some(qa) if !qa.units.is_empty() => Self::roles_aligned(&mut n.words, &qa),
             _ => RuleAnalyzer::roles(&mut n.words),
         }
         mark_negation(&mut n.words);
@@ -777,5 +907,26 @@ mod tests {
         // 앞말이 n't 꼴이 아닌 "t" 는 부정이 아니다
         let w = analyzed("a model t ford");
         assert!(w.iter().all(|x| !x.negated), "{w:?}");
+    }
+
+    #[test]
+    fn align_surface_units_handles_cjk_and_punctuation_splits() {
+        let words = ["boss", "pattern?"];
+        let units = ["boss", "pattern", "?"];
+        assert_eq!(align_surface_units(&words, &units), vec![Some(0), Some(1)]);
+
+        // Unspaced CJK-like token alignment picks the sub-token with largest character overlap.
+        let cjk_words = ["返品", "できません"];
+        let cjk_units = ["返", "品", "でき", "ません"];
+        assert_eq!(align_surface_units(&cjk_words, &cjk_units), vec![Some(0), Some(3)]);
+
+        let cjk_stem_words = ["返品", "できる"];
+        let cjk_stem_units = ["返", "品", "でき", "る"];
+        assert_eq!(align_surface_units(&cjk_stem_words, &cjk_stem_units), vec![Some(0), Some(2)]);
+
+        // Mismatched extra token retains alignment for matching neighbors.
+        let words2 = ["cancel", "my", "order"];
+        let units2 = ["cancel", "order"];
+        assert_eq!(align_surface_units(&words2, &units2), vec![Some(0), None, Some(1)]);
     }
 }

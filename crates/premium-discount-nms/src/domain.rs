@@ -22,7 +22,7 @@ use crate::embed::{cosine, TextEmbedder};
 use crate::korean::is_hangul;
 use crate::normalize::{compact, normalize, Word};
 use serde::Serialize;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 /// How a domain was caught.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -301,6 +301,25 @@ impl<M: Clone, E: TextEmbedder> DomainBank<M, E> {
             .map(|r| (((r.score as f64 - mean) / net_sd) - gumbel) as f32)
             .collect()
     }
+
+    /// Bank-neutral score normalization accounting for intra-bank correlation via `gumbel_expected_max_keff`.
+    pub fn bank_neutral_scores_with_cohesion(raw: &[DomainScore], bank_cohesion: f32) -> Vec<f32> {
+        let n = raw.len();
+        if n == 0 {
+            return Vec::new();
+        }
+        if n == 1 {
+            return vec![raw[0].score];
+        }
+        let nf = n as f64;
+        let mean = raw.iter().map(|r| r.score as f64).sum::<f64>() / nf;
+        let var = raw.iter().map(|r| (r.score as f64 - mean).powi(2)).sum::<f64>() / nf;
+        let net_sd = var.sqrt().max(1e-6);
+        let gumbel = premium_discount_sds::gumbel_expected_max_keff(n, bank_cohesion) as f64;
+        raw.iter()
+            .map(|r| (((r.score as f64 - mean) / net_sd) - gumbel) as f32)
+            .collect()
+    }
 }
 
 /// Configuration for [`BiasedTieredBank`] sector-biased cosine matching with unit-sphere cold pruning.
@@ -395,11 +414,13 @@ pub struct BiasedTieredBank<M> {
     dim: usize,
     entries: Vec<TieredEntry<M>>,
     cfg: TieredBankConfig,
+    cold_clusters_by_sector: HashMap<u32, Vec<ColdCluster>>,
+    default_cold_clusters: Vec<ColdCluster>,
 }
 
 impl<M: Clone> BiasedTieredBank<M> {
     pub fn new(dim: usize, entries: Vec<TieredEntry<M>>, cfg: TieredBankConfig) -> Self {
-        let normalized = entries
+        let normalized: Vec<TieredEntry<M>> = entries
             .into_iter()
             .map(|mut e| {
                 e.bias_unit = e
@@ -411,7 +432,25 @@ impl<M: Clone> BiasedTieredBank<M> {
                 e
             })
             .collect();
-        Self { dim, entries: normalized, cfg }
+        let sectors: HashSet<u32> = normalized.iter().map(|e| e.sector).collect();
+        let mut bank = Self {
+            dim,
+            entries: normalized,
+            cfg,
+            cold_clusters_by_sector: HashMap::with_capacity(sectors.len()),
+            default_cold_clusters: Vec::new(),
+        };
+        let mut map = HashMap::with_capacity(sectors.len());
+        for &sector in &sectors {
+            map.insert(sector, bank.build_cold_clusters(sector));
+        }
+        let mut unseen = u32::MAX;
+        while sectors.contains(&unseen) {
+            unseen = unseen.wrapping_sub(1);
+        }
+        bank.default_cold_clusters = bank.build_cold_clusters(unseen);
+        bank.cold_clusters_by_sector = map;
+        bank
     }
 
     pub fn len(&self) -> usize {
@@ -573,8 +612,11 @@ impl<M: Clone> BiasedTieredBank<M> {
 
         let s_gate = best_score + self.cfg.beta_sector;
 
-        // Step 2: Spherical Cauchy-Schwarz cluster guard over cold entries
-        let clusters = self.build_cold_clusters(active_sector);
+        // Step 2: Spherical Cauchy-Schwarz cluster guard over cold entries (precomputed in O(1))
+        let clusters = self
+            .cold_clusters_by_sector
+            .get(&active_sector)
+            .unwrap_or(&self.default_cold_clusters);
         let clusters_checked = clusters.len();
         let mut clusters_opened = 0usize;
         let mut cold_entries_scored = 0usize;
@@ -582,7 +624,7 @@ impl<M: Clone> BiasedTieredBank<M> {
         let mut rescued_scores: Vec<(usize, f32)> = Vec::new();
         let mut scored_cold_set: HashSet<usize> = HashSet::new();
 
-        for cl in &clusters {
+        for cl in clusters {
             let ub = (dot_unit(&cl.center, &q_unit) + cl.radius + 1e-4) * cl.max_weight;
             if ub - self.cfg.delta_q4 <= s_gate {
                 continue;
@@ -918,5 +960,25 @@ mod tests {
         assert!((s.score - t.score * 0.5).abs() < 1e-5);
         assert_eq!(s.accepted, s.score >= TieredBankConfig::default().abs_floor);
         assert_eq!(scaled.lexical().len(), 3);
+    }
+
+    #[test]
+    fn biased_tiered_bank_sector_cache_and_cohesion_scores() {
+        let tb = tiered_of(&bank(), &[0, 1, 2]);
+        let cached = tb.cold_clusters_by_sector.get(&0).unwrap();
+        let direct = tb.build_cold_clusters(0);
+        assert_eq!(cached.len(), direct.len());
+        let unseen = tb.cold_clusters_by_sector.get(&99).unwrap_or(&tb.default_cold_clusters);
+        assert_eq!(unseen.len(), tb.build_cold_clusters(99).len());
+
+        let raw = vec![
+            DomainScore { index: 0, score: 0.85, bias: 0.85, prej: 0.0, hit: Hit::Vector },
+            DomainScore { index: 1, score: 0.40, bias: 0.40, prej: 0.0, hit: Hit::Vector },
+            DomainScore { index: 2, score: 0.25, bias: 0.25, prej: 0.0, hit: Hit::Vector },
+            DomainScore { index: 3, score: 0.20, bias: 0.20, prej: 0.0, hit: Hit::Vector },
+        ];
+        let iid = DomainBank::<Act, HashedNgramEmbedder>::bank_neutral_scores_with_cohesion(&raw, 0.0);
+        let corr = DomainBank::<Act, HashedNgramEmbedder>::bank_neutral_scores_with_cohesion(&raw, 0.9);
+        assert!(corr[0] > iid[0], "correlated bank should get smaller Gumbel penalty: {} vs {}", corr[0], iid[0]);
     }
 }

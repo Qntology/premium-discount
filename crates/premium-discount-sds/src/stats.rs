@@ -741,4 +741,94 @@ pub(crate) mod tests {
         assert!(w.drift_z() > 1.5);
         assert!(w.adaptive_half_life_ms(h0) < h0);
     }
+
+    #[test]
+    fn bank_internal_cohesion_and_keff_behave_consistently() {
+        let e1 = [1.0f32, 0.0, 0.0];
+        let e2 = [0.0f32, 1.0, 0.0];
+        let e3 = [0.0f32, 0.0, 1.0];
+        let ortho_c = bank_internal_cohesion(&[&e1, &e2, &e3]);
+        assert!(ortho_c.abs() < 1e-6, "orthogonal cohesion={ortho_c}");
+
+        let dup_c = bank_internal_cohesion(&[&e1, &e1, &e1]);
+        assert!((dup_c - 0.95).abs() < 1e-6, "identical clamped cohesion={dup_c}");
+
+        assert_eq!(gumbel_expected_max_keff(0, 0.5), 0.0);
+        assert_eq!(gumbel_expected_max_keff(1, 0.5), 0.0);
+
+        let k = 64usize;
+        let iid = gumbel_expected_max_keff(k, 0.0);
+        let expected_iid = ((2.0 * (k as f32).ln()).sqrt() - 0.5772 / (k as f32)).max(0.0);
+        assert!((iid - expected_iid).abs() < 1e-6);
+
+        let corr = gumbel_expected_max_keff(k, 0.90);
+        assert!(corr > 0.0 && corr < iid, "corr={corr} iid={iid}");
+    }
+}
+
+/// Pairwise cosine cohesion of an embedding bank (`0.0..=0.95`), deterministically strided above 64 items.
+pub fn bank_internal_cohesion(vectors: &[&[f32]]) -> f32 {
+    let valid: Vec<(&[f32], f32)> = vectors
+        .iter()
+        .copied()
+        .filter_map(|v| {
+            if v.is_empty() {
+                return None;
+            }
+            let norm_sq: f32 = v.iter().map(|&x| x * x).sum();
+            if !norm_sq.is_finite() || norm_sq <= 1e-24 {
+                None
+            } else {
+                Some((v, norm_sq.sqrt()))
+            }
+        })
+        .collect();
+    let total = valid.len();
+    if total < 2 {
+        return 0.0;
+    }
+    let sample: Vec<(&[f32], f32)> = if total > 64 {
+        (0..64)
+            .map(|s| valid[(s * (total - 1)) / 63])
+            .collect()
+    } else {
+        valid
+    };
+    let n = sample.len();
+    let mut sum = 0.0f64;
+    let mut cnt = 0usize;
+    for i in 0..n {
+        let (vi, ni) = sample[i];
+        for j in (i + 1)..n {
+            let (vj, nj) = sample[j];
+            let d = vi.len().min(vj.len());
+            let mut dot = 0.0f64;
+            for kk in 0..d {
+                dot += (vi[kk] as f64) * (vj[kk] as f64);
+            }
+            let cos = dot / ((ni as f64) * (nj as f64));
+            if cos.is_finite() {
+                sum += cos;
+                cnt += 1;
+            }
+        }
+    }
+    if cnt == 0 {
+        0.0
+    } else {
+        ((sum / cnt as f64) as f32).clamp(0.0, 0.95)
+    }
+}
+
+/// Effective-count Gumbel expected maximum correcting for intra-bank correlation (`cohesion` in `[0, 0.95]`).
+pub fn gumbel_expected_max_keff(k: usize, bank_cohesion: f32) -> f32 {
+    if k <= 1 {
+        return 0.0;
+    }
+    let indep_frac = (1.0 - bank_cohesion.clamp(0.0, 0.95)).clamp(0.10, 1.0);
+    let k_eff = 1.0 + ((k - 1) as f32) * indep_frac;
+    if k_eff <= 1.0 + 1e-5 {
+        return 0.0;
+    }
+    ((2.0 * k_eff.ln()).sqrt() - 0.5772 / k_eff.max(2.0)).max(0.0)
 }
