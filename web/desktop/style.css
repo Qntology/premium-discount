@@ -254,3 +254,18 @@ html[data-mode="overlay"] .modal { border-radius: 14px; }
 .btn { display: block; text-align: center; text-decoration: none; padding: 10px 14px; border-radius: 8px; font-weight: 600; border: 1px solid var(--border); color: var(--text); background: var(--surface); }
 .btn.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-text); font-size: 14px; padding: 12px 14px; }
 .btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+/* ---- 코치마크 v2.1 (Plane A 스포트라이트 · Plane B 경계 HUD · 데스크톱 무블러 0.78 스크림 · MIL-STD-1472H weight 400) ---- */
+.coach-controls { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 6px; }
+.cm-host { position: fixed; inset: 0; z-index: 20; pointer-events: none; }
+.cm-scrim { position: fixed; inset: 0; pointer-events: none; background: rgba(9, 9, 11, 0.52); -webkit-backdrop-filter: blur(2px) saturate(65%); backdrop-filter: blur(2px) saturate(65%); }
+html[data-mode="overlay"] .cm-scrim { background: rgba(6, 7, 10, 0.78); -webkit-backdrop-filter: none; backdrop-filter: none; }
+.cm-svg { position: fixed; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+.cm-fence { pointer-events: auto; }
+.cm-popover { position: fixed; right: 14px; bottom: 14px; width: min(340px, calc(100vw - 28px)); margin: 0; padding: 12px 14px; background: var(--surface); color: var(--text); border: 1px solid var(--border); border-radius: 10px; pointer-events: auto; font-weight: 400; outline: 2px solid transparent; display: flex; flex-direction: column; gap: 8px; }
+.cm-body { margin: 0; font-size: 12.5px; font-weight: 400; }
+.cm-nav { display: flex; gap: 6px; }
+.cm-rails { list-style: none; margin: 0; padding: 0; max-height: 150px; overflow-y: auto; display: flex; flex-direction: column; gap: 4px; font-size: 11.5px; }
+.cm-rails li { padding: 4px 6px; border: 1px solid var(--border); border-radius: 6px; background: var(--mute-bg); }
+.cm-ring-dashed { stroke-width: 3.5px; stroke-dasharray: 8 4; outline: 2px solid transparent; }
+@media (prefers-reduced-motion: reduce) { .cm-host * { animation: none !important; transition: none !important; } }

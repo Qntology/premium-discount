@@ -310,6 +310,154 @@ async fn cmd_logout(shell: State<'_, Shell>) -> Result<SessionInfo, CommandError
     shell.core().await?.cmd_logout().await
 }
 
+#[derive(serde::Deserialize)]
+struct CoachmarkWindowPolicyArgs {
+    dormant_noactivate: bool,
+    exclude_from_capture: bool,
+}
+
+#[derive(serde::Serialize)]
+struct CoachmarkWindowPolicyResult {
+    applied: bool,
+    exclude_from_capture: bool,
+    dormant_noactivate: bool,
+}
+
+#[derive(serde::Deserialize)]
+struct CoachmarkTargetInput {
+    id: usize,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    #[serde(default)]
+    corner_r: f32,
+    #[serde(default)]
+    visible_ratio: f32,
+    #[serde(default)]
+    dashed: bool,
+    #[serde(default)]
+    trap: bool,
+    #[serde(default)]
+    commit_guard: bool,
+    #[serde(default)]
+    unavailable: bool,
+    #[serde(default)]
+    advance_on: bool,
+    #[serde(default = "default_confidence_true")]
+    confidence_sufficient: bool,
+    #[serde(default)]
+    illusion: Option<premium_discount_app::nav::coachmark::IllusionBadgeKind>,
+}
+
+fn default_confidence_true() -> bool {
+    true
+}
+
+#[derive(serde::Deserialize)]
+struct CoachmarkPlanArgs {
+    surface: premium_discount_app::nav::coachmark::CoachSurfaceKind,
+    has_open_modal_dialog: bool,
+    viewport_w: f32,
+    viewport_h: f32,
+    bg_rgb: [u8; 3],
+    palette: premium_discount_app::nav::coachmark::PaletteMode,
+    privacy: premium_discount_app::nav::coachmark::PrivacyMode,
+    screen_reader_active: bool,
+    targets: Vec<CoachmarkTargetInput>,
+    #[serde(default)]
+    destructive: Vec<premium_discount_app::nav::coachmark::PxBox>,
+    #[serde(default)]
+    selector_heal: Option<(f32, f32, bool)>,
+}
+
+#[derive(serde::Serialize)]
+struct CoachmarkPlanResponse {
+    policy: premium_discount_app::nav::coachmark::SurfaceRenderPolicy,
+    cutout_union: premium_discount_app::nav::coachmark::RectilinearUnionResult,
+    guard_fences: Vec<premium_discount_app::nav::coachmark::GuardFenceStrip>,
+    optics: Vec<premium_discount_app::nav::coachmark::RingOpticsSpec>,
+    rail_cards: Vec<premium_discount_app::nav::coachmark::RailCardPlacement>,
+    steps: Vec<Option<premium_discount_app::nav::coachmark::CoachmarkStepCard>>,
+    heal: Option<premium_discount_app::nav::coachmark::SelectorHealDecision>,
+}
+
+#[tauri::command]
+fn cmd_coachmark_window_policy(window: tauri::Window, args: CoachmarkWindowPolicyArgs) -> CoachmarkWindowPolicyResult {
+    #[cfg(target_os = "windows")]
+    let applied = match window.hwnd() {
+        Ok(hwnd) => {
+            let h = hwnd.0 as isize;
+            let aff = premium_discount_app::window::apply_display_affinity(h, args.exclude_from_capture);
+            let sty = premium_discount_app::window::apply_noactivate_ex_style(
+                h,
+                premium_discount_app::window::LayerFlags {
+                    click_through: false,
+                    topmost: true,
+                    typing: !args.dormant_noactivate,
+                },
+            );
+            aff || sty
+        }
+        Err(_) => false,
+    };
+    #[cfg(not(target_os = "windows"))]
+    let applied = {
+        let _ = &window;
+        false
+    };
+    CoachmarkWindowPolicyResult {
+        applied,
+        exclude_from_capture: args.exclude_from_capture,
+        dormant_noactivate: args.dormant_noactivate,
+    }
+}
+
+#[tauri::command]
+fn cmd_coachmark_plan(args: CoachmarkPlanArgs) -> CoachmarkPlanResponse {
+    use premium_discount_app::nav::coachmark::*;
+    let policy = surface_render_policy(args.surface, args.has_open_modal_dialog);
+    let mut holes = Vec::with_capacity(args.targets.len());
+    let mut guard_fences = Vec::new();
+    let mut optics = Vec::with_capacity(args.targets.len());
+    let mut anchors = Vec::with_capacity(args.targets.len());
+    let mut steps = Vec::with_capacity(args.targets.len());
+
+    for (idx, t) in args.targets.iter().enumerate() {
+        let b = PxBox { x: t.x, y: t.y, w: t.w, h: t.h };
+        let clamped = clamp_cutout_with_guard_fence(b, &args.destructive, DEFAULT_STAGE_PADDING_PX, GUARD_FENCE_RADIUS_PX);
+        holes.push(clamped.hole);
+        guard_fences.extend(clamped.guard_fences);
+        optics.push(solve_ring_optics(args.bg_rgb, t.w, t.h, t.corner_r, t.dashed || t.trap || t.unavailable));
+        let badge = t.illusion.unwrap_or(IllusionBadgeKind::None);
+        anchors.push(RailAnchor { id: t.id, cx: b.cx(), cy: b.cy(), badge });
+        steps.push(plan_coachmark_step(
+            idx,
+            args.privacy.clone(),
+            t.visible_ratio,
+            if t.trap {
+                premium_discount_app::verdict::Tier::Discount
+            } else {
+                premium_discount_app::verdict::Tier::Premium
+            },
+            args.palette,
+            t.commit_guard,
+            t.unavailable,
+            t.trap,
+            t.confidence_sufficient,
+            t.advance_on,
+            args.screen_reader_active,
+            badge,
+        ));
+    }
+
+    let cutout_union = rectilinear_union_evenodd_path(args.viewport_w, args.viewport_h, &holes, 6.0);
+    let rail_cards = solve_boundary_rails(&anchors, args.viewport_w, args.viewport_h, 240.0, 68.0, 10.0, 58.0, 16.0);
+    let heal = args.selector_heal.map(|(raw, margin, flat)| evaluate_selector_heal(raw, margin, flat));
+
+    CoachmarkPlanResponse { policy, cutout_union, guard_fences, optics, rail_cards, steps, heal }
+}
+
 /// 앱 실행. 데스크톱은 main.rs, 모바일은 Tauri가 만든 진입점이 부른다.
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -370,6 +518,8 @@ pub fn run() {
             cmd_analytic_sync,
             cmd_analytic_report,
             cmd_analytic_forget,
+            cmd_coachmark_window_policy,
+            cmd_coachmark_plan,
         ])
         .build(tauri::generate_context!())
         .expect("Tauri 앱을 초기화하지 못했습니다")
