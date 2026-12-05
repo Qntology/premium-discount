@@ -37,16 +37,16 @@ premium-discount-analytic    = { path = "../crates/premium-discount-analytic" }
 premium-discount-distill     = { path = "../crates/premium-discount-distill", features = ["candle"] }
 
 # Tier 1 (Qntology/louis-vision) pinned to merged <LV_FINAL_REV>
-lv-kernels = { git = "https://github.com/Qntology/louis-vision", rev = "180f93aedcda3c487454e767c48d938980995e6d" }
-lv-sds     = { git = "https://github.com/Qntology/louis-vision", rev = "180f93aedcda3c487454e767c48d938980995e6d" }
-lv-core    = { git = "https://github.com/Qntology/louis-vision", rev = "180f93aedcda3c487454e767c48d938980995e6d" }
-lv-screen  = { git = "https://github.com/Qntology/louis-vision", rev = "180f93aedcda3c487454e767c48d938980995e6d" }
-lv-doc     = { git = "https://github.com/Qntology/louis-vision", rev = "180f93aedcda3c487454e767c48d938980995e6d", default-features = false }
-lv-spatial = { git = "https://github.com/Qntology/louis-vision", rev = "180f93aedcda3c487454e767c48d938980995e6d" }
-lv-domain  = { git = "https://github.com/Qntology/louis-vision", rev = "180f93aedcda3c487454e767c48d938980995e6d" }
-lv-planar  = { git = "https://github.com/Qntology/louis-vision", rev = "180f93aedcda3c487454e767c48d938980995e6d", default-features = false, features = ["domain", "screen"] }
-lv-router  = { git = "https://github.com/Qntology/louis-vision", rev = "180f93aedcda3c487454e767c48d938980995e6d" }
-lv-agent   = { git = "https://github.com/Qntology/louis-vision", rev = "180f93aedcda3c487454e767c48d938980995e6d" }
+lv-kernels = { git = "https://github.com/Qntology/louis-vision", rev = "a8f9b29e92ff67fba4736a786d3650e5eb8a154a" }
+lv-sds     = { git = "https://github.com/Qntology/louis-vision", rev = "a8f9b29e92ff67fba4736a786d3650e5eb8a154a" }
+lv-core    = { git = "https://github.com/Qntology/louis-vision", rev = "a8f9b29e92ff67fba4736a786d3650e5eb8a154a" }
+lv-screen  = { git = "https://github.com/Qntology/louis-vision", rev = "a8f9b29e92ff67fba4736a786d3650e5eb8a154a" }
+lv-doc     = { git = "https://github.com/Qntology/louis-vision", rev = "a8f9b29e92ff67fba4736a786d3650e5eb8a154a", default-features = false }
+lv-spatial = { git = "https://github.com/Qntology/louis-vision", rev = "a8f9b29e92ff67fba4736a786d3650e5eb8a154a" }
+lv-domain  = { git = "https://github.com/Qntology/louis-vision", rev = "a8f9b29e92ff67fba4736a786d3650e5eb8a154a" }
+lv-planar  = { git = "https://github.com/Qntology/louis-vision", rev = "a8f9b29e92ff67fba4736a786d3650e5eb8a154a", default-features = false, features = ["domain", "screen"] }
+lv-router  = { git = "https://github.com/Qntology/louis-vision", rev = "a8f9b29e92ff67fba4736a786d3650e5eb8a154a" }
+lv-agent   = { git = "https://github.com/Qntology/louis-vision", rev = "a8f9b29e92ff67fba4736a786d3650e5eb8a154a" }
 
 # Shared runtime & ML dependencies
 anyhow      = "1"
@@ -84,9 +84,9 @@ premium-discount-window      = { path = "../crates/premium-discount-window" }
 premium-discount-distill     = { path = "../crates/premium-discount-distill" }
 
 [patch.crates-io]
-candle-core       = { git = "https://github.com/Qntology/candle-rocm-vulkan", rev = "f73415d4d149d7949e8a6a94911af670e4e10f7f" }
-candle-nn         = { git = "https://github.com/Qntology/candle-rocm-vulkan", rev = "f73415d4d149d7949e8a6a94911af670e4e10f7f" }
-candle-flash-attn = { git = "https://github.com/Qntology/candle-rocm-vulkan", rev = "f73415d4d149d7949e8a6a94911af670e4e10f7f" }
+candle-core       = { git = "https://github.com/Qntology/candle-rocm-vulkan", rev = "15275278fb45b73f38e32f9ea6c300cc45d64295" }
+candle-nn         = { git = "https://github.com/Qntology/candle-rocm-vulkan", rev = "15275278fb45b73f38e32f9ea6c300cc45d64295" }
+candle-flash-attn = { git = "https://github.com/Qntology/candle-rocm-vulkan", rev = "15275278fb45b73f38e32f9ea6c300cc45d64295" }
 
 [profile.dev]
 debug = 0
