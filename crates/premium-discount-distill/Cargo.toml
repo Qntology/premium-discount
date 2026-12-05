@@ -25,3 +25,7 @@ cuda = ["candle", "candle-core/cuda", "candle-nn/cuda"]
 rocm = ["candle", "candle-core/rocm", "candle-nn/rocm"]
 vulkan = ["candle", "candle-core/vulkan", "candle-nn/vulkan"]
 metal = ["candle", "candle-core/metal", "candle-nn/metal"]
+
+[[example]]
+name = "verify_heads"
+required-features = ["candle"]

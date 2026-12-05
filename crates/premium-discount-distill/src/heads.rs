@@ -1,8 +1,8 @@
 //! Lightweight self-distilled head architectures and `#[cfg(feature = "candle")]` inference:
-//! - `GemmaDensePatchHead` (~5.92M params at full 768d): fixes 3x3 average pooling blur &
+//! - `GemmaDensePatchHead` (`5,913,600` params at 768d, `mlp_hidden = 2304`): fixes 3x3 average pooling blur &
 //!   checkerboard attenuation via `Masked Partial DWConv3x3` + Option B manifold isolation + `NormWatchdog`.
-//! - `PdEvalNavHead` (~4.33M params): residual polarity/condition calibration for text/perforated paths.
-//! - `ReflexGmoHead` (~5.5M params + `KPM2`): 256d MRL perceptual base + scoped Koopman bilinear step.
+//! - `PdEvalNavHead` (`4,328,960` params at 768d, `hidden_dim = 2816`): residual polarity/condition calibration.
+//! - `ReflexGmoHead` (`197,376` base MLP params at `128->512->256` + `KPM2`): 256d MRL perceptual base + scoped Koopman bilinear step.
 
 use serde::{Deserialize, Serialize};
 
@@ -20,7 +20,7 @@ impl Default for DensePatchHeadConfig {
             in_dim: 768,
             out_dim: 768,
             num_heads: 4,
-            mlp_hidden: 1536,
+            mlp_hidden: 2304,
         }
     }
 }
@@ -43,7 +43,7 @@ impl Default for EvalNavHeadConfig {
     fn default() -> Self {
         Self {
             dim: 768,
-            hidden_dim: 1536,
+            hidden_dim: 2816,
         }
     }
 }
@@ -67,16 +67,76 @@ impl Default for ReflexGmoHeadConfig {
 
 #[cfg(feature = "candle")]
 pub mod candle_runtime {
+    use std::path::Path;
+
     use anyhow::{bail, Result};
     use candle_core::{DType, Device, Module, Tensor, D};
     use candle_nn::{linear, linear_no_bias, ops, Linear, VarBuilder};
 
     use super::{DensePatchHeadConfig, DensePatchHeadOutput, EvalNavHeadConfig, ReflexGmoHeadConfig};
     use crate::math::{masked_partial_dwconv3x3, NormWatchdog, WatchdogVerdict};
-    use crate::mrl::{unit_64, unit_64_inplace};
+    use crate::mrl::{unit_64, unit_64_inplace, MRL_MIN_DIM};
     use crate::shards::KoopmanDynamics;
 
     const RMS_EPS: f64 = 1e-6;
+
+    fn reject_f16_dtype(dt: DType, ctx: &str) -> Result<()> {
+        if dt == DType::F16 {
+            bail!("{ctx}: DType::F16 is forbidden (BF16/F32 only)");
+        }
+        Ok(())
+    }
+
+    fn linear_f32_checked(in_d: usize, out_d: usize, vb: VarBuilder<'_>) -> Result<Linear> {
+        reject_f16_dtype(vb.dtype(), "head linear")?;
+        let lin = linear(in_d, out_d, vb)?;
+        reject_f16_dtype(lin.weight().dtype(), "head linear weight")?;
+        let w = if lin.weight().dtype() == DType::F32 {
+            lin.weight().clone()
+        } else {
+            lin.weight().to_dtype(DType::F32)?
+        };
+        let b = match lin.bias() {
+            Some(bt) => {
+                reject_f16_dtype(bt.dtype(), "head linear bias")?;
+                Some(if bt.dtype() == DType::F32 {
+                    bt.clone()
+                } else {
+                    bt.to_dtype(DType::F32)?
+                })
+            }
+            None => None,
+        };
+        Ok(Linear::new(w, b))
+    }
+
+    fn linear_no_bias_f32_checked(in_d: usize, out_d: usize, vb: VarBuilder<'_>) -> Result<Linear> {
+        reject_f16_dtype(vb.dtype(), "head linear_no_bias")?;
+        let lin = linear_no_bias(in_d, out_d, vb)?;
+        reject_f16_dtype(lin.weight().dtype(), "head linear_no_bias weight")?;
+        let w = if lin.weight().dtype() == DType::F32 {
+            lin.weight().clone()
+        } else {
+            lin.weight().to_dtype(DType::F32)?
+        };
+        Ok(Linear::new(w, None))
+    }
+
+    fn load_optional_watchdog(vb: &VarBuilder) -> Result<NormWatchdog> {
+        if !vb.contains_tensor("watchdog_bounds") {
+            return Ok(NormWatchdog::default());
+        }
+        let t = vb.get(2, "watchdog_bounds")?;
+        reject_f16_dtype(t.dtype(), "watchdog_bounds")?;
+        let vals = t.to_device(&Device::Cpu)?.to_dtype(DType::F32)?.to_vec1::<f32>()?;
+        if vals.len() != 2 || !vals[0].is_finite() || !vals[1].is_finite() || vals[0] <= 0.0 || vals[0] > vals[1] {
+            bail!("invalid watchdog_bounds tensor: {:?}", vals);
+        }
+        Ok(NormWatchdog {
+            min_norm: vals[0],
+            max_norm: vals[1],
+        })
+    }
 
     fn rms_norm_f32(x: &Tensor, weight: Option<&Tensor>) -> Result<Tensor> {
         let x_f32 = if x.dtype() == DType::F32 {
@@ -130,31 +190,46 @@ pub mod candle_runtime {
 
     impl GemmaDensePatchHead {
         pub fn from_vb(vb: &VarBuilder, cfg: DensePatchHeadConfig) -> Result<Self> {
+            reject_f16_dtype(vb.dtype(), "GemmaDensePatchHead")?;
+            if cfg.num_heads == 0 || cfg.in_dim % cfg.num_heads != 0 {
+                bail!(
+                    "GemmaDensePatchHead invalid heads: in_dim={} not divisible by num_heads={}",
+                    cfg.in_dim,
+                    cfg.num_heads
+                );
+            }
             let d = cfg.in_dim;
             let o = cfg.out_dim;
-            let tap_norm_w = vb.pp("tap_norm").get(d, "weight")?.to_dtype(DType::F32)?;
-            let dw_weight = vb
-                .pp("dw_conv")
-                .get((9, d), "weight")?
+            let tap_norm_raw = vb.pp("tap_norm").get(d, "weight")?;
+            reject_f16_dtype(tap_norm_raw.dtype(), "tap_norm.weight")?;
+            let tap_norm_w = tap_norm_raw.to_dtype(DType::F32)?;
+            let dw_w_raw = vb.pp("dw_conv").get((9, d), "weight")?;
+            reject_f16_dtype(dw_w_raw.dtype(), "dw_conv.weight")?;
+            let dw_weight = dw_w_raw
                 .to_device(&Device::Cpu)?
                 .to_dtype(DType::F32)?
                 .flatten_all()?
                 .to_vec1::<f32>()?;
-            let dw_bias = vb
-                .pp("dw_conv")
-                .get(d, "bias")?
+            let dw_b_raw = vb.pp("dw_conv").get(d, "bias")?;
+            reject_f16_dtype(dw_b_raw.dtype(), "dw_conv.bias")?;
+            let dw_bias = dw_b_raw
                 .to_device(&Device::Cpu)?
                 .to_dtype(DType::F32)?
                 .flatten_all()?
                 .to_vec1::<f32>()?;
-            let local_gate = vb.get(d, "local_gate")?.to_dtype(DType::F32)?;
-            let v_proj = linear(d, d, vb.pp("map").pp("v_proj"))?;
-            let q_probe = vb.pp("map").get((cfg.num_heads, d / cfg.num_heads), "q_probe")?;
-            let k_proj = linear(d, d, vb.pp("map").pp("k_proj"))?;
-            let out_proj = linear(d, o, vb.pp("map").pp("out_proj"))?;
-            let ctx_proj = linear_no_bias(o, o, vb.pp("ctx_proj"))?;
-            let mlp_fc1 = linear(o, cfg.mlp_hidden, vb.pp("mlp").pp("fc1"))?;
-            let mlp_fc2 = linear(cfg.mlp_hidden, o, vb.pp("mlp").pp("fc2"))?;
+            let lg_raw = vb.get(d, "local_gate")?;
+            reject_f16_dtype(lg_raw.dtype(), "local_gate")?;
+            let local_gate = lg_raw.to_dtype(DType::F32)?;
+            let v_proj = linear_f32_checked(d, d, vb.pp("map").pp("v_proj"))?;
+            let q_probe_raw = vb.pp("map").get((cfg.num_heads, d / cfg.num_heads), "q_probe")?;
+            reject_f16_dtype(q_probe_raw.dtype(), "map.q_probe")?;
+            let q_probe = q_probe_raw.to_dtype(DType::F32)?;
+            let k_proj = linear_f32_checked(d, d, vb.pp("map").pp("k_proj"))?;
+            let out_proj = linear_f32_checked(d, o, vb.pp("map").pp("out_proj"))?;
+            let ctx_proj = linear_no_bias_f32_checked(o, o, vb.pp("ctx_proj"))?;
+            let mlp_fc1 = linear_f32_checked(o, cfg.mlp_hidden, vb.pp("mlp").pp("fc1"))?;
+            let mlp_fc2 = linear_f32_checked(cfg.mlp_hidden, o, vb.pp("mlp").pp("fc2"))?;
+            let watchdog = load_optional_watchdog(vb)?;
             Ok(Self {
                 cfg,
                 tap_norm_w,
@@ -168,12 +243,28 @@ pub mod candle_runtime {
                 ctx_proj,
                 mlp_fc1,
                 mlp_fc2,
-                watchdog: NormWatchdog::default(),
+                watchdog,
             })
+        }
+
+        pub fn from_safetensors(path: &Path, cfg: DensePatchHeadConfig, device: &Device) -> Result<Self> {
+            let st = candle_core::safetensors::load(path, device)?;
+            for (name, t) in &st {
+                reject_f16_dtype(t.dtype(), &format!("safetensors tensor {name}"))?;
+            }
+            let vb = VarBuilder::from_tensors(st, DType::F32, device);
+            Self::from_vb(&vb, cfg)
         }
 
         /// Builds a deterministic zero-checkpoint synthetic head for Tier 0/1 unit tests.
         pub fn synthetic_for_tests(cfg: DensePatchHeadConfig, seed: u64, device: &Device) -> Result<Self> {
+            if cfg.num_heads == 0 || cfg.in_dim % cfg.num_heads != 0 {
+                bail!(
+                    "GemmaDensePatchHead invalid heads: in_dim={} not divisible by num_heads={}",
+                    cfg.in_dim,
+                    cfg.num_heads
+                );
+            }
             let d = cfg.in_dim;
             let o = cfg.out_dim;
             let hd = d / cfg.num_heads;
@@ -323,17 +414,33 @@ pub mod candle_runtime {
 
     impl PdEvalNavHead {
         pub fn from_vb(vb: &VarBuilder, cfg: EvalNavHeadConfig) -> Result<Self> {
+            reject_f16_dtype(vb.dtype(), "PdEvalNavHead")?;
             Ok(Self {
                 cfg,
-                fc1: linear(cfg.dim, cfg.hidden_dim, vb.pp("fc1"))?,
-                fc2: linear(cfg.hidden_dim, cfg.dim, vb.pp("fc2"))?,
-                watchdog: NormWatchdog::default(),
+                fc1: linear_f32_checked(cfg.dim, cfg.hidden_dim, vb.pp("fc1"))?,
+                fc2: linear_f32_checked(cfg.hidden_dim, cfg.dim, vb.pp("fc2"))?,
+                watchdog: load_optional_watchdog(vb)?,
             })
         }
 
+        pub fn from_safetensors(path: &Path, cfg: EvalNavHeadConfig, device: &Device) -> Result<Self> {
+            let st = candle_core::safetensors::load(path, device)?;
+            for (name, t) in &st {
+                reject_f16_dtype(t.dtype(), &format!("safetensors tensor {name}"))?;
+            }
+            let vb = VarBuilder::from_tensors(st, DType::F32, device);
+            Self::from_vb(&vb, cfg)
+        }
+
         pub fn synthetic_for_tests(cfg: EvalNavHeadConfig, seed: u64, device: &Device) -> Result<Self> {
-            let fc1 = Linear::new(det_tensor(cfg.hidden_dim, cfg.dim, seed, 0.03, device)?, None);
-            let fc2 = Linear::new(det_tensor(cfg.dim, cfg.hidden_dim, seed + 1, 0.03, device)?, None);
+            let fc1 = Linear::new(
+                det_tensor(cfg.hidden_dim, cfg.dim, seed, 0.03, device)?,
+                Some(Tensor::zeros((cfg.hidden_dim,), DType::F32, device)?),
+            );
+            let fc2 = Linear::new(
+                det_tensor(cfg.dim, cfg.hidden_dim, seed + 1, 0.03, device)?,
+                Some(Tensor::zeros((cfg.dim,), DType::F32, device)?),
+            );
             Ok(Self {
                 cfg,
                 fc1,
@@ -342,20 +449,39 @@ pub mod candle_runtime {
             })
         }
 
-        pub fn forward(&self, embed_768: &Tensor) -> Result<(Vec<f32>, bool)> {
+        pub fn forward_batch(&self, embed_768: &Tensor) -> Result<Vec<(Vec<f32>, bool)>> {
+            reject_f16_dtype(embed_768.dtype(), "PdEvalNavHead::forward_batch")?;
             let x = if embed_768.rank() == 1 {
                 embed_768.unsqueeze(0)?
             } else {
                 embed_768.clone()
             };
-            if x.dim(1)? != self.cfg.dim {
-                bail!("PdEvalNavHead expected dim {}, got {}", self.cfg.dim, x.dim(1)?);
+            let x = if x.dtype() == DType::F32 {
+                x
+            } else {
+                x.to_dtype(DType::F32)?
+            };
+            let (batch, dim) = x.dims2()?;
+            if dim != self.cfg.dim {
+                bail!("PdEvalNavHead expected dim {}, got {dim}", self.cfg.dim);
             }
             let h = self.fc1.forward(&x)?.gelu()?;
             let out = (x + self.fc2.forward(&h)?)?;
-            let raw = out.to_device(&Device::Cpu)?.flatten_all()?.to_vec1::<f32>()?;
-            let triggered = matches!(self.watchdog.check(&raw), WatchdogVerdict::FallbackToRule(_));
-            Ok((unit_64(&raw), triggered))
+            let flat = out.to_device(&Device::Cpu)?.flatten_all()?.to_vec1::<f32>()?;
+            let mut res = Vec::with_capacity(batch);
+            for row in flat.chunks_exact(dim) {
+                let triggered = matches!(self.watchdog.check(row), WatchdogVerdict::FallbackToRule(_));
+                res.push((unit_64(row), triggered));
+            }
+            Ok(res)
+        }
+
+        pub fn forward(&self, embed_768: &Tensor) -> Result<(Vec<f32>, bool)> {
+            let mut rows = self.forward_batch(embed_768)?;
+            if rows.len() != 1 {
+                bail!("PdEvalNavHead::forward expects single item (batch=1), got {} — use forward_batch", rows.len());
+            }
+            Ok(rows.remove(0))
         }
     }
 
@@ -369,19 +495,47 @@ pub mod candle_runtime {
 
     impl ReflexGmoHead {
         pub fn from_vb(vb: &VarBuilder, cfg: ReflexGmoHeadConfig) -> Result<Self> {
+            reject_f16_dtype(vb.dtype(), "ReflexGmoHead")?;
+            if cfg.mrl_dim < MRL_MIN_DIM {
+                bail!(
+                    "ReflexGmoHead requires mrl_dim >= {MRL_MIN_DIM}, got {}",
+                    cfg.mrl_dim
+                );
+            }
             Ok(Self {
                 cfg,
-                fc1: linear(cfg.stem_dim, cfg.hidden_dim, vb.pp("fc1"))?,
-                fc2: linear(cfg.hidden_dim, cfg.mrl_dim, vb.pp("fc2"))?,
-                watchdog: NormWatchdog::default(),
+                fc1: linear_f32_checked(cfg.stem_dim, cfg.hidden_dim, vb.pp("fc1"))?,
+                fc2: linear_f32_checked(cfg.hidden_dim, cfg.mrl_dim, vb.pp("fc2"))?,
+                watchdog: load_optional_watchdog(vb)?,
             })
         }
 
+        pub fn from_safetensors(path: &Path, cfg: ReflexGmoHeadConfig, device: &Device) -> Result<Self> {
+            let st = candle_core::safetensors::load(path, device)?;
+            for (name, t) in &st {
+                reject_f16_dtype(t.dtype(), &format!("safetensors tensor {name}"))?;
+            }
+            let vb = VarBuilder::from_tensors(st, DType::F32, device);
+            Self::from_vb(&vb, cfg)
+        }
+
         pub fn synthetic_for_tests(cfg: ReflexGmoHeadConfig, seed: u64, device: &Device) -> Result<Self> {
+            if cfg.mrl_dim < MRL_MIN_DIM {
+                bail!(
+                    "ReflexGmoHead requires mrl_dim >= {MRL_MIN_DIM}, got {}",
+                    cfg.mrl_dim
+                );
+            }
             Ok(Self {
                 cfg,
-                fc1: Linear::new(det_tensor(cfg.hidden_dim, cfg.stem_dim, seed, 0.05, device)?, None),
-                fc2: Linear::new(det_tensor(cfg.mrl_dim, cfg.hidden_dim, seed + 1, 0.05, device)?, None),
+                fc1: Linear::new(
+                    det_tensor(cfg.hidden_dim, cfg.stem_dim, seed, 0.05, device)?,
+                    Some(Tensor::zeros((cfg.hidden_dim,), DType::F32, device)?),
+                ),
+                fc2: Linear::new(
+                    det_tensor(cfg.mrl_dim, cfg.hidden_dim, seed + 1, 0.05, device)?,
+                    Some(Tensor::zeros((cfg.mrl_dim,), DType::F32, device)?),
+                ),
                 watchdog: NormWatchdog::default(),
             })
         }

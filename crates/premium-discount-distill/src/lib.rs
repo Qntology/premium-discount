@@ -235,6 +235,30 @@ mod tests {
         assert_eq!(zt.len(), 256);
         assert_eq!(zn.len(), 256);
         assert!(!gmo_trig);
+
+        // Batch nav per-row normalization, F16 guard, and default full config dims
+        let rows = nav.forward_batch(&Tensor::ones((3, 64), candle_core::DType::F32, &dev)?)?;
+        assert_eq!(rows.len(), 3);
+        for (v, trig) in &rows {
+            assert_eq!(v.len(), 64);
+            assert!(!trig);
+            let norm: f64 = v.iter().map(|&x| (x as f64) * (x as f64)).sum::<f64>().sqrt();
+            assert!((norm - 1.0).abs() < 1e-6);
+        }
+        assert!(nav.forward(&Tensor::ones((2, 64), candle_core::DType::F32, &dev)?).is_err());
+
+        let f16_vb = candle_nn::VarBuilder::zeros(candle_core::DType::F16, &dev);
+        assert!(heads::GemmaDensePatchHead::from_vb(&f16_vb, heads::DensePatchHeadConfig::default()).is_err());
+        assert!(heads::PdEvalNavHead::from_vb(&f16_vb, heads::EvalNavHeadConfig::default()).is_err());
+        assert!(heads::ReflexGmoHead::from_vb(&f16_vb, heads::ReflexGmoHeadConfig::default()).is_err());
+
+        assert_eq!(heads::DensePatchHeadConfig::default().mlp_hidden, 2304);
+        assert_eq!(heads::EvalNavHeadConfig::default().hidden_dim, 2816);
+        assert!(heads::ReflexGmoHead::synthetic_for_tests(
+            heads::ReflexGmoHeadConfig { stem_dim: 32, mrl_dim: 128, hidden_dim: 64 },
+            1,
+            &dev,
+        ).is_err());
         Ok(())
     }
 }

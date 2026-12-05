@@ -140,6 +140,52 @@ impl Manifest {
         }
     }
 
+    /// Qntology/embeddinggemma-2-distill-heads @ 0549c8a (F32 VHA-merged dense patch head + config.json)
+    pub fn embeddinggemma2_dense_head() -> Self {
+        Self {
+            repo: "Qntology/embeddinggemma-2-distill-heads".into(),
+            revision: "0549c8a3a0afea48bbccea8f25a434e674bd0132".into(),
+            tokenizer: FileSpec {
+                name: "config.json".into(),
+                size: 617,
+                sha256: "81708095cf3efad8150c360f11d1f6f6cdc3779091bb48c7f13bc9da4673c3b7".into(),
+            },
+            full: FileSpec {
+                name: "gemma_dense_patch_head.safetensors".into(),
+                size: 23_655_904,
+                sha256: "0aca42d4652e566b115c0ce70b8ba4ace8f7819e1c7ea0063009d487e1a8f682".into(),
+            },
+            text: None,
+        }
+    }
+
+    /// All 4 published distillation artifacts in `Qntology/embeddinggemma-2-distill-heads`
+    /// (`gemma_dense_patch_head.safetensors`, `pd_eval_nav_head.safetensors`, `reflex_gmo_head.safetensors`, `koopman_dyn.kpm2`).
+    pub fn embeddinggemma2_distill_bundle() -> [FileSpec; 4] {
+        [
+            FileSpec {
+                name: "gemma_dense_patch_head.safetensors".into(),
+                size: 23_655_904,
+                sha256: "0aca42d4652e566b115c0ce70b8ba4ace8f7819e1c7ea0063009d487e1a8f682".into(),
+            },
+            FileSpec {
+                name: "pd_eval_nav_head.safetensors".into(),
+                size: 17_316_288,
+                sha256: "8704480063c7faa6b5f5a012a3cc4468c3dd0034b34aee64fce42c2ce492cdf9".into(),
+            },
+            FileSpec {
+                name: "reflex_gmo_head.safetensors".into(),
+                size: 789_960,
+                sha256: "9bcc9778daa995974e3d3c45f6229ff44d97e5524db6e501f6d424535a254a52".into(),
+            },
+            FileSpec {
+                name: "koopman_dyn.kpm2".into(),
+                size: 2_367_552,
+                sha256: "b152553e70136d9e4c40d75f694a91498f53c0aaacb089bc213f6e9705a2bf47".into(),
+            },
+        ]
+    }
+
     /// 이 폴더에 설치된 것
     pub fn installed(&self, dir: &Path) -> Installed {
         if !dir.join(&self.tokenizer.name).is_file() {
@@ -1066,5 +1112,29 @@ mod tests {
         assert_eq!(Some(describe_text_spec(&dir.join(WEIGHTS_FILE)).unwrap()), m.text);
         assert_eq!(std::fs::metadata(dir.join(WEIGHTS_FILE)).unwrap().len(), m.full.size);
         assert_eq!(sha256_file(&dir.join(TOKENIZER_FILE), 0).unwrap(), m.tokenizer.sha256);
+    }
+
+    #[test]
+    fn pinned_dense_head_manifest_and_distill_bundle_are_well_formed() {
+        let head = Manifest::embeddinggemma2_dense_head();
+        assert_eq!(head.repo, "Qntology/embeddinggemma-2-distill-heads");
+        assert_eq!(head.revision.len(), 40);
+        assert!(head.revision.chars().all(|c| c.is_ascii_hexdigit()));
+        assert!(head.text.is_none());
+        assert_eq!(head.tokenizer.name, "config.json");
+        assert_eq!(head.full.name, "gemma_dense_patch_head.safetensors");
+        for spec in [&head.tokenizer, &head.full] {
+            assert!(spec.size > 0);
+            assert_eq!(spec.sha256.len(), 64);
+            assert!(spec.sha256.chars().all(|c| c.is_ascii_hexdigit()));
+        }
+
+        let bundle = Manifest::embeddinggemma2_distill_bundle();
+        assert_eq!(bundle.len(), 4);
+        for spec in &bundle {
+            assert!(spec.size > 0);
+            assert_eq!(spec.sha256.len(), 64);
+            assert!(spec.sha256.chars().all(|c| c.is_ascii_hexdigit()));
+        }
     }
 }

@@ -40,6 +40,39 @@ def _write_aligned(f, data: bytes) -> None:
         f.write(b"\x00" * pad)
 
 
+def encode_unit_rms_q8_0(vec: np.ndarray) -> Tuple[np.ndarray, bytes]:
+    """Encodes `[N, 768]` F32 hidden taps into `raw_rms_f32 [N]` + 24xQ8_0 blocks (zero FP16 overflow)."""
+    arr = np.asarray(vec, dtype=np.float32)
+    if arr.ndim == 1:
+        arr = arr[None, :]
+    n, dim = arr.shape
+    if dim != TAP_DIM:
+        raise ValueError(f"expected dim {TAP_DIM}, got {dim}")
+    rms = np.sqrt(np.mean(arr.astype(np.float64) ** 2, axis=-1)).astype(np.float32)
+    safe_rms = np.where(rms > 1e-12, rms, 1.0)[:, None]
+    unit = (arr / safe_rms).reshape(n, TAP_Q8_BLOCKS, 32)
+    amax = np.max(np.abs(unit), axis=-1)  # [N, 24]
+    scales = (amax / 127.0).astype(np.float16)
+    scales_f32 = scales.astype(np.float32)
+    inv_d = np.where(scales_f32 > 0.0, 1.0 / np.where(scales_f32 > 0.0, scales_f32, 1.0), 0.0)[:, :, None]
+    quants = np.clip(np.rint(unit * inv_d), -127.0, 127.0).astype(np.int8)
+    raw = bytearray(n * TAP_Q8_BYTES)
+    mv = memoryview(raw)
+    scales_u8 = np.ascontiguousarray(scales.view(np.uint8)).reshape(n, TAP_Q8_BLOCKS, 2)
+    quants_u8 = np.ascontiguousarray(quants.view(np.uint8)).reshape(n, TAP_Q8_BLOCKS, 32)
+    joined = np.concatenate([scales_u8, quants_u8], axis=-1).reshape(-1)
+    mv[:] = joined.tobytes()
+    return rms, bytes(raw)
+
+
+def f32_to_bf16_u16(vec: np.ndarray) -> np.ndarray:
+    """Round-to-nearest-even F32 -> IEEE BF16 uint16 bit representation."""
+    arr = np.ascontiguousarray(vec, dtype=np.float32)
+    u32 = arr.view(np.uint32)
+    rounding_bias = np.uint32(0x7FFF) + ((u32 >> np.uint32(16)) & np.uint32(1))
+    return ((u32 + rounding_bias) >> np.uint32(16)).astype("<u2")
+
+
 def decode_unit_rms_q8_0(raw_rms_f32: np.ndarray, u_tap_q8_0: bytes) -> np.ndarray:
     """Reconstructs `h_tap [N, 768]` in float32 from `raw_rms_f32 [N]` + 24xQ8_0 blocks."""
     n = len(raw_rms_f32)
@@ -201,13 +234,92 @@ def write_kpm2(
     g_tensor: np.ndarray,
     rank: int = 0,
 ) -> None:
-    dz, du = b.shape
+    a_arr = np.asarray(a, dtype="<f4")
+    b_arr = np.asarray(b, dtype="<f4")
+    g_arr = np.asarray(g_tensor, dtype="<f4")
+    dz, du = b_arr.shape
+    if a_arr.shape != (dz, dz):
+        raise ValueError(f"KPM2 a shape {a_arr.shape} != ({dz}, {dz})")
+    expected_g = (du, dz, dz) if rank == 0 else (du, 2, dz, rank)
+    if g_arr.shape != expected_g and g_arr.size != int(np.prod(expected_g)):
+        raise ValueError(f"KPM2 g shape {g_arr.shape} != {expected_g}")
     scope_bytes = scope_id.encode("utf-8")
     hdr = bytearray(32)
     struct.pack_into("<4sIIIII", hdr, 0, b"KPM2", SHARD_VERSION, dz, du, rank, len(scope_bytes))
     with open(path, "wb") as f:
         f.write(hdr)
         _write_aligned(f, scope_bytes)
-        _write_aligned(f, np.asarray(a, dtype="<f4").tobytes())
-        _write_aligned(f, np.asarray(b, dtype="<f4").tobytes())
-        _write_aligned(f, np.asarray(g_tensor, dtype="<f4").tobytes())
+        _write_aligned(f, a_arr.tobytes())
+        _write_aligned(f, b_arr.tobytes())
+        _write_aligned(f, g_arr.tobytes())
+
+
+def read_kpm2(path: Path) -> Tuple[str, int, np.ndarray, np.ndarray, np.ndarray]:
+    with open(path, "rb") as f:
+        hdr = f.read(32)
+        if hdr[:4] != b"KPM2":
+            raise ValueError(f"invalid KPM2 magic in {path}")
+        ver, dz, du, rank, scope_len = struct.unpack("<IIIII", hdr[4:24])
+        if ver != SHARD_VERSION:
+            raise ValueError(f"unsupported KPM2 version {ver}")
+        scope_id = _read_aligned(f, scope_len).decode("utf-8")
+        a = np.frombuffer(_read_aligned(f, dz * dz * 4), dtype="<f4").reshape(dz, dz).copy()
+        b = np.frombuffer(_read_aligned(f, dz * du * 4), dtype="<f4").reshape(dz, du).copy()
+        g_cnt = du * dz * dz if rank == 0 else du * 2 * dz * rank
+        g_shape = (du, dz, dz) if rank == 0 else (du, 2, dz, rank)
+        g = np.frombuffer(_read_aligned(f, g_cnt * 4), dtype="<f4").reshape(g_shape).copy()
+    return scope_id, rank, a, b, g
+
+
+def write_gdg2(path: Path, rec: Gdg2Record) -> None:
+    n = len(rec.raw_rms_f32)
+    hdr = bytearray(64)
+    struct.pack_into(
+        "<4sIQQBBHHIII",
+        hdr,
+        0,
+        b"GDG2",
+        SHARD_VERSION,
+        rec.doc_id_hash,
+        rec.vision_plan_hash,
+        rec.domain_tag,
+        rec.tap_dtype,
+        rec.grid_h,
+        rec.grid_w,
+        rec.orig_w,
+        rec.orig_h,
+        n,
+    )
+    with open(path, "wb") as f:
+        f.write(hdr)
+        _write_aligned(f, np.asarray(rec.raw_rms_f32, dtype="<f4").tobytes())
+        _write_aligned(f, rec.u_tap_q8_0)
+        _write_aligned(f, np.asarray(rec.legibility_verdict, dtype=np.uint8).tobytes())
+        _write_aligned(f, np.asarray(rec.y_global_768_bf16, dtype="<u2").tobytes())
+
+
+def write_gdr1(path: Path, rec: Gdr1Record) -> None:
+    hdr = bytearray(32)
+    struct.pack_into("<4sIQH", hdr, 0, b"GDR1", SHARD_VERSION, rec.doc_id_hash, len(rec.crops))
+    body = bytearray()
+    for c in rec.crops:
+        body.extend(struct.pack("<IIIIB3x", *c.bbox_px, c.role_kind))
+        body.extend(np.asarray(c.y_crop_768_bf16, dtype="<u2").tobytes())
+        body.extend(struct.pack("<I", c.pos_phrase_id))
+        body.extend(struct.pack("<IIII", *c.hard_neg_phrase_ids))
+        body.extend(struct.pack("<BBBB", *c.neg_kinds))
+    with open(path, "wb") as f:
+        f.write(hdr)
+        _write_aligned(f, bytes(body))
+
+
+def write_gdt1(path: Path, dim: int, entries: List[Gdt1Entry]) -> None:
+    hdr = bytearray(32)
+    struct.pack_into("<4sIIH", hdr, 0, b"GDT1", SHARD_VERSION, len(entries), dim)
+    body = bytearray()
+    for e in entries:
+        body.extend(struct.pack("<BBHfQ", e.role_id, e.mode_group, 0, float(e.bank_cohesion_f32), e.key_hash))
+        body.extend(np.asarray(e.vec_f32, dtype="<f4").tobytes())
+    with open(path, "wb") as f:
+        f.write(hdr)
+        _write_aligned(f, bytes(body))
