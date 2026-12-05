@@ -67,6 +67,28 @@ export function nextStage(current: Stage, event: StageEvent, opts: { ready?: boo
 	}
 }
 
+export interface GuardedStage {
+	stage: Stage
+	held: boolean
+	armed: boolean
+}
+
+/** nextStage에 보내지 않은 글 보호를 더한 것 (crates/premium-discount-window/src/stage.rs next_stage_guarded와 같은 규칙) */
+export function nextStageGuarded(
+	current: Stage,
+	event: StageEvent,
+	opts: { ready?: boolean; draftPending?: boolean; armed?: boolean } = {},
+): GuardedStage {
+	const ready = opts.ready ?? true
+	const draftPending = opts.draftPending ?? false
+	const armed = opts.armed ?? false
+	if (current === 2 && draftPending) {
+		if (event === 'collapse') return { stage: 2, held: true, armed: false }
+		if (event === 'escape' && !armed) return { stage: 2, held: true, armed: true }
+	}
+	return { stage: nextStage(current, event, { ready }), held: false, armed: false }
+}
+
 /** 누른 점에서 움직인 거리로 누르기와 끌기를 가른다 */
 export function classifyPointer(dx: number, dy: number, threshold = DRAG_THRESHOLD): 'click' | 'drag' {
 	return Math.hypot(dx, dy) >= threshold ? 'drag' : 'click'

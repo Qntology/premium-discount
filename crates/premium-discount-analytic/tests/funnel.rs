@@ -503,3 +503,28 @@ fn a_screen_reader_peek_and_return_is_not_a_friction_trap() {
     assert_eq!(run(Some(tts), true, false), (WebElementKind::FrictionTrap, 0));
     assert_eq!(run(Some(tts), false, true), (WebElementKind::FrictionTrap, 0));
 }
+
+#[test]
+fn coach_lit_picks_stay_isolated_and_attenuated_by_ghost_followed() {
+    use premium_discount_analytic::funnel::{canonical_of, DebiasedChoiceBook, WebElementKind};
+    use premium_discount_verdict::Params;
+    let page = page_hash("https://app.example/checkout").unwrap();
+    let lit = canonical_of(&page, &button("lit", "빠른 결제"));
+    let alt = canonical_of(&page, &button("alt", "일반 결제"));
+    let mut book = DebiasedChoiceBook::default();
+    for _ in 0..8 {
+        assert!(book.observe_canonical_with_coaching(&page, (&lit, 0), &[(&alt, 1)], true, true));
+    }
+    // Natural choice pool stays unpolluted; coaching pool tracks the lit path with attenuated credit (0.35).
+    assert!(book.diagnose(&lit.stable_key).is_none());
+    let coached = book.diagnose_coaching(&lit.stable_key).expect("coached row");
+    assert_eq!(coached.kind, WebElementKind::GoldenPath);
+    let obs = coached.implicit_obs_with_coaching(&Params::v2(), 1_000, true).unwrap();
+    assert!((obs.credit - premium_discount_verdict::credits::GHOST_FOLLOWED).abs() < 1e-12);
+    // Physical trap veto (-1) is never attenuated even when coached (A1 veto monotonicity).
+    let mut trap_row = coached;
+    trap_row.kind = WebElementKind::FrictionTrap;
+    let trap_obs = trap_row.implicit_obs_with_coaching(&Params::v2(), 1_000, true).unwrap();
+    assert_eq!(trap_obs.sign, -1);
+    assert!((trap_obs.credit - 1.0).abs() < 1e-12);
+}

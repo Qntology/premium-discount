@@ -20,6 +20,7 @@ import {
 	matchesFilter,
 	modelSummary,
 	nextStage,
+	nextStageGuarded,
 	parseStage,
 	pillLine,
 	placeWindow,
@@ -84,6 +85,10 @@ test('단계 옮기기: 알약 → 1, 맨 위 줄 · 펼치기 → 2, Esc는 한
 	// 앱이 시작하지 못했으면 피드가 비어 있으므로 바로 시작 안내(2단계)로 가고, Esc는 알약으로
 	assert.equal(nextStage(0, 'pill', { ready: false }), 2)
 	assert.equal(nextStage(2, 'escape', { ready: false }), 0)
+	// 보내지 않은 글 보호 (nextStageGuarded)
+	assert.deepEqual(nextStageGuarded(2, 'collapse', { draftPending: true }), { stage: 2, held: true, armed: false })
+	assert.deepEqual(nextStageGuarded(2, 'escape', { draftPending: true, armed: false }), { stage: 2, held: true, armed: true })
+	assert.deepEqual(nextStageGuarded(2, 'escape', { draftPending: true, armed: true }), { stage: 1, held: false, armed: false })
 })
 
 test('5px 전에 떼면 누르기, 넘으면 끌기', () => {

@@ -77,6 +77,11 @@ impl ConversionComparison {
         rate(self.sessions, self.converted)
     }
 
+    /// True when both windows satisfy `MIN_FUNNEL_SESSIONS`, authorizing assertive conversion phrases.
+    pub fn confidence_sufficient(&self) -> bool {
+        self.confidence.is_sufficient()
+    }
+
     /// 비교 창의 전환율 (0 ~ 1)
     pub fn prev_rate(&self) -> Option<f64> {
         rate(self.prev_sessions, self.prev_converted)
@@ -92,6 +97,33 @@ impl ConversionComparison {
                 format!("표본 부족: 세션 {sessions}건 (최소 {min_required}건)이라 전환율 변화는 판단하지 않습니다 ({})", self.window.label)
             }
             _ => format!("전환율을 견줄 세션이 없습니다 ({})", self.window.label),
+        }
+    }
+}
+
+/// Structured operator brief entry carrying explicit `confidence_sufficient` gating so low-sample
+/// periods never emit assertive recommendation labels or directional percentages.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AnalyticBrief {
+    pub metric_line: String,
+    pub confidence_sufficient: bool,
+    pub sessions: u32,
+    pub min_required: u32,
+    pub delta_pct_pt: Option<f64>,
+}
+
+impl AnalyticBrief {
+    pub fn from_comparison(c: &ConversionComparison) -> Self {
+        let confidence_sufficient = c.confidence_sufficient();
+        AnalyticBrief {
+            metric_line: c.line(),
+            confidence_sufficient,
+            sessions: match c.confidence {
+                ReportConfidence::InsufficientSample { sessions, .. } => sessions,
+                ReportConfidence::Sufficient { sessions, prev_sessions } => prev_sessions.map_or(sessions, |p| p.min(sessions)),
+            },
+            min_required: MIN_FUNNEL_SESSIONS,
+            delta_pct_pt: if confidence_sufficient { c.delta_pct_pt } else { None },
         }
     }
 }
@@ -130,5 +162,8 @@ mod tests {
         let empty = ConversionComparison::new(window(), (0, 0), (0, 0));
         assert_eq!(empty.delta_pct_pt, None);
         assert!(empty.line().starts_with("표본 부족"));
+        let brief = AnalyticBrief::from_comparison(&empty);
+        assert!(!brief.confidence_sufficient);
+        assert_eq!(brief.delta_pct_pt, None);
     }
 }

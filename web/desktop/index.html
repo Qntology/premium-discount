@@ -40,6 +40,7 @@
       <h1>premium.discount</h1>
       <div class="top-right">
         <p id="net" class="net" hidden></p>
+        <button type="button" id="coachToggle" class="icon-btn" aria-pressed="false" aria-label="코치마크 및 감수 HUD 열기 (Alt+Space)" title="코치마크 · 감수 HUD (Alt+Space)">✦</button>
         <button type="button" id="collapse2" class="icon-btn only-overlay" aria-label="알약으로 접기" title="접기 (Esc는 한 단계)">—</button>
         <button type="button" id="closeApp" class="icon-btn only-overlay" aria-label="앱 끄기" title="앱 끄기">✕</button>
       </div>
@@ -147,9 +148,40 @@
               <pre id="draftOut" class="draft-out" hidden></pre>
             </div>
           </section>
+          <section aria-labelledby="h-coach">
+            <h3 id="h-coach">코치마크 · 접근성 감수 HUD</h3>
+            <div class="coach-controls">
+              <label class="chip chip-cc"><input id="coachPlaneB" type="checkbox"> <span>Plane B 감수 레일</span></label>
+              <label class="chip chip-cc"><input id="coachCvd" type="checkbox"> <span>색각 안전 팔레트 (ΔE≥30.7)</span></label>
+              <label class="chip chip-cc"><input id="coachPrivacyLock" type="checkbox"> <span>WDA 캡처 차단 · Zero-Log</span></label>
+            </div>
+            <p id="coachSummary" class="muted small">Alt+Space: 코치마크 · F12/Shift+Space: 즉시 반사 암전 (16.6ms)</p>
+          </section>
         </div>
       </details>
     </main>
+  </div>
+</div>
+
+<div id="coachOverlay" class="cm-host" hidden>
+  <div id="coachScrim" class="cm-scrim" aria-hidden="true"></div>
+  <svg id="coachSvg" class="cm-svg" aria-hidden="true"></svg>
+  <div id="coachPopover" class="cm-popover" popover="manual" role="dialog" aria-labelledby="coachTitle">
+    <div class="row head">
+      <h2 id="coachTitle">단계 안내</h2>
+      <span id="coachBadge" class="pill">● 중립</span>
+    </div>
+    <p id="coachBody" class="cm-body"></p>
+    <p id="coachIllusion" class="small muted" hidden></p>
+    <input id="coachFilterInput" class="cm-filter" type="search" placeholder="Plane B 12언어 극성 질의 (예: not checkout)" aria-label="Plane B 질의" hidden>
+    <ul id="coachRailList" class="cm-rails" hidden></ul>
+    <div class="row">
+      <button type="button" id="coachQuit" class="link">그만보기</button>
+      <div class="cm-nav">
+        <button type="button" id="coachPrev">이전</button>
+        <button type="button" id="coachNext" class="primary">다음</button>
+      </div>
+    </div>
   </div>
 </div>
 

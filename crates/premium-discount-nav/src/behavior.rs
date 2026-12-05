@@ -576,6 +576,10 @@ pub struct LiveEpisodeWindow {
     waiting: bool,
     /// 지금의 기다림이 시작된 시각 ([`LiveEpisodeWindow::stalled_wait_ms`])
     wait_since_ms: Option<i64>,
+    /// 단발 탐색(Quick Peek) 진행 중: 탐색 시계를 멈추고 `Searched` 마찰로 과금하지 않는다 (`A2.probe_exempt`)
+    quick_peeking: bool,
+    /// 이 에피소드에서 발생한 Quick Peek 등 탐색 투자 건수 (`probe_spans`)
+    probe_spans: u32,
 }
 
 impl LiveEpisodeWindow {
@@ -605,7 +609,7 @@ impl LiveEpisodeWindow {
         if self.locked {
             return;
         }
-        if self.waiting {
+        if self.waiting || self.quick_peeking {
             self.last_pointer_active_ms = self.last_pointer_active_ms.max(now_ms);
             return;
         }
@@ -666,6 +670,31 @@ impl LiveEpisodeWindow {
             self.wait_since_ms = Some(now_ms);
         }
         self.waiting = true;
+    }
+
+    /// 단발 Quick Peek 탐색 시작: 에피소드의 탐색 시계(`Searched`)를 멈추고 `probe_spans` 를 1 늘린다 (`A2.probe_exempt`).
+    pub fn begin_quick_peek(&mut self, now_ms: i64) {
+        self.note_activity(now_ms);
+        if !self.quick_peeking {
+            self.quick_peeking = true;
+            self.probe_spans = self.probe_spans.saturating_add(1);
+        }
+    }
+
+    /// Quick Peek 탐색 종료: 이때부터 본 탐색 시계가 재개된다 (Quick Peek 중 경과 시간은 탐색 마찰에서 제외).
+    pub fn end_quick_peek(&mut self, now_ms: i64) {
+        if self.quick_peeking {
+            self.quick_peeking = false;
+            self.last_pointer_active_ms = self.last_pointer_active_ms.max(now_ms);
+        }
+    }
+
+    pub fn quick_peeking(&self) -> bool {
+        self.quick_peeking
+    }
+
+    pub fn probe_spans(&self) -> u32 {
+        self.probe_spans
     }
 
     /// 기다림이 끝났다: 이때부터 탐색 시계가 다시 간다 (기다린 시간은 넣지 않는다)
@@ -777,6 +806,8 @@ impl LiveEpisodeWindow {
         self.search_ms = 0;
         self.waiting = false;
         self.wait_since_ms = None;
+        self.quick_peeking = false;
+        self.probe_spans = 0;
         // 잠금 중에 시작한 에피소드도 잠금을 걸친다
         self.tainted = self.locked;
     }
@@ -803,6 +834,34 @@ pub const READING_MS_PER_CHAR: u32 = 120;
 /// 화면 가시 텍스트 글자 수(`visible_chars`)에 비례한 독해 면책 시간(ms, 최대 120초).
 pub fn reading_grace_ms(visible_chars: usize) -> u32 {
     (visible_chars as u64).saturating_mul(u64::from(READING_MS_PER_CHAR)).min(120_000) as u32
+}
+
+/// Structured reading grace budget combining `PEEK_RETURN_MAX_MS` (`8_000 ms`) with TTS / visual reading allowance.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReadingGrace {
+    pub visible_chars: usize,
+    pub tts_budget_ms: u32,
+    pub base_peek_ms: u32,
+}
+
+impl ReadingGrace {
+    pub fn new(visible_chars: usize, tts_budget_ms: u32) -> Self {
+        ReadingGrace {
+            visible_chars,
+            tts_budget_ms,
+            base_peek_ms: PEEK_RETURN_MAX_MS as u32,
+        }
+    }
+
+    /// Maximum dwell time allowed for benign peek-and-return without fatigue/abandonment charge.
+    pub fn dwell_limit_ms(&self) -> u32 {
+        let visual_grace = reading_grace_ms(self.visible_chars);
+        self.base_peek_ms.saturating_add(visual_grace.max(self.tts_budget_ms))
+    }
+
+    pub fn is_benign_dwell(&self, dwell_ms: u32) -> bool {
+        dwell_ms <= self.dwell_limit_ms()
+    }
 }
 
 /// Phase 4 Part 3: 화면·장면 전환 직후 1-Hop 역추적 관찰 창(8초)과 감쇠 계수(0.85).
@@ -876,12 +935,39 @@ impl UniversalChoiceEntry {
 pub struct UniversalChoiceBook {
     pub entries: BTreeMap<String, UniversalChoiceEntry>,
     pub post_baseline: Welford,
+    /// Isolated pool for picks observed while a coachmark/ghost halo was lit (`sds_audit` Invariant 8:
+    /// no mixing between organic picks and coachmark-induced picks).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub coach_entries: BTreeMap<String, UniversalChoiceEntry>,
 }
 
 impl UniversalChoiceBook {
+    /// Gaed/coaching-safe pick recorder: when `coach_lit == true`, routes into the isolated `coach_entries`
+    /// pool rather than polluting organic `entries` (`self-fulfilling loop` prevention).
+    pub fn observe_pick_with_coaching(&mut self, chosen: &str, visible_keys: &[&str], vertical_list: bool, coach_lit: bool) -> bool {
+        if coach_lit {
+            return Self::record_into(&mut self.coach_entries, chosen, visible_keys, vertical_list);
+        }
+        Self::record_into(&mut self.entries, chosen, visible_keys, vertical_list)
+    }
+
+    /// Attenuates credit when following a lit coachmark (`GHOST_FOLLOWED = 0.35`) vs organic `SELF_DISCOVERED = 1.0`.
+    pub fn effective_credit(&self, coach_lit: bool) -> f64 {
+        premium_discount_verdict::credits::shortcut(coach_lit)
+    }
+
+    /// Classifies only the coaching-assisted pool (`coach_entries`), separated from organic discovery.
+    pub fn classify_coaching_pool(&self, key: &str) -> UniversalChoiceKind {
+        Self::classify_map(&self.coach_entries, &self.post_baseline, key)
+    }
+
     /// 가시 후보 풀(`visible_keys`, 최대 16개)에서 `chosen` 을 선택했다.
     /// `vertical_list` 면 `(k + 1)^-0.35` 위치 감쇠 사전분포, 가로 탭·인게임 갈림길이면 균등 `1/n` 사전분포를 쓴다.
     pub fn observe_pick(&mut self, chosen: &str, visible_keys: &[&str], vertical_list: bool) -> bool {
+        Self::record_into(&mut self.entries, chosen, visible_keys, vertical_list)
+    }
+
+    fn record_into(map: &mut BTreeMap<String, UniversalChoiceEntry>, chosen: &str, visible_keys: &[&str], vertical_list: bool) -> bool {
         let mut pool: Vec<&str> = Vec::with_capacity(visible_keys.len().min(16) + 1);
         for &k in visible_keys.iter().take(16) {
             if !pool.contains(&k) {
@@ -900,7 +986,7 @@ impl UniversalChoiceBook {
         let wsum: f64 = weights.iter().sum::<f64>().max(1e-9);
         for (&key, w) in pool.iter().zip(&weights) {
             let p = *w / wsum;
-            let e = self.entries.entry(key.to_string()).or_default();
+            let e = map.entry(key.to_string()).or_default();
             e.exposures += 1;
             e.expected += p;
             e.variance += p * (1.0 - p);
@@ -936,12 +1022,16 @@ impl UniversalChoiceBook {
 
     /// 선택 선호도와 1-Hop 인과 마찰 거부권을 결합해 [`UniversalChoiceKind`] 를 판정한다.
     pub fn classify(&self, key: &str) -> UniversalChoiceKind {
-        let Some(e) = self.entries.get(key) else {
+        Self::classify_map(&self.entries, &self.post_baseline, key)
+    }
+
+    fn classify_map(entries: &BTreeMap<String, UniversalChoiceEntry>, post_baseline: &Welford, key: &str) -> UniversalChoiceKind {
+        let Some(e) = entries.get(key) else {
             return UniversalChoiceKind::UnratedCold;
         };
         let mean_f = e.mean_post_friction();
-        let post_z = if self.post_baseline.n >= 3 {
-            Some((mean_f - self.post_baseline.mean) / (self.post_baseline.population_sd() + 0.25))
+        let post_z = if post_baseline.n >= 3 {
+            Some((mean_f - post_baseline.mean) / (post_baseline.population_sd() + 0.25))
         } else {
             None
         };
@@ -1537,5 +1627,23 @@ mod tests {
         let calm = win.peek_with_reading_grace(&baselines, 16_000, 0, 200, &p);
         assert!(raw.effective_friction > calm.effective_friction);
         assert_eq!(calm.stage, FrictionAlertStage::Calm);
+
+        // Quick Peek calls increment probe_spans and freeze search_ms without charging Searched delay.
+        let mut peek_win = LiveEpisodeWindow::new("app.exe", "0xpage2", 0);
+        peek_win.begin_quick_peek(1_000);
+        peek_win.note_activity(12_000);
+        peek_win.end_quick_peek(12_000);
+        assert_eq!(peek_win.probe_spans(), 1);
+        assert_eq!(peek_win.active_unacted_search_ms(), 1_000);
+        assert!(ReadingGrace::new(100, 0).is_benign_dwell(15_000));
+
+        // Coach-lit picks stay isolated in `coach_entries` and attenuate credit to GHOST_FOLLOWED (0.35).
+        let mut cb = UniversalChoiceBook::default();
+        for _ in 0..8 {
+            assert!(cb.observe_pick_with_coaching("btn_lit", &["btn_lit", "btn_other"], false, true));
+        }
+        assert_eq!(cb.classify("btn_lit"), UniversalChoiceKind::UnratedCold);
+        assert_eq!(cb.classify_coaching_pool("btn_lit"), UniversalChoiceKind::GoldenPath);
+        assert!((cb.effective_credit(true) - 0.35).abs() < 1e-12);
     }
 }

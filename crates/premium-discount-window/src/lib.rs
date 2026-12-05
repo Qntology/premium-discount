@@ -37,8 +37,8 @@ pub mod surface;
 
 pub use dock::{dock_clear_of, dock_step, ease_out_cubic, DOCK_DURATION};
 pub use identify::{
-    exclude_self, foreground_window, visible_windows_intersecting, window_at, VisibleWindowEntry,
-    WindowInfo,
+    apply_display_affinity, apply_noactivate_ex_style, exclude_self, foreground_window,
+    visible_windows_intersecting, window_at, VisibleWindowEntry, WindowInfo,
 };
 pub use layer::{
     alpha_u8, ex_style, frame_interval, Activity, LayerFlags, HOVER_ALPHA, HOVER_OPACITY,

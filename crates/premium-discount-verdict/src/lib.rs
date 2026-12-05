@@ -483,6 +483,18 @@ impl Default for AdaptiveHalfLifeCfg {
     }
 }
 
+impl AdaptiveHalfLifeCfg {
+    /// Live local coaching preset matching `sds::stats` (`trigger |z| >= 1.5`, `gamma = 1.2`, `min 2 days`).
+    pub const fn live_coaching() -> Self {
+        AdaptiveHalfLifeCfg {
+            drift_z_trigger: 1.5,
+            drift_gamma: 1.2,
+            min_drift_half_life_ms: 2.0 * DAY_MS,
+            max_dormant_half_life_ms: 45.0 * DAY_MS,
+        }
+    }
+}
+
 /// 트래픽 · 드리프트에 맞춘 유효 반감기 `H_eff`.
 ///
 /// 계약 경로(`verdict_v1` · `v2`)는 트랙의 `half_life_ms` 를 그대로 쓰고, 서버 nav_verdicts 스윕과 로컬 코칭이 골라 부른다.
@@ -724,5 +736,8 @@ mod tests {
         assert_eq!(effective_half_life_ms(h, None, -3.0, &cfg), 45.0 * day);
         // 계약 트랙의 반감기는 그대로다 (계약 경로는 이 함수를 부르지 않는다)
         assert_eq!(Params::v2().track(NAV).unwrap().half_life_ms, h);
+        let lc = AdaptiveHalfLifeCfg::live_coaching();
+        assert!((lc.drift_z_trigger - 1.5).abs() < 1e-12 && (lc.drift_gamma - 1.2).abs() < 1e-12);
+        assert!((effective_half_life_ms(h, Some(-2.5), 1.0, &lc) - h / 2.2).abs() < 1e-6);
     }
 }

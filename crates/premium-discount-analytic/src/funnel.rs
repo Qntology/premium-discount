@@ -606,6 +606,10 @@ const MIN_VARIANCE: f64 = 1e-6;
 /// 가로 묶음으로 보는 role (위치 감쇠를 쓰지 않는다)
 const HORIZONTAL_ROLES: [&str; 5] = ["tab", "radio", "menuitemradio", "option", "switch"];
 
+fn default_coach_follow_weight() -> f64 {
+    premium_discount_verdict::credits::GHOST_FOLLOWED
+}
+
 /// 위치 편향 · 가시 경쟁 풀 보정과 교차 판정의 매개변수
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DebiasConfig {
@@ -629,6 +633,9 @@ pub struct DebiasConfig {
     pub gem_friction_z: f64,
     /// 고른 뒤 마찰 z 의 기준선(같은 페이지 다른 선택, 모자라면 사이트) 표본 하한
     pub min_peer_windows: u64,
+    /// 코치마크 점등 상태에서 발생한 선택의 credit 감쇠 계수 (`GHOST_FOLLOWED = 0.35`)
+    #[serde(default = "default_coach_follow_weight")]
+    pub coach_follow_weight: f64,
 }
 
 impl Default for DebiasConfig {
@@ -644,6 +651,7 @@ impl Default for DebiasConfig {
             trap_abandon_rate: 0.5,
             gem_friction_z: -1.0,
             min_peer_windows: 3,
+            coach_follow_weight: default_coach_follow_weight(),
         }
     }
 }
@@ -741,8 +749,19 @@ pub struct DiagnosedChoiceRow {
 impl DiagnosedChoiceRow {
     /// PD-Verdict web 트랙에 넣을 implicit 관측 (가중치는 레시피의 implicit 값, v2 는 0.3). 관측을 내지 않는 갈래는 None
     pub fn implicit_obs(&self, params: &Params, at_ms: i64) -> Option<Obs> {
+        self.implicit_obs_with_coaching(params, at_ms, false)
+    }
+
+    /// 코치마크 점등 중 유도로 고른 선택이면 positive 관측의 credit 을 [`GHOST_FOLLOWED`] (`0.35`) 로 감쇠한다.
+    /// 반대로 마찰 함정(`FrictionTrap`, sign = -1)은 감쇠 없이 물리 거부권 그대로 유지한다 (`A1`).
+    pub fn implicit_obs_with_coaching(&self, params: &Params, at_ms: i64, coach_followed: bool) -> Option<Obs> {
         let sign = self.kind.implicit_sign()?;
-        Some(Obs { kind: IMPLICIT.to_string(), sign, weight: params.weight(IMPLICIT), credit: 1.0, at_ms })
+        let credit = if coach_followed && sign > 0 {
+            premium_discount_verdict::credits::GHOST_FOLLOWED
+        } else {
+            1.0
+        };
+        Some(Obs { kind: IMPLICIT.to_string(), sign, weight: params.weight(IMPLICIT), credit, at_ms })
     }
 }
 
@@ -811,6 +830,9 @@ pub struct DebiasedChoiceBook {
     pub config: DebiasConfig,
     /// stable_key → 포아송-이항 누적 (뽑힌 수, 노출, 기댓값 Σp, 분산 Σp(1−p))
     pub items: BTreeMap<String, ChoiceTally>,
+    /// 코치마크 점등 상태에서 고른 사건의 분리된 보조 풀 (`sds_audit` 제8불변식: 비코칭 자연 선택 풀과 혼합 금지)
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub coach_items: BTreeMap<String, ChoiceTally>,
     /// 슬롯(목록 안 순번, 0부터) → 기록. 세로 목록만 (사이트 경험 기저율)
     pub slot_priors: BTreeMap<u32, SlotStat>,
     /// stable_key → 슬롯 → 그 키의 몫. 슬롯 기저율을 볼 때 지금 견주는 후보들의 몫은 뺀다([`DebiasedChoiceBook::slot_weights`])
@@ -865,6 +887,12 @@ impl DebiasedChoiceBook {
     /// 상한보다 많으면(예전 사건의 무한 스크롤 수집본) 고른 것의 순번 ±(상한/2) 안에서 가까운 순으로 상한까지만 후보로 본다
     /// (보이지 않았을 아래쪽 카드에 거짓 외면을 쌓지 않는다). 후보가 둘보다 적으면 세지 않는다(false)
     pub fn observe_canonical(&mut self, page_hash: &str, chosen: (&CanonicalChoice, u32), visible_peers: &[(&CanonicalChoice, u32)], horizontal_menu: bool) -> bool {
+        self.observe_canonical_with_coaching(page_hash, chosen, visible_peers, horizontal_menu, false)
+    }
+
+    /// 코치마크 점등 상태(`coach_lit`)를 분리 기록하는 선택 누적:
+    /// `coach_lit == true` 이면 자연 선택 풀(`self.items` · `slot_priors`)을 오염시키지 않고 `self.coach_items` 에만 쌓는다.
+    pub fn observe_canonical_with_coaching(&mut self, page_hash: &str, chosen: (&CanonicalChoice, u32), visible_peers: &[(&CanonicalChoice, u32)], horizontal_menu: bool, coach_lit: bool) -> bool {
         let (picked, picked_slot) = chosen;
         let mut pool: Vec<(&CanonicalChoice, u32)> = vec![(picked, picked_slot)];
         for (c, s) in visible_peers {
@@ -895,14 +923,15 @@ impl DebiasedChoiceBook {
         for (i, (c, slot)) in pool.iter().enumerate() {
             let p = weights[i] / sum;
             let hit = u32::from(i == 0);
-            let t = self.items.entry(c.stable_key.clone()).or_default();
+            let target_map = if coach_lit { &mut self.coach_items } else { &mut self.items };
+            let t = target_map.entry(c.stable_key.clone()).or_default();
             t.exposures += 1;
             t.picks += hit;
             t.expected += p;
             t.variance += p * (1.0 - p);
             self.labels.entry(c.stable_key.clone()).or_insert_with(|| c.display_label.clone());
             self.pages.entry(c.stable_key.clone()).or_insert_with(|| page_hash.to_string());
-            if !horizontal_menu {
+            if !coach_lit && !horizontal_menu {
                 let p0 = priors[i] / prior_sum;
                 for s in [self.slot_priors.entry(*slot).or_default(), self.slot_by_key.entry(c.stable_key.clone()).or_default().entry(*slot).or_default()] {
                     s.exposures += 1;
@@ -964,7 +993,16 @@ impl DebiasedChoiceBook {
 
     /// 후보 하나의 교차 진단 (마찰 거부권 포함). 본 적 없는 키는 None
     pub fn diagnose(&self, stable_key: &str) -> Option<DiagnosedChoiceRow> {
-        let t = self.items.get(stable_key)?;
+        self.diagnose_in(&self.items, stable_key)
+    }
+
+    /// 코치마크 보조 풀(`coach_items`)의 교차 진단 (통과율 · 사후 마찰 검증 전용)
+    pub fn diagnose_coaching(&self, stable_key: &str) -> Option<DiagnosedChoiceRow> {
+        self.diagnose_in(&self.coach_items, stable_key)
+    }
+
+    fn diagnose_in(&self, map: &BTreeMap<String, ChoiceTally>, stable_key: &str) -> Option<DiagnosedChoiceRow> {
+        let t = map.get(stable_key)?;
         let post = self.post_friction.get(stable_key).copied().filter(|w| w.n > 0);
         let post_z = post.map(|w| w.mean);
         let outcome = self.outcomes.get(stable_key).copied().unwrap_or_default();

@@ -20,6 +20,21 @@ import { openLocalDb, type DexieLike } from './localdb.ts'
 import { openExternal, pickInvoke } from './transport.ts'
 import { renderQr } from './qr.ts'
 import {
+	clampCutoutWithGuardFence,
+	illusionBadgeText,
+	presentBadge,
+	rectilinearUnionEvenOddPath,
+	resolvePopoverMountHost,
+	solveBoundaryRails,
+	solveRingOptics,
+	surfaceRenderPolicy,
+	type CoachPlane,
+	type CoachSurfaceKind,
+	type PaletteMode,
+	type PrivacyMode,
+	type RailAnchor,
+} from './coachmark.ts'
+import {
 	FILTER_CHIPS,
 	STAGE_SIZE,
 	classifyPointer,
@@ -33,6 +48,7 @@ import {
 	matchesFilter,
 	modelSummary,
 	nextStage,
+	nextStageGuarded,
 	parseStage,
 	pillLine,
 	placeWindow,
@@ -242,8 +258,16 @@ function setStage(next: Stage) {
 	windowQueue = windowQueue.then(() => fitWindow(stage))
 }
 
+let escArmed = false
 function go(event: StageEvent) {
-	setStage(nextStage(stage, event, { ready: appReady }))
+	const draftPending = (stage === 2 && Boolean(textInput.value.trim())) || (stage === 1 && Boolean(quickText.value.trim()))
+	const next = nextStageGuarded(stage, event, { ready: appReady, draftPending, armed: escArmed })
+	escArmed = next.armed
+	if (next.held) {
+		showNotice(noticeEl, { tone: 'warn', title: '작성 중인 글이 있습니다', detail: 'Esc를 한 번 더 누르면 닫습니다.', keepText: true })
+		return
+	}
+	setStage(next.stage)
 }
 
 async function fitWindow(to: Stage) {
@@ -881,9 +905,24 @@ $('loginClose').addEventListener('click', closeLogin)
 loginRetry.addEventListener('click', () => void beginLogin())
 copyAddr.addEventListener('click', () => void copyAddress())
 loginModal.addEventListener('click', (ev) => ev.target === loginModal && closeLogin()) // 바깥을 누르면 닫는다
-// Esc: 로그인 창이 열려 있으면 그것만 닫고, 아니면 한 단계 접는다 (2 → 1 → 0)
+// P0 (F12 / Shift+Space 즉각 반사 암전) > P1 (IME 조합 중 보호) > P2 (Esc 닫기 · 호출 버튼 초점 복귀)
 window.addEventListener('keydown', (ev) => {
+	if (ev.key === 'F12' || (ev.shiftKey && ev.code === 'Space')) {
+		if (coachActive) {
+			ev.preventDefault()
+			coachPrivacyLock('reflex_hotkey')
+			return
+		}
+	}
+	if (ev.altKey && ev.code === 'Space') {
+		ev.preventDefault()
+		if (stage < 2) setStage(2)
+		toggleCoachmark()
+		return
+	}
+	if (ev.isComposing || ev.keyCode === 229) return
 	if (ev.key !== 'Escape') return
+	if (!coachOverlay.hidden) return closeCoachmark(true)
 	if (!loginModal.hidden) return closeLogin()
 	if (mode === 'overlay') go('escape')
 })
@@ -1116,4 +1155,231 @@ $('filterGet').addEventListener('click', async () => {
 	}
 	void refreshFilter()
 })
+
+// ---- 코치마크 v2.1 오버레이 (Plane A 주행 · Plane B 감수 레일 · Top-Layer 포털링 · WDA/NoActivate) ----
+const coachOverlay = $('coachOverlay')
+const coachScrim = $('coachScrim')
+const coachSvg = document.getElementById('coachSvg') as unknown as SVGSVGElement
+const coachPopover = $('coachPopover')
+const coachTitle = $('coachTitle')
+const coachBadge = $('coachBadge')
+const coachBody = $('coachBody')
+const coachIllusion = $('coachIllusion')
+const coachFilterInput = $<HTMLInputElement>('coachFilterInput')
+const coachRailList = $('coachRailList')
+const coachToggleBtn = $<HTMLButtonElement>('coachToggle')
+const coachPlaneBCheck = $<HTMLInputElement>('coachPlaneB')
+const coachCvdCheck = $<HTMLInputElement>('coachCvd')
+const coachPrivacyCheck = $<HTMLInputElement>('coachPrivacyLock')
+const coachPrevBtn = $<HTMLButtonElement>('coachPrev')
+const coachNextBtn = $<HTMLButtonElement>('coachNext')
+
+let coachActive = false
+let coachStepIdx = 0
+let coachReturnFocus: HTMLElement | null = null
+
+function collectCoachTargets(): RailAnchor[] {
+	const vw = Math.max(360, window.innerWidth)
+	const vh = Math.max(260, window.innerHeight)
+	const candidates: { el: HTMLElement; id: number; title: string; detail: string; badge: RailAnchor['badge']; tier: RailAnchor['tier']; advanceOn?: boolean }[] = [
+		{ el: queryInput, id: 1, title: '1. 문장 검색', detail: '찾고 싶은 평가나 도메인 경험을 문장으로 입력하세요.', badge: 'peek_and_return', tier: 'premium' },
+		{ el: chipsEl, id: 2, title: '2. 등급 걸러 보기', detail: '추천(★), 주의/함정(▲), 검수 대기를 한 번에 추립니다.', badge: 'skill_polarized', tier: 'premium', advanceOn: true },
+		{ el: composeBox, id: 3, title: '3. 평가 작성', detail: '선택한 도메인 경험과 마찰 여부를 직접 기록하세요.', badge: 'self_healed_anchor', tier: 'neutral' },
+		{ el: listEl, id: 4, title: '4. 내 평가 원장', detail: '서버 판정(premium/discount)과 사유가 실시간 동기화됩니다.', badge: 'none', tier: 'premium' },
+	]
+	const out: RailAnchor[] = []
+	for (const c of candidates) {
+		const r = c.el.getBoundingClientRect()
+		const vis = r.width > 4 && r.height > 4 && r.bottom > 0 && r.top < vh && r.right > 0 && r.left < vw ? 1 : 0.2
+		out.push({
+			id: c.id,
+			cx: Math.max(12, Math.min(vw - 12, r.left + r.width * 0.5)),
+			cy: Math.max(12, Math.min(vh - 12, r.top + r.height * 0.5)),
+			title: c.title,
+			detail: c.detail,
+			badge: c.badge,
+			tier: c.tier,
+			confidenceSufficient: rowsCache.length >= 1,
+			visibleRatio: vis,
+			advanceOn: c.advanceOn,
+		})
+	}
+	return out
+}
+
+function renderCoachmark() {
+	if (!coachActive) return
+	const surface: CoachSurfaceKind = mode === 'overlay' ? 'desktop_transparent' : 'web_shadow_top_layer'
+	const plane: CoachPlane = coachPlaneBCheck.checked ? 'plane_b' : 'plane_a'
+	const palette: PaletteMode = coachCvdCheck.checked ? 'cvd_safe' : 'base_dark'
+	const privacy: PrivacyMode = coachPrivacyCheck.checked ? 'incognito_zero_log' : 'clear'
+	const policy = surfaceRenderPolicy(surface, Boolean(document.querySelector('dialog[open]:modal')))
+	const vw = Math.max(360, window.innerWidth)
+	const vh = Math.max(260, window.innerHeight)
+
+	const mountHost = resolvePopoverMountHost(document)
+	if (coachPopover.parentNode !== (mountHost === document.body ? coachOverlay : mountHost)) {
+		;(mountHost === document.body ? coachOverlay : mountHost).appendChild(coachPopover)
+	}
+	if (typeof (coachPopover as unknown as { showPopover?: () => void }).showPopover === 'function') {
+		try {
+			;(coachPopover as unknown as { showPopover: () => void }).showPopover()
+		} catch {
+			/* ignore in test/headless without popover support */
+		}
+	}
+
+	coachScrim.style.background = policy.scrimRgba
+	coachScrim.style.backdropFilter = policy.applyBackdropBlur && policy.backdropFilterCss ? policy.backdropFilterCss : 'none'
+
+	const anchors = collectCoachTargets()
+	const idx = Math.max(0, Math.min(anchors.length - 1, coachStepIdx))
+	const activeAnchors = plane === 'plane_a' ? [anchors[idx]] : anchors
+	const boxes = activeAnchors.map((a) => {
+		const elTarget = [queryInput, chipsEl, composeBox, listEl][a.id - 1]
+		const rect = elTarget.getBoundingClientRect()
+		return {
+			x: Math.max(8, rect.left),
+			y: Math.max(8, rect.top),
+			w: Math.max(48, rect.width),
+			h: Math.max(28, rect.height),
+		}
+	})
+	const clampedList = boxes.map((b) => clampCutoutWithGuardFence(b, []))
+	const holes = clampedList.map((c) => c.hole)
+	const unionRes = rectilinearUnionEvenOddPath(vw, vh, holes, 6)
+	coachScrim.style.clipPath = `path(evenodd, "${unionRes.pathData}")`
+
+	while (coachSvg.firstChild) coachSvg.removeChild(coachSvg.firstChild)
+	const ns = 'http://www.w3.org/2000/svg'
+	const isDark = window.matchMedia?.('(prefers-color-scheme: dark)').matches || document.documentElement.dataset.theme === 'dark'
+	const optics = solveRingOptics(isDark ? [20, 22, 28] : [244, 245, 248], boxes[0].w, boxes[0].h, 6, false)
+	for (let i = 0; i < holes.length; i++) {
+		const h = holes[i]
+		const outerRing = document.createElementNS(ns, 'rect')
+		outerRing.setAttribute('x', String(h.x))
+		outerRing.setAttribute('y', String(h.y))
+		outerRing.setAttribute('width', String(h.w))
+		outerRing.setAttribute('height', String(h.h))
+		outerRing.setAttribute('rx', '6')
+		outerRing.setAttribute('fill', 'none')
+		outerRing.setAttribute('stroke', '#f4f4f5')
+		outerRing.setAttribute('stroke-width', String(optics.outerPx))
+		const innerRing = document.createElementNS(ns, 'rect')
+		innerRing.setAttribute('x', String(h.x + 1.5))
+		innerRing.setAttribute('y', String(h.y + 1.5))
+		innerRing.setAttribute('width', String(Math.max(0, h.w - 3)))
+		innerRing.setAttribute('height', String(Math.max(0, h.h - 3)))
+		innerRing.setAttribute('rx', '5')
+		innerRing.setAttribute('fill', 'none')
+		innerRing.setAttribute('stroke', '#09090b')
+		innerRing.setAttribute('stroke-width', String(optics.innerPx))
+		coachSvg.appendChild(outerRing)
+		coachSvg.appendChild(innerRing)
+	}
+
+	const cur = anchors[idx]
+	const badge = presentBadge({
+		tier: cur.tier,
+		palette,
+		commitGuard: cur.commitGuard,
+		unavailable: cur.unavailable,
+		confidenceSufficient: cur.confidenceSufficient,
+	})
+	coachTitle.textContent = plane === 'plane_b' ? `Plane B 감수 HUD (${anchors.length}개)` : cur.title
+	coachBadge.textContent = privacy === 'incognito_zero_log' ? '🔒 Zero-Log' : `${badge.glyph} ${badge.label}`
+	coachBadge.style.borderColor = badge.colorHex
+	coachBody.textContent = cur.detail
+	const ill = illusionBadgeText(cur.badge)
+	coachIllusion.hidden = !ill
+	coachIllusion.textContent = ill
+
+	coachPrevBtn.disabled = idx <= 0
+	coachNextBtn.hidden = plane === 'plane_a' && Boolean(cur.advanceOn)
+	coachNextBtn.textContent = idx + 1 >= anchors.length ? '마치기' : '다음'
+
+	const isPlaneB = plane === 'plane_b'
+	coachFilterInput.hidden = !isPlaneB
+	coachRailList.hidden = !isPlaneB
+	if (isPlaneB) {
+		const q = coachFilterInput.value.trim().toLowerCase()
+		const placements = solveBoundaryRails(anchors, vw, vh, 220, 56, 10, 48, 16)
+		const items = placements
+			.filter((p) => !q || p.title.toLowerCase().includes(q) || p.detail.toLowerCase().includes(q))
+			.map((p) => {
+				const li = document.createElement('li')
+				li.textContent = `[${p.side.toUpperCase()} #${p.anchorId}] ${p.title}${p.badgeText ? ` · ${p.badgeText}` : ''}`
+				return li
+			})
+		coachRailList.replaceChildren(...items)
+	}
+
+	if (windowApi()) {
+		void invoke('cmd_coachmark_window_policy', {
+			args: { dormant_noactivate: false, exclude_from_capture: coachPrivacyCheck.checked },
+		}).catch(() => {})
+	}
+}
+
+function openCoachmark() {
+	coachReturnFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null
+	coachActive = true
+	coachOverlay.hidden = false
+	coachToggleBtn.setAttribute('aria-pressed', 'true')
+	renderCoachmark()
+	coachQuitBtnOrFocus()
+}
+
+function coachQuitBtnOrFocus() {
+	const firstBtn = coachPopover.querySelector<HTMLButtonElement>('button:not([hidden])')
+	firstBtn?.focus()
+}
+
+function closeCoachmark(restoreFocus: boolean) {
+	coachActive = false
+	coachOverlay.hidden = true
+	coachToggleBtn.setAttribute('aria-pressed', 'false')
+	if (typeof (coachPopover as unknown as { hidePopover?: () => void }).hidePopover === 'function') {
+		try {
+			;(coachPopover as unknown as { hidePopover: () => void }).hidePopover()
+		} catch {
+			/* ignore */
+		}
+	}
+	if (coachPopover.parentNode !== coachOverlay) coachOverlay.appendChild(coachPopover)
+	if (windowApi()) {
+		void invoke('cmd_coachmark_window_policy', {
+			args: { dormant_noactivate: true, exclude_from_capture: coachPrivacyCheck.checked },
+		}).catch(() => {})
+	}
+	if (restoreFocus && coachReturnFocus) coachReturnFocus.focus()
+}
+
+function coachPrivacyLock(_reason: string) {
+	coachPrivacyCheck.checked = true
+	closeCoachmark(false)
+	showNotice(noticeEl, { tone: 'warn', title: '긴급 반사 암전 (Zeroize & WDA)', detail: '민감 화면 보호를 위해 코치마크 오버레이를 즉시 소거했습니다.', keepText: true })
+}
+
+function toggleCoachmark() {
+	if (coachActive) closeCoachmark(true)
+	else openCoachmark()
+}
+
+coachToggleBtn.addEventListener('click', toggleCoachmark)
+$('coachQuit').addEventListener('click', () => closeCoachmark(true))
+coachPrevBtn.addEventListener('click', () => {
+	coachStepIdx = Math.max(0, coachStepIdx - 1)
+	renderCoachmark()
+})
+coachNextBtn.addEventListener('click', () => {
+	if (coachStepIdx + 1 >= 4) return closeCoachmark(true)
+	coachStepIdx++
+	renderCoachmark()
+})
+coachPlaneBCheck.addEventListener('change', renderCoachmark)
+coachCvdCheck.addEventListener('change', renderCoachmark)
+coachPrivacyCheck.addEventListener('change', renderCoachmark)
+coachFilterInput.addEventListener('input', renderCoachmark)
+
 void boot()

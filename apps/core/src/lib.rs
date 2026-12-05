@@ -68,3 +68,6 @@ pub use outbox::{ImportReport, Outbox};
 pub use session::{SavedSession, SessionStore};
 pub use queue::{FlushReport, OfflineQueue, ParentRef, SyncReport, SyncedItem};
 pub use votes::{VoteFlushReport, VoteKind, VoteRecord, VoteState, VoteStore, VERDICT_TTL_MS};
+pub use premium_discount_nav as nav;
+pub use premium_discount_verdict as verdict;
+pub use premium_discount_window as window;
