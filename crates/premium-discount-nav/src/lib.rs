@@ -21,6 +21,7 @@
 
 mod behavior;
 mod capture;
+pub mod coachmark;
 mod credit;
 mod diffview;
 mod dom;
@@ -40,7 +41,7 @@ mod trial;
 
 pub use behavior::{
     reading_grace_ms, split_episodes, split_episodes_with_freezes, BehaviorParams, Decision, Episode, Event, FrictionAlertStage, FrictionBaselines, Judgement, LiveEpisodeWindow, LiveFrictionReading,
-    LiveParams, LiveProbeContext, Signal, UniversalChoiceBook, UniversalChoiceEntry, UniversalChoiceKind, Welford, CROSS_BOUNDARY_BOUNCE_WINDOW_MS, CROSS_BOUNDARY_HOP_DECAY, IDLE_AFK_CUTOFF_MS,
+    LiveParams, LiveProbeContext, ReadingGrace, Signal, UniversalChoiceBook, UniversalChoiceEntry, UniversalChoiceKind, Welford, CROSS_BOUNDARY_BOUNCE_WINDOW_MS, CROSS_BOUNDARY_HOP_DECAY, IDLE_AFK_CUTOFF_MS,
     PEEK_RETURN_MAX_MS, PRIVACY_PURGE_MS, READING_MS_PER_CHAR, STALLED_WAIT_FACTOR, STALLED_WAIT_MIN_MS,
 };
 pub use capture::{black_frame, CaptureGuard, CaptureVerdict, BLACKOUT_FRAMES, BLACK_FRAME_RATIO, BLACK_LUMA_MAX};
@@ -80,9 +81,17 @@ pub use privacy::{
     PrivacyTrigger, RedactionKind, NAME_MAX_CHARS,
 };
 pub use region::{
-    above_layer, contrast_ratio, destructive, destructive_neighbors, indent_tree, inside_modal, lit_states, merge, names_in_context, overflowing, placeholder_name, region_delta, relative_luminance, RegionDelta, DELTA_MOVE_TOL,
+    above_layer, contrast_ratio, destructive, destructive_neighbors, indent_tree, inside_modal, lit_states, merge, names_in_context, overflowing, placeholder_name, region_delta, relative_luminance, sensory_trust_bound, RegionDelta, DELTA_MOVE_TOL,
     WCAG_AA_LARGE, WCAG_AA_NORMAL, tree_pixel_divergence, virtualized_scroll_has_more, Divergence, LIT_ALL_OFF, LIT_ALL_ON, LIT_GAP, merge_absorbing, obscured_ratio, sensitive_screen, unobscure_scroll, unobscure_scroll_x, IndentNode, Rect, Region,
     Role, Source, CONTAIN_ABSORB, LAYER_BLOCKS, MERGE_IOU,
+};
+pub use coachmark::{
+    clamp_cutout_with_guard_fence, count_rail_crossings, evaluate_selector_heal, plan_coachmark_step, present_badge, rectilinear_union_evenodd_path,
+    skill_polarization_badge, solve_boundary_rails, solve_ring_optics, surface_render_policy, BadgePresentation, BadgeShape, ClampedCutout, CoachSurfaceKind, CoachmarkStepCard,
+    GuardFenceStrip, IllusionBadgeKind, OpticalRegime, PaletteMode, PrivacyMode, PxBox, RailAnchor, RailCardPlacement, RailSide, RectilinearUnionResult, RingOpticsSpec, SelectorHealDecision,
+    SurfaceRenderPolicy, DASH_ARRAY, DASHED_STROKE_WIDTH_PX, DEFAULT_STAGE_PADDING_PX, FORCED_COLORS_OUTLINE, GUARD_FENCE_RADIUS_PX, GUARD_FENCE_WIDTH_PX, MAX_CUTOUT_HOLES, MIN_VISIBLE_RATIO_FOR_CUTOUT,
+    MIN_WCAG_FOCUS_AREA_PX2, PALETTE_BASE_DARK_ACCENT, PALETTE_BASE_DARK_PREMIUM, PALETTE_BASE_DARK_TRAP, PALETTE_BASE_DARK_WARN, PALETTE_CVD_SAFE_PREMIUM, PALETTE_CVD_SAFE_TRAP, PALETTE_CVD_SAFE_WARN,
+    REGIME_D_MAX_LUMA, REGIME_M_MAX_LUMA, RING_INNER_HEX, RING_MINIMAX_LUMA, RING_OUTER_HEX, SOFT_BRIDGE_MIN_MARGIN, SOFT_BRIDGE_MIN_RAW,
 };
 pub use resume::{
     frozen_overlap_ms, merge_frozen_spans, payment_route, receipt_finish_page, receipt_route, PrivacyPhase, PrivacyStateMachine, PrivacyTransitionCue, ResumeStepOutcome, StepContext,

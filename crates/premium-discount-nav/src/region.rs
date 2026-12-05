@@ -224,6 +224,17 @@ pub fn unobscure_scroll_x(target: &Rect, covers: &[Rect]) -> Option<f32> {
     })
 }
 
+/// Monotonically non-increasing visual/sensory trust upper bound under local `PartialRedaction`
+/// and `position: sticky` first-column occlusion (`BN-165`): redacting pixels or hiding target area
+/// behind sticky headers reduces trusted signal ceiling cleanly without abrupt inversion.
+pub fn sensory_trust_bound(base_trust: f32, redacted_fraction: f32, sticky_occluded_ratio: f32) -> f32 {
+    let base = if base_trust.is_finite() { base_trust.clamp(0.0, 1.0) } else { 0.0 };
+    let red = if redacted_fraction.is_finite() { redacted_fraction.clamp(0.0, 1.0) } else { 1.0 };
+    let occ = if sticky_occluded_ratio.is_finite() { sticky_occluded_ratio.clamp(0.0, 1.0) } else { 1.0 };
+    let visible_fraction = ((1.0 - red) * (1.0 - occ)).clamp(0.0, 1.0);
+    base * visible_fraction
+}
+
 /// 들여쓰기 나무의 마디 하나 ([`indent_tree`])
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct IndentNode {
@@ -1198,5 +1209,8 @@ mod tests {
         assert!(virtualized_scroll_has_more(99.0, 0.5));
         assert!(!virtualized_scroll_has_more(99.6, 0.5));
         assert!(!virtualized_scroll_has_more(100.0, 0.5));
+        assert!((sensory_trust_bound(0.9, 0.0, 0.0) - 0.9).abs() < 1e-6);
+        assert!(sensory_trust_bound(0.9, 0.4, 0.2) < sensory_trust_bound(0.9, 0.2, 0.0));
+        assert_eq!(sensory_trust_bound(0.9, 1.0, 0.0), 0.0);
     }
 }

@@ -113,6 +113,18 @@ pub fn visible_windows_intersecting(capture: PxRect) -> Vec<VisibleWindowEntry> 
     imp::visible_windows(capture)
 }
 
+/// Applies or clears `WDA_EXCLUDEFROMCAPTURE` (falling back to `WDA_MONITOR`) on the given HWND (`Win32`).
+/// Returns `true` when the display affinity call succeeded, `false` on unsupported platforms/non-win32 builds.
+pub fn apply_display_affinity(hwnd: isize, exclude_from_capture: bool) -> bool {
+    imp::apply_display_affinity(hwnd, exclude_from_capture)
+}
+
+/// Applies `WS_EX_NOACTIVATE` | `WS_EX_LAYERED` | `WS_EX_TOOLWINDOW` | `WS_EX_TOPMOST` (or clears `NOACTIVATE`
+/// while typing/interactive) without stealing foreground focus (`Win32`).
+pub fn apply_noactivate_ex_style(hwnd: isize, flags: crate::LayerFlags) -> bool {
+    imp::apply_noactivate_ex_style(hwnd, flags)
+}
+
 #[cfg(all(windows, feature = "win32"))]
 mod imp {
     use super::{VisibleWindowEntry, WindowInfo};
@@ -135,8 +147,10 @@ mod imp {
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         EnumWindows, GetAncestor, GetClassNameW, GetForegroundWindow, GetLayeredWindowAttributes,
         GetWindowDisplayAffinity, GetWindowLongW, GetWindowRect, GetWindowTextLengthW,
-        GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindowVisible, WindowFromPoint,
-        GA_ROOT, GWL_EXSTYLE, LWA_ALPHA, WS_EX_LAYERED,
+        GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindowVisible,
+        SetWindowDisplayAffinity, SetWindowLongW, SetWindowPos, WindowFromPoint,
+        GA_ROOT, GWL_EXSTYLE, LWA_ALPHA, SWP_FRAMECHANGED, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
+        WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
     };
 
     pub fn window_at(x: i32, y: i32) -> Option<WindowInfo> {
@@ -297,6 +311,42 @@ mod imp {
         out
     }
 
+    pub fn apply_display_affinity(hwnd: isize, exclude_from_capture: bool) -> bool {
+        if hwnd == 0 {
+            return false;
+        }
+        let target = hwnd as HWND;
+        let affinity = if exclude_from_capture {
+            crate::surface::WDA_EXCLUDEFROMCAPTURE
+        } else {
+            WDA_NONE
+        };
+        // SAFETY: target is a window handle from caller; Win32 validates handle ownership and returns BOOL.
+        if unsafe { SetWindowDisplayAffinity(target, affinity) } != 0 {
+            return true;
+        }
+        if exclude_from_capture {
+            return unsafe { SetWindowDisplayAffinity(target, crate::surface::WDA_MONITOR) } != 0;
+        }
+        false
+    }
+
+    pub fn apply_noactivate_ex_style(hwnd: isize, flags: crate::LayerFlags) -> bool {
+        if hwnd == 0 {
+            return false;
+        }
+        let target = hwnd as HWND;
+        let managed_mask = WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST | WS_EX_TRANSPARENT;
+        // SAFETY: target is validated by Win32 GetWindowLongW / SetWindowLongW / SetWindowPos.
+        let current = unsafe { GetWindowLongW(target, GWL_EXSTYLE) } as u32;
+        let updated = (current & !managed_mask) | flags.ex_style();
+        if updated != current {
+            unsafe { SetWindowLongW(target, GWL_EXSTYLE, updated as i32) };
+            unsafe { SetWindowPos(target, std::ptr::null_mut(), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED) };
+        }
+        true
+    }
+
     /// EnumWindows 콜백: 창 핸들을 모은다.
     unsafe extern "system" fn collect(hwnd: HWND, lparam: LPARAM) -> BOOL {
         // SAFETY: lparam 은 visible_windows 의 hwnds 를 가리키고, 이 콜백은 EnumWindows 가 도는 동안만 불린다.
@@ -381,6 +431,14 @@ mod imp {
 
     pub fn visible_windows(_capture: PxRect) -> Vec<VisibleWindowEntry> {
         Vec::new()
+    }
+
+    pub fn apply_display_affinity(_hwnd: isize, _exclude_from_capture: bool) -> bool {
+        false
+    }
+
+    pub fn apply_noactivate_ex_style(_hwnd: isize, _flags: crate::LayerFlags) -> bool {
+        false
     }
 }
 

@@ -951,6 +951,17 @@ pub fn condition_disjoint(old: &Claim, new: &Claim) -> bool {
     !old.qualifiers.is_empty() && !new.qualifiers.is_empty() && old.qualifiers != new.qualifiers
 }
 
+/// Canonical struct guard facade matching `ConditionDisjointGuard` in cross-repo specs.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ConditionDisjointGuard;
+
+impl ConditionDisjointGuard {
+    /// Returns true when both claims carry mutually disjoint conditional qualifiers (must coexist, never supersede).
+    pub fn are_disjoint(old: &Claim, new: &Claim) -> bool {
+        condition_disjoint(old, new)
+    }
+}
+
 /// 무엇이 바뀌었나
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ChangeKind {
@@ -1705,6 +1716,10 @@ impl QuarantineEntry {
 
 /// 대체한 쪽(새 평가)이 무너졌다고 보는 전역 근거량 하한
 pub const FALL_MIN_EVIDENCE: f64 = 3.0;
+/// Alias matching `REINSTATE_MIN_EVIDENCE` (minimum global evidence required to auto-reinstate a superseded course when its successor collapses).
+pub const REINSTATE_MIN_EVIDENCE: f64 = FALL_MIN_EVIDENCE;
+/// Provisional recall pass multiplier (`1.50`) matching `verdict::credits::PROVISIONAL_RECALL_PASS`.
+pub const PROVISIONAL_RECALL_PASS: f64 = 1.50;
 
 /// 대체한 쪽(새 평가)의 지금 판정 요약: 자가 복권의 입력. 부르는 쪽이 로컬 판정과 서버 판정 캐시(PD-Verdict 의 tier · grade ·
 /// evidence · reasons)에서 채운다. 기본값은 "아무것도 모름"(무너지지 않음 = 격리 유지)이다.
@@ -3309,5 +3324,17 @@ mod tests {
         // 문단이 셋 이하면 천공하지 않는다
         let short = select_perforated_paragraphs("가\n\n나\n\n다", 0.65);
         assert!(!short.perforated() && !short.fallback_full && short.kept.len() == 3);
+    }
+
+    #[test]
+    fn condition_disjoint_guard_and_reinstate_constants_preserve_coexistence() {
+        assert!((REINSTATE_MIN_EVIDENCE - 3.0).abs() < 1e-12);
+        assert!((PROVISIONAL_RECALL_PASS - 1.50).abs() < 1e-12);
+        let mut a = Claim::default();
+        let mut b = Claim::default();
+        a.qualifiers.insert("v1".into());
+        b.qualifiers.insert("v2".into());
+        assert!(ConditionDisjointGuard::are_disjoint(&a, &b));
+        assert!(!ConditionDisjointGuard::are_disjoint(&a, &a));
     }
 }
