@@ -83,9 +83,9 @@ premium-discount-distill = { path = "crates/premium-discount-distill" }
 
 # candle → Qntology/candle-rocm-vulkan 포크 (CUDA · ROCm-HIP · Vulkan · Metal). 전 생태계 단일 커밋 고정.
 [patch.crates-io]
-candle-core = { git = "https://github.com/Qntology/candle-rocm-vulkan", rev = "f73415d4d149d7949e8a6a94911af670e4e10f7f" }
-candle-nn = { git = "https://github.com/Qntology/candle-rocm-vulkan", rev = "f73415d4d149d7949e8a6a94911af670e4e10f7f" }
-candle-flash-attn = { git = "https://github.com/Qntology/candle-rocm-vulkan", rev = "f73415d4d149d7949e8a6a94911af670e4e10f7f" }
+candle-core = { git = "https://github.com/Qntology/candle-rocm-vulkan", rev = "15275278fb45b73f38e32f9ea6c300cc45d64295" }
+candle-nn = { git = "https://github.com/Qntology/candle-rocm-vulkan", rev = "15275278fb45b73f38e32f9ea6c300cc45d64295" }
+candle-flash-attn = { git = "https://github.com/Qntology/candle-rocm-vulkan", rev = "15275278fb45b73f38e32f9ea6c300cc45d64295" }
 
 # 디버그 정보는 끈다 (예전 app/ · app/src-tauri 의 값). 모바일 빌드(staticlib·cdylib)는 의존성 전부를 한 파일로 묶는데,
 # 디버그 정보가 있으면 파일 하나가 수 GB가 된다. 이제 작업 공간이 하나라 crates/ 의 디버그 빌드에도 적용된다.

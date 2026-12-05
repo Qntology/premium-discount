@@ -754,7 +754,7 @@ checksum = "776dfebd015e2d8732c684a2c71003674ccb49457b539b9e82151ba38e96dd7c"
 [[package]]
 name = "candle-core"
 version = "0.11.0"
-source = "git+https://github.com/Qntology/candle-rocm-vulkan?rev=f73415d4d149d7949e8a6a94911af670e4e10f7f#f73415d4d149d7949e8a6a94911af670e4e10f7f"
+source = "git+https://github.com/Qntology/candle-rocm-vulkan?rev=15275278fb45b73f38e32f9ea6c300cc45d64295#15275278fb45b73f38e32f9ea6c300cc45d64295"
 dependencies = [
  "ash",
  "byteorder",
@@ -814,7 +814,7 @@ dependencies = [
 [[package]]
 name = "candle-nn"
 version = "0.11.0"
-source = "git+https://github.com/Qntology/candle-rocm-vulkan?rev=f73415d4d149d7949e8a6a94911af670e4e10f7f#f73415d4d149d7949e8a6a94911af670e4e10f7f"
+source = "git+https://github.com/Qntology/candle-rocm-vulkan?rev=15275278fb45b73f38e32f9ea6c300cc45d64295#15275278fb45b73f38e32f9ea6c300cc45d64295"
 dependencies = [
  "candle-core",
  "candle-metal-kernels",
@@ -831,7 +831,7 @@ dependencies = [
 [[package]]
 name = "candle-rocm"
 version = "0.2.0"
-source = "git+https://github.com/Qntology/candle-rocm-vulkan?rev=f73415d4d149d7949e8a6a94911af670e4e10f7f#f73415d4d149d7949e8a6a94911af670e4e10f7f"
+source = "git+https://github.com/Qntology/candle-rocm-vulkan?rev=15275278fb45b73f38e32f9ea6c300cc45d64295#15275278fb45b73f38e32f9ea6c300cc45d64295"
 dependencies = [
  "candle-core",
 ]
@@ -3017,7 +3017,7 @@ checksum = "7f24254aa9a54b5c858eaee2f5bccdb46aaf0e486a595ed5fd8f86ba55232a70"
 [[package]]
 name = "hip-runtime"
 version = "0.2.0"
-source = "git+https://github.com/Qntology/candle-rocm-vulkan?rev=f73415d4d149d7949e8a6a94911af670e4e10f7f#f73415d4d149d7949e8a6a94911af670e4e10f7f"
+source = "git+https://github.com/Qntology/candle-rocm-vulkan?rev=15275278fb45b73f38e32f9ea6c300cc45d64295#15275278fb45b73f38e32f9ea6c300cc45d64295"
 dependencies = [
  "hip-sys",
 ]
@@ -3025,7 +3025,7 @@ dependencies = [
 [[package]]
 name = "hip-sys"
 version = "0.2.0"
-source = "git+https://github.com/Qntology/candle-rocm-vulkan?rev=f73415d4d149d7949e8a6a94911af670e4e10f7f#f73415d4d149d7949e8a6a94911af670e4e10f7f"
+source = "git+https://github.com/Qntology/candle-rocm-vulkan?rev=15275278fb45b73f38e32f9ea6c300cc45d64295#15275278fb45b73f38e32f9ea6c300cc45d64295"
 
 [[package]]
 name = "hmac"
@@ -4580,7 +4580,7 @@ checksum = "4050469837a6ff301cd14c1f8f24f88549e6d548f24f64e2148eb0f72cebc51f"
 [[package]]
 name = "lv-core"
 version = "0.1.0"
-source = "git+https://github.com/Qntology/louis-vision?rev=180f93aedcda3c487454e767c48d938980995e6d#180f93aedcda3c487454e767c48d938980995e6d"
+source = "git+https://github.com/Qntology/louis-vision?rev=a8f9b29e92ff67fba4736a786d3650e5eb8a154a#a8f9b29e92ff67fba4736a786d3650e5eb8a154a"
 dependencies = [
  "anyhow",
  "blake3",
@@ -4614,7 +4614,7 @@ dependencies = [
 [[package]]
 name = "lv-doc"
 version = "0.1.0"
-source = "git+https://github.com/Qntology/louis-vision?rev=180f93aedcda3c487454e767c48d938980995e6d#180f93aedcda3c487454e767c48d938980995e6d"
+source = "git+https://github.com/Qntology/louis-vision?rev=a8f9b29e92ff67fba4736a786d3650e5eb8a154a#a8f9b29e92ff67fba4736a786d3650e5eb8a154a"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -4640,7 +4640,7 @@ dependencies = [
 [[package]]
 name = "lv-domain"
 version = "0.1.0"
-source = "git+https://github.com/Qntology/louis-vision?rev=180f93aedcda3c487454e767c48d938980995e6d#180f93aedcda3c487454e767c48d938980995e6d"
+source = "git+https://github.com/Qntology/louis-vision?rev=a8f9b29e92ff67fba4736a786d3650e5eb8a154a#a8f9b29e92ff67fba4736a786d3650e5eb8a154a"
 dependencies = [
  "anyhow",
  "chrono",
@@ -4654,7 +4654,7 @@ dependencies = [
 [[package]]
 name = "lv-kernels"
 version = "0.1.0"
-source = "git+https://github.com/Qntology/louis-vision?rev=180f93aedcda3c487454e767c48d938980995e6d#180f93aedcda3c487454e767c48d938980995e6d"
+source = "git+https://github.com/Qntology/louis-vision?rev=a8f9b29e92ff67fba4736a786d3650e5eb8a154a#a8f9b29e92ff67fba4736a786d3650e5eb8a154a"
 dependencies = [
  "premium-discount-cpu-kernels",
  "rayon",
@@ -4663,7 +4663,7 @@ dependencies = [
 [[package]]
 name = "lv-planar"
 version = "0.1.0"
-source = "git+https://github.com/Qntology/louis-vision?rev=180f93aedcda3c487454e767c48d938980995e6d#180f93aedcda3c487454e767c48d938980995e6d"
+source = "git+https://github.com/Qntology/louis-vision?rev=a8f9b29e92ff67fba4736a786d3650e5eb8a154a#a8f9b29e92ff67fba4736a786d3650e5eb8a154a"
 dependencies = [
  "anyhow",
  "image",
@@ -4686,7 +4686,7 @@ dependencies = [
 [[package]]
 name = "lv-router"
 version = "0.1.0"
-source = "git+https://github.com/Qntology/louis-vision?rev=180f93aedcda3c487454e767c48d938980995e6d#180f93aedcda3c487454e767c48d938980995e6d"
+source = "git+https://github.com/Qntology/louis-vision?rev=a8f9b29e92ff67fba4736a786d3650e5eb8a154a#a8f9b29e92ff67fba4736a786d3650e5eb8a154a"
 dependencies = [
  "anyhow",
  "chacha20poly1305",
@@ -4704,7 +4704,7 @@ dependencies = [
 [[package]]
 name = "lv-screen"
 version = "0.1.0"
-source = "git+https://github.com/Qntology/louis-vision?rev=180f93aedcda3c487454e767c48d938980995e6d#180f93aedcda3c487454e767c48d938980995e6d"
+source = "git+https://github.com/Qntology/louis-vision?rev=a8f9b29e92ff67fba4736a786d3650e5eb8a154a#a8f9b29e92ff67fba4736a786d3650e5eb8a154a"
 dependencies = [
  "anyhow",
  "candle-core",
@@ -4723,7 +4723,7 @@ dependencies = [
 [[package]]
 name = "lv-sds"
 version = "0.1.0"
-source = "git+https://github.com/Qntology/louis-vision?rev=180f93aedcda3c487454e767c48d938980995e6d#180f93aedcda3c487454e767c48d938980995e6d"
+source = "git+https://github.com/Qntology/louis-vision?rev=a8f9b29e92ff67fba4736a786d3650e5eb8a154a#a8f9b29e92ff67fba4736a786d3650e5eb8a154a"
 dependencies = [
  "candle-core",
  "candle-nn",
@@ -4737,7 +4737,7 @@ dependencies = [
 [[package]]
 name = "lv-spatial"
 version = "0.1.0"
-source = "git+https://github.com/Qntology/louis-vision?rev=180f93aedcda3c487454e767c48d938980995e6d#180f93aedcda3c487454e767c48d938980995e6d"
+source = "git+https://github.com/Qntology/louis-vision?rev=a8f9b29e92ff67fba4736a786d3650e5eb8a154a#a8f9b29e92ff67fba4736a786d3650e5eb8a154a"
 dependencies = [
  "anyhow",
  "candle-core",
@@ -5780,6 +5780,7 @@ dependencies = [
  "half",
  "premium-discount-cpu-kernels",
  "premium-discount-quant",
+ "premium-discount-sds",
  "serde",
  "serde_json",
  "zeroize",
@@ -5837,6 +5838,7 @@ dependencies = [
  "premium-discount-cpu-kernels",
  "premium-discount-sds",
  "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -8604,4 +8606,4 @@ version = "0.1.0"
 [[patch.unused]]
 name = "candle-flash-attn"
 version = "0.11.0"
-source = "git+https://github.com/Qntology/candle-rocm-vulkan?rev=f73415d4d149d7949e8a6a94911af670e4e10f7f#f73415d4d149d7949e8a6a94911af670e4e10f7f"
+source = "git+https://github.com/Qntology/candle-rocm-vulkan?rev=15275278fb45b73f38e32f9ea6c300cc45d64295#15275278fb45b73f38e32f9ea6c300cc45d64295"

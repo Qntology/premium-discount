@@ -837,7 +837,7 @@ dependencies = [
 [[package]]
 name = "candle-core"
 version = "0.11.0"
-source = "git+https://github.com/Qntology/candle-rocm-vulkan?rev=f73415d4d149d7949e8a6a94911af670e4e10f7f#f73415d4d149d7949e8a6a94911af670e4e10f7f"
+source = "git+https://github.com/Qntology/candle-rocm-vulkan?rev=15275278fb45b73f38e32f9ea6c300cc45d64295#15275278fb45b73f38e32f9ea6c300cc45d64295"
 dependencies = [
  "ash",
  "byteorder",
@@ -897,7 +897,7 @@ dependencies = [
 [[package]]
 name = "candle-nn"
 version = "0.11.0"
-source = "git+https://github.com/Qntology/candle-rocm-vulkan?rev=f73415d4d149d7949e8a6a94911af670e4e10f7f#f73415d4d149d7949e8a6a94911af670e4e10f7f"
+source = "git+https://github.com/Qntology/candle-rocm-vulkan?rev=15275278fb45b73f38e32f9ea6c300cc45d64295#15275278fb45b73f38e32f9ea6c300cc45d64295"
 dependencies = [
  "candle-core",
  "candle-metal-kernels",
@@ -3526,7 +3526,7 @@ checksum = "7f24254aa9a54b5c858eaee2f5bccdb46aaf0e486a595ed5fd8f86ba55232a70"
 [[package]]
 name = "hip-runtime"
 version = "0.2.0"
-source = "git+https://github.com/Qntology/candle-rocm-vulkan?rev=f73415d4d149d7949e8a6a94911af670e4e10f7f#f73415d4d149d7949e8a6a94911af670e4e10f7f"
+source = "git+https://github.com/Qntology/candle-rocm-vulkan?rev=15275278fb45b73f38e32f9ea6c300cc45d64295#15275278fb45b73f38e32f9ea6c300cc45d64295"
 dependencies = [
  "hip-sys",
 ]
@@ -3534,7 +3534,7 @@ dependencies = [
 [[package]]
 name = "hip-sys"
 version = "0.2.0"
-source = "git+https://github.com/Qntology/candle-rocm-vulkan?rev=f73415d4d149d7949e8a6a94911af670e4e10f7f#f73415d4d149d7949e8a6a94911af670e4e10f7f"
+source = "git+https://github.com/Qntology/candle-rocm-vulkan?rev=15275278fb45b73f38e32f9ea6c300cc45d64295#15275278fb45b73f38e32f9ea6c300cc45d64295"
 
 [[package]]
 name = "hmac"
@@ -5176,7 +5176,7 @@ checksum = "4050469837a6ff301cd14c1f8f24f88549e6d548f24f64e2148eb0f72cebc51f"
 [[package]]
 name = "lv-core"
 version = "0.1.0"
-source = "git+https://github.com/Qntology/louis-vision?rev=180f93aedcda3c487454e767c48d938980995e6d#180f93aedcda3c487454e767c48d938980995e6d"
+source = "git+https://github.com/Qntology/louis-vision?rev=a8f9b29e92ff67fba4736a786d3650e5eb8a154a#a8f9b29e92ff67fba4736a786d3650e5eb8a154a"
 dependencies = [
  "anyhow",
  "blake3",
@@ -5209,7 +5209,7 @@ dependencies = [
 [[package]]
 name = "lv-kernels"
 version = "0.1.0"
-source = "git+https://github.com/Qntology/louis-vision?rev=180f93aedcda3c487454e767c48d938980995e6d#180f93aedcda3c487454e767c48d938980995e6d"
+source = "git+https://github.com/Qntology/louis-vision?rev=a8f9b29e92ff67fba4736a786d3650e5eb8a154a#a8f9b29e92ff67fba4736a786d3650e5eb8a154a"
 dependencies = [
  "premium-discount-cpu-kernels 0.1.0 (git+https://github.com/Qntology/premium-discount?rev=8043b4d9b1d18d9c2aa7f47fff4fe4b246a8c478)",
  "rayon",
@@ -5218,7 +5218,7 @@ dependencies = [
 [[package]]
 name = "lv-screen"
 version = "0.1.0"
-source = "git+https://github.com/Qntology/louis-vision?rev=180f93aedcda3c487454e767c48d938980995e6d#180f93aedcda3c487454e767c48d938980995e6d"
+source = "git+https://github.com/Qntology/louis-vision?rev=a8f9b29e92ff67fba4736a786d3650e5eb8a154a#a8f9b29e92ff67fba4736a786d3650e5eb8a154a"
 dependencies = [
  "anyhow",
  "candle-core",
@@ -5237,7 +5237,7 @@ dependencies = [
 [[package]]
 name = "lv-sds"
 version = "0.1.0"
-source = "git+https://github.com/Qntology/louis-vision?rev=180f93aedcda3c487454e767c48d938980995e6d#180f93aedcda3c487454e767c48d938980995e6d"
+source = "git+https://github.com/Qntology/louis-vision?rev=a8f9b29e92ff67fba4736a786d3650e5eb8a154a#a8f9b29e92ff67fba4736a786d3650e5eb8a154a"
 dependencies = [
  "premium-discount-sds 0.1.0 (git+https://github.com/Qntology/premium-discount?rev=8043b4d9b1d18d9c2aa7f47fff4fe4b246a8c478)",
  "serde",
@@ -10416,4 +10416,4 @@ dependencies = [
 [[patch.unused]]
 name = "candle-flash-attn"
 version = "0.11.0"
-source = "git+https://github.com/Qntology/candle-rocm-vulkan?rev=f73415d4d149d7949e8a6a94911af670e4e10f7f#f73415d4d149d7949e8a6a94911af670e4e10f7f"
+source = "git+https://github.com/Qntology/candle-rocm-vulkan?rev=15275278fb45b73f38e32f9ea6c300cc45d64295#15275278fb45b73f38e32f9ea6c300cc45d64295"
