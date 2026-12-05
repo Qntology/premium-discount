@@ -291,6 +291,185 @@ pub fn exclusive_assign_adaptive(
     (greedy(c, matrix.len(), lines), diags)
 }
 
+const PRESENT_FLOOR: f32 = -1e8;
+const BG_SD_MIN: f64 = 0.02;
+const NET_SD_MIN: f64 = 1e-6;
+
+fn is_valid_entry(v: f32) -> bool {
+    v.is_finite() && v > PRESENT_FLOOR
+}
+
+fn bottom_q25_stats(vals: &[f32]) -> (f64, f64) {
+    let mut sorted: Vec<f32> = vals.iter().copied().filter(|&v| is_valid_entry(v)).collect();
+    if sorted.is_empty() {
+        return (0.0, BG_SD_MIN);
+    }
+    sorted.sort_by(f32::total_cmp);
+    let q25_cnt = (sorted.len() / 4).max(4).min(sorted.len());
+    let bg = &sorted[..q25_cnt];
+    let mu = bg.iter().map(|&v| v as f64).sum::<f64>() / (bg.len() as f64);
+    let var = bg
+        .iter()
+        .map(|&v| {
+            let d = (v as f64) - mu;
+            d * d
+        })
+        .sum::<f64>()
+        / (bg.len() as f64);
+    (mu, var.sqrt().max(BG_SD_MIN))
+}
+
+/// Bank-neutral double-centered scoring with bottom-25% (`Q0..Q25`) trimmed background baseline,
+/// optional relative prejudice penalty (`zb - weight * zp`), global `net_sd` standardization,
+/// and cohesion-corrected Gumbel expected-maximum penalty (`gumbel_expected_max_keff`).
+///
+/// Closed/masked cells (`!v.is_finite() || v <= -1e8`) preserve `-1e9`.
+/// Never collapses single-cell/single-row inputs via blind subtraction.
+pub fn bank_neutral_key_matrix_with_prejudice(
+    raw: &[Vec<f32>],
+    prejudice: Option<&[Vec<f32>]>,
+    bank_sizes: &[usize],
+    bank_cohesions: &[f32],
+    prejudice_weight: f32,
+) -> Vec<Vec<f32>> {
+    let rows = raw.len();
+    if rows == 0 {
+        return Vec::new();
+    }
+    let cols = raw.iter().map(Vec::len).max().unwrap_or(0);
+    if cols == 0 {
+        return vec![Vec::new(); rows];
+    }
+
+    let mut present_total = 0usize;
+    let mut lone: Option<(usize, usize, f32)> = None;
+    for (r, row) in raw.iter().enumerate() {
+        for (c, &v) in row.iter().enumerate() {
+            if is_valid_entry(v) {
+                present_total += 1;
+                if present_total == 1 {
+                    lone = Some((r, c, v));
+                }
+            }
+        }
+    }
+    if present_total == 1 {
+        let mut out = vec![vec![-1e9f32; cols]; rows];
+        if let Some((r, c, v)) = lone {
+            let k = bank_sizes.get(r).copied().unwrap_or(1);
+            let coh = bank_cohesions.get(r).copied().unwrap_or(0.0);
+            let gumbel = crate::stats::gumbel_expected_max_keff(k, coh);
+            out[r][c] = v - gumbel;
+        }
+        return out;
+    }
+
+    let mut zb = vec![vec![f64::NAN; cols]; rows];
+    for r in 0..rows {
+        let valid_cnt = raw[r].iter().filter(|&&v| is_valid_entry(v)).count();
+        if valid_cnt == 0 {
+            continue;
+        }
+        let (mu, sd) = bottom_q25_stats(&raw[r]);
+        let p_stats = prejudice.and_then(|pm| pm.get(r)).map(|pr| {
+            let p_cnt = pr.iter().filter(|&&v| is_valid_entry(v)).count();
+            (p_cnt, bottom_q25_stats(pr))
+        });
+        for (c, &v) in raw[r].iter().enumerate() {
+            if !is_valid_entry(v) {
+                continue;
+            }
+            // When a row only has <=1 valid column, subtracting its own mean would wipe it to 0.
+            let val_z = if valid_cnt >= 2 { ((v as f64) - mu) / sd } else { v as f64 };
+            let net_v = if let (Some(pm), Some((p_cnt, (pmu, psd)))) = (prejudice, p_stats) {
+                if let Some(&pv) = pm.get(r).and_then(|pr| pr.get(c)) {
+                    if is_valid_entry(pv) && p_cnt >= 2 {
+                        val_z - (prejudice_weight as f64) * (((pv as f64) - pmu) / psd)
+                    } else if is_valid_entry(pv) {
+                        val_z - (prejudice_weight as f64) * (pv as f64)
+                    } else {
+                        val_z
+                    }
+                } else {
+                    val_z
+                }
+            } else {
+                val_z
+            };
+            zb[r][c] = net_v;
+        }
+    }
+
+    // Column centering across rows when at least 2 valid rows share the column.
+    if rows >= 2 {
+        for c in 0..cols {
+            let mut sum = 0.0f64;
+            let mut cnt = 0usize;
+            for r in 0..rows {
+                if zb[r][c].is_finite() {
+                    sum += zb[r][c];
+                    cnt += 1;
+                }
+            }
+            if cnt >= 2 {
+                let cmean = sum / (cnt as f64);
+                for r in 0..rows {
+                    if zb[r][c].is_finite() {
+                        zb[r][c] -= cmean;
+                    }
+                }
+            }
+        }
+    }
+
+    // Global net_sd normalization across all finite entries (never collapses when n < 2).
+    let mut vals: Vec<f64> = Vec::with_capacity(present_total);
+    for row in &zb {
+        for &v in row {
+            if v.is_finite() {
+                vals.push(v);
+            }
+        }
+    }
+    let net_sd = if vals.len() >= 2 {
+        let gmean = vals.iter().sum::<f64>() / (vals.len() as f64);
+        let var = vals
+            .iter()
+            .map(|&v| {
+                let d = v - gmean;
+                d * d
+            })
+            .sum::<f64>()
+            / (vals.len() as f64);
+        var.sqrt().max(NET_SD_MIN)
+    } else {
+        1.0
+    };
+
+    let mut out = vec![vec![-1e9f32; cols]; rows];
+    for r in 0..rows {
+        let k = bank_sizes.get(r).copied().unwrap_or(1);
+        let coh = bank_cohesions.get(r).copied().unwrap_or(0.0);
+        let gumbel = crate::stats::gumbel_expected_max_keff(k, coh) as f64;
+        for c in 0..cols {
+            let v = zb[r][c];
+            if v.is_finite() {
+                out[r][c] = (v / net_sd - gumbel) as f32;
+            }
+        }
+    }
+    out
+}
+
+/// Convenience wrapper for [`bank_neutral_key_matrix_with_prejudice`] without prejudice matrix.
+pub fn bank_neutral_key_matrix(
+    raw: &[Vec<f32>],
+    bank_sizes: &[usize],
+    bank_cohesions: &[f32],
+) -> Vec<Vec<f32>> {
+    bank_neutral_key_matrix_with_prejudice(raw, None, bank_sizes, bank_cohesions, 0.0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -463,5 +642,44 @@ mod tests {
         });
         assert_eq!(*seen.borrow(), Some(TieKind::Flat));
         assert!(r.iter().all(Option::is_none));
+    }
+
+    #[test]
+    fn bank_neutral_key_matrix_prevents_close_range_inversion_and_uneven_bank_bias() {
+        // Row 0 covers 35% of 20 cells with target peak +0.85 over +0.20 background.
+        // Row 1 is uniformly elevated on foreground/midground (+0.55 vs +0.40) to simulate rank inversion
+        // if arithmetic full-row mean were used instead of bottom-25% Q0..Q25 background baseline.
+        let mut r0 = vec![0.20f32; 20];
+        let mut r1 = vec![0.40f32; 20];
+        for i in 0..7 {
+            r0[i] = 0.85;
+            r1[i] = 0.70;
+        }
+        let m = bank_neutral_key_matrix(&[r0, r1], &[18, 9], &[0.80, 0.80]);
+        assert!(
+            m[0][0] > m[1][0] && m[0][0] > 0.0,
+            "close-range target row 0 must clearly outrank distractor row 1: r0[0]={}, r1[0]={}",
+            m[0][0],
+            m[1][0]
+        );
+
+        // Single-column across multiple rows (n=1 patch): skips degenerate row centering.
+        let one_col = bank_neutral_key_matrix(&[vec![0.75], vec![0.25]], &[4, 4], &[0.5, 0.5]);
+        assert!(one_col[0][0] > one_col[1][0] && one_col[0][0].is_finite());
+
+        // Lone candidate cell keeps positive relative score instead of collapsing to 0.
+        let lone = bank_neutral_key_matrix(&[vec![0.88]], &[1], &[0.0]);
+        assert!(near(lone[0][0], 0.88));
+
+        // Unequal bank size k=19 vs k=9 with identical scores: smaller bank gets smaller Gumbel penalty.
+        let equal_rows = vec![vec![0.1, 0.2, 0.8, 0.15, 0.12], vec![0.1, 0.2, 0.8, 0.15, 0.12]];
+        let res = bank_neutral_key_matrix(&equal_rows, &[19, 9], &[0.0, 0.0]);
+        assert!(res[1][2] > res[0][2], "k=9 should not over-penalize relative to k=19");
+
+        // Prejudice relative penalty suppresses high-prejudice cell without wiping unrelated rows.
+        let raw = vec![vec![0.2, 0.8, 0.2, 0.2, 0.2], vec![0.2, 0.78, 0.2, 0.2, 0.2]];
+        let prej = vec![vec![0.1, 0.9, 0.1, 0.1, 0.1], vec![0.1, 0.1, 0.1, 0.1, 0.1]];
+        let penalized = bank_neutral_key_matrix_with_prejudice(&raw, Some(&prej), &[8, 8], &[0.5, 0.5], 0.5);
+        assert!(penalized[1][1] > penalized[0][1]);
     }
 }

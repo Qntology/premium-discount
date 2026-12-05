@@ -43,7 +43,9 @@ pub mod temporal;
 mod persist;
 
 pub use ledger::{Band, Ledger, Level};
-pub use matrix::{AssignDiag, TieKind};
+pub use matrix::{
+    bank_neutral_key_matrix, bank_neutral_key_matrix_with_prejudice, AssignDiag, TieKind,
+};
 pub use moments::{backoff, Moments};
 pub use scope::{team_fate, MinObs, RunRetire, Scope, TeamFate, WriteMode};
 pub use stats::{
