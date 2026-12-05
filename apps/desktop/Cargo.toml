@@ -33,3 +33,8 @@ tokio = { version = "1", features = ["sync"] }
 
 # 프로필(debug = 0, gemm-common · gemm-f16 opt-level 3)과 candle 포크 [patch.crates-io] 는 루트 작업 공간(../../Cargo.toml)에 있다.
 # 예전에는 이 매니페스트 · app/Cargo.toml · crates/Cargo.toml 이 같은 줄을 따로 들고 있었다.
+
+[patch.crates-io]
+candle-core       = { git = "https://github.com/Qntology/candle-rocm-vulkan", rev = "f73415d4d149d7949e8a6a94911af670e4e10f7f" }
+candle-nn         = { git = "https://github.com/Qntology/candle-rocm-vulkan", rev = "f73415d4d149d7949e8a6a94911af670e4e10f7f" }
+candle-flash-attn = { git = "https://github.com/Qntology/candle-rocm-vulkan", rev = "f73415d4d149d7949e8a6a94911af670e4e10f7f" }
