@@ -78,6 +78,7 @@ class PdEvalNavHeadTorch(nn.Module):
         s_max = float(torch.linalg.svdvals(rb @ ra.t())[0].item())
         if s_max > delta:
             self.post_b.data.mul_(delta / (s_max + 1e-12))
+            s_max = float(delta)
         return s_max
 
     def forward_raw(self, x: torch.Tensor) -> torch.Tensor:
@@ -124,6 +125,39 @@ class PdEvalNavHeadTorch(nn.Module):
         return sd
 
 
+def select_role_priority_leaves(
+    candidates: List[Dict[str, object]],
+    j_max: int = 5,
+) -> List[Dict[str, object]]:
+    """QWENGYRE role-priority leaf selection keeping at most `J_max = 5` counterfactually paired branches."""
+    if j_max <= 0 or not candidates:
+        return []
+    ordered = sorted(
+        candidates,
+        key=lambda c: (
+            int(c.get("priority_tier", 1)),
+            -float(c.get("utility", 0.0)),
+            -int(c.get("tokens", 1)),
+            str(c.get("id", "")),
+        ),
+    )
+    return ordered[: int(j_max)]
+
+
+def clip_seq_ratio_loss(
+    logp_new: torch.Tensor,
+    logp_old: torch.Tensor,
+    adv: torch.Tensor,
+    seq_clip: Tuple[float, float] = (0.995, 1.005),
+    tok_cap: float = 5.0,
+) -> torch.Tensor:
+    """QWENGYRE detached sequence importance ratio `[0.995, 1.005]` with per-token cap `5.0`."""
+    delta_lp = logp_new - logp_old.detach()
+    tok_ratio = torch.exp(delta_lp.clamp(max=float(np.log(tok_cap))))
+    seq_ratio = torch.exp(delta_lp.mean(dim=-1, keepdim=True)).detach().clamp(seq_clip[0], seq_clip[1])
+    return -(seq_ratio * tok_ratio * adv.detach()).mean()
+
+
 def _generate_synthetic_quadruples(
     num_episodes: int,
     dim: int,
@@ -149,7 +183,10 @@ def _generate_synthetic_quadruples(
         twin /= max(1e-8, float(np.linalg.norm(twin)))
 
         st = statuses[i % len(statuses)]
-        target_score, weight = select_4tier_target(st, preserved_state_fidelity=0.92)
+        assessable = not (st == "timeout" and (i % 14 == 10))
+        target_score, weight = select_4tier_target(st, preserved_state_fidelity=0.92, assessable=assessable)
+        pref_toks = 16 + int(i % 9)
+        br_toks = [12 + int(i % 5), 18 + int((i * 3) % 7)]
         episodes.append(
             {
                 "prefix_x": torch.from_numpy(canon).to(device),
@@ -161,6 +198,9 @@ def _generate_synthetic_quadruples(
                     ],
                     dim=0,
                 ),
+                "prefix_tokens": pref_toks,
+                "branch_tokens": br_toks,
+                "assessable": assessable,
                 "target": float(target_score),
                 "weight": float(weight),
                 "status": st,
@@ -195,11 +235,18 @@ def train_pd_eval_nav(
             row = json.loads(line)
             if "prefix_vec" in row and "branch_vecs" in row:
                 st = str(row.get("status", "pass"))
-                tgt, w = select_4tier_target(st, float(row.get("fidelity", 1.0)))
+                assessable = bool(row.get("assessable", True))
+                tgt, w = select_4tier_target(st, float(row.get("fidelity", 1.0)), assessable=assessable)
+                br_toks = [int(x) for x in row.get("branch_tokens", [16, 16])[:2]]
+                while len(br_toks) < 2:
+                    br_toks.append(16)
                 episodes.append(
                     {
                         "prefix_x": torch.tensor(row["prefix_vec"], dtype=torch.float32, device=device),
                         "branch_x": torch.tensor(row["branch_vecs"], dtype=torch.float32, device=device),
+                        "prefix_tokens": int(row.get("prefix_tokens", 16)),
+                        "branch_tokens": br_toks,
+                        "assessable": assessable,
                         "target": tgt,
                         "weight": w,
                         "status": st,
@@ -240,6 +287,8 @@ def train_pd_eval_nav(
             shared_prefix_loss=prefix_loss,
             sibling_margin_loss=sibling_margin,
             lambda_cf=0.25,
+            branch_token_counts=ep.get("branch_tokens"),
+            shared_prefix_tokens=int(ep.get("prefix_tokens", 0)),
         ) * float(ep["weight"])
 
         opt.zero_grad()

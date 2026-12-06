@@ -4,10 +4,11 @@ Implements all Doc 3/4/5 requirements cleanly:
 - Unit-RMS Q8_0 GDG2 decoding + GDR1 crop/hard-negative targets + GDT1 role-isolated phrase banks
 - Masked Partial DWConv3x3 (`groups=in_dim`) preventing 5/9 checkerboard attenuation & closed-cell bleed
 - Option B manifold isolation (`ctx_proj(g_raw.detach())`)
-- Offline VHA (`h_q_phys=2, h_kv=2 -> h_v=4, hd=192`, KV-group-major) applied to BOTH `u_pool` and
-  `v_patch` with thin QR-SVD Weyl clipping (`delta=0.15`), absorbed in FP64 into `heads.rs` keys
-- 2-stage 5-term curriculum: global KD, provenance-masked Gram KD, Gumbel surprisal, crop/NegKind
-  sibling margin, and single-pass `N=356` FlashMask-3 1-Way checkerboard consistency
+- Offline Virtual-Q Subgroup Sharing VHA (`h_kv = H = 4` full-rank KV untouched; Q partitioned into
+  `g_q=2` virtual groups over `h_q_phys=2` physical probes, `hd=192`, KV-group-major) applied to
+  BOTH `u_pool` and `v_patch` with thin QR-SVD Weyl clipping (`delta=0.15`), absorbed in FP64 into `heads.rs` keys
+- 2-stage 5-term curriculum: global KD, Legible-only provenance Gram KD, Gumbel surprisal, crop/NegKind
+  sibling margin, and single-pass `N=356` FlashMask-3 1-Way checkerboard + cross-view Gram consistency
 - Post-merge `NormWatchdog` calibration (`watchdog_bounds`), zero-FP16 check, atomic safetensors export
 - Rule 7 guard: rejects holdout seed 20261126 unless `--release-seal` is explicitly passed.
 """
@@ -104,21 +105,19 @@ class GemmaDensePatchHeadTorch(nn.Module):
         self.dw_bias = nn.Parameter(torch.zeros(in_dim, dtype=torch.float32))
         self.local_gate = nn.Parameter(torch.zeros(in_dim, dtype=torch.float32))
 
+        # Full-rank KV projections (`H_kv = num_heads` untouched; zero KV repeat_interleave collapse).
+        self.v_proj = nn.Linear(in_dim, in_dim, bias=True)
+        self.k_proj = nn.Linear(in_dim, in_dim, bias=True)
         if use_vha:
-            kv_dim = self.h_kv * self.hd
-            self.v_proj_phys = nn.Linear(in_dim, kv_dim, bias=True)
-            self.k_proj_phys = nn.Linear(in_dim, kv_dim, bias=True)
             self.q_probe_phys = nn.Parameter(torch.randn(self.h_q_phys, self.hd) * (1.0 / math.sqrt(self.hd)))
             self.vha = VhaReparamAdapter(
                 h_q_phys=self.h_q_phys,
                 h_kv=self.h_kv,
                 head_dim=self.hd,
-                post_rank=max(1, self.h_q_phys // 2),
+                post_rank=max(1, self.h_q_phys),
                 delta=vha_delta,
             )
         else:
-            self.v_proj = nn.Linear(in_dim, in_dim, bias=True)
-            self.k_proj = nn.Linear(in_dim, in_dim, bias=True)
             self.q_probe = nn.Parameter(torch.randn(num_heads, self.hd) * (1.0 / math.sqrt(self.hd)))
             self.vha = None
 
@@ -135,18 +134,6 @@ class GemmaDensePatchHeadTorch(nn.Module):
         nn.init.zeros_(self.mlp_fc1.bias)
         nn.init.normal_(self.mlp_fc2.weight, std=0.02)
         nn.init.zeros_(self.mlp_fc2.bias)
-
-    def _effective_kv_weights(self) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
-        """Expands GQA-2 physical KV weights `[h_kv * hd, in_dim]` -> `[num_heads * hd, in_dim]` (KV-group-major)."""
-        kw = self.k_proj_phys.weight.reshape(self.h_kv, self.hd, self.in_dim)
-        kb = self.k_proj_phys.bias.reshape(self.h_kv, self.hd)
-        vw = self.v_proj_phys.weight.reshape(self.h_kv, self.hd, self.in_dim)
-        vb = self.v_proj_phys.bias.reshape(self.h_kv, self.hd)
-        kw_exp = kw.repeat_interleave(self.h_q_phys, dim=0).reshape(self.in_dim, self.in_dim)
-        kb_exp = kb.repeat_interleave(self.h_q_phys, dim=0).reshape(self.in_dim)
-        vw_exp = vw.repeat_interleave(self.h_q_phys, dim=0).reshape(self.in_dim, self.in_dim)
-        vb_exp = vb.repeat_interleave(self.h_q_phys, dim=0).reshape(self.in_dim)
-        return kw_exp, kb_exp, vw_exp, vb_exp
 
     def forward(
         self,
@@ -179,14 +166,11 @@ class GemmaDensePatchHeadTorch(nn.Module):
         x_open = x_local.index_select(0, open_idx)
         m = x_open.shape[0]
 
+        v = self.v_proj(x_open)
+        k = self.k_proj(x_open).view(m, self.num_heads, self.hd)
         if self.use_vha and self.vha is not None:
-            kw_exp, kb_exp, vw_exp, vb_exp = self._effective_kv_weights()
-            v = F.linear(x_open, vw_exp, vb_exp)
-            k = F.linear(x_open, kw_exp, kb_exp).view(m, self.num_heads, self.hd)
             q_virt = self.vha.expand_query_before_norm(self.q_probe_phys)  # [nh, hd]
         else:
-            v = self.v_proj(x_open)
-            k = self.k_proj(x_open).view(m, self.num_heads, self.hd)
             q_virt = self.q_probe
 
         k_t = k.transpose(0, 1)  # [nh, m, hd]
@@ -232,18 +216,17 @@ class GemmaDensePatchHeadTorch(nn.Module):
         watchdog_bounds: Optional[Tuple[float, float]] = None,
     ) -> Dict[str, torch.Tensor]:
         """Exports merged F32 checkpoint matching `heads.rs::GemmaDensePatchHead::from_vb` (zero F16)."""
+        kw_exp, kb_exp = self.k_proj.weight.detach(), self.k_proj.bias.detach()
+        vw_exp, vb_exp = self.v_proj.weight.detach(), self.v_proj.bias.detach()
         if self.use_vha and self.vha is not None:
             q_abs, _ = self.vha.merge_q_weight_out_in(
                 self.q_probe_phys.unsqueeze(-1).reshape(self.h_q_phys * self.hd, 1),
                 None,
             )
             q_probe_export = q_abs.reshape(self.num_heads, self.hd)
-            kw_exp, kb_exp, vw_exp, vb_exp = self._effective_kv_weights()
             out_w_export = self.vha.absorb_o_weight_out_in(self.out_proj.weight)
         else:
             q_probe_export = self.q_probe.detach()
-            kw_exp, kb_exp = self.k_proj.weight.detach(), self.k_proj.bias.detach()
-            vw_exp, vb_exp = self.v_proj.weight.detach(), self.v_proj.bias.detach()
             out_w_export = self.out_proj.weight.detach()
 
         sd = {
@@ -297,10 +280,13 @@ def _compute_teacher_gram_and_prov(
     verdict_arr: np.ndarray,
 ) -> Tuple[torch.Tensor, torch.Tensor]:
     """Computes normalized patch feature Gram target and binary provenance mask `m_p^prov`."""
-    # LegibilityVerdict: Blank=2 (`legibility_verdict != 2`) + raw amplitude fallback > 1e-4
+    # LegibilityVerdict: Legible=0 (strict foreground), fallback != Illegible/Blank -> != Blank=2 -> amplitude
     with torch.no_grad():
         norms = h_tap_t.pow(2).mean(dim=-1).sqrt()
-        fg = (norms > 1e-4) & (torch.from_numpy(verdict_arr != 2).to(h_tap_t.device))
+        v_t = torch.from_numpy(verdict_arr).to(h_tap_t.device)
+        fg = (norms > 1e-4) & (v_t == 0)
+        if int(fg.sum().item()) == 0:
+            fg = (norms > 1e-4) & (v_t != 2)
         if int(fg.sum().item()) == 0:
             fg = norms > 0
         if int(fg.sum().item()) == 0:
@@ -431,15 +417,23 @@ def train_gemma_dense(
                     assert fourvec_to_dense_bool_mask(lts, lte, uts, ute)[0, 0]
                 out_sparse = model(h_tap, (gh, gw), checker)
                 idx_t = out_sparse["open_indices"]
-                loss_cons = F.mse_loss(out_sparse["patch_embeds"], out_full["patch_embeds"].index_select(0, idx_t).detach())
-                loss = loss + 0.5 * loss_cons
+                full_sub = out_full["patch_embeds"].index_select(0, idx_t).detach()
+                loss_cons = F.mse_loss(out_sparse["patch_embeds"], full_sub)
+                # Foreground cross-view Gram anchoring across sparse vs canonical pass
+                fg_sub = fg_mask.index_select(0, idx_t)
+                m_sub = torch.outer(fg_sub, fg_sub)
+                den_sub = m_sub.sum().clamp(min=1.0)
+                gram_sp = out_sparse["patch_embeds"] @ out_sparse["patch_embeds"].t()
+                gram_fs = full_sub @ full_sub.t()
+                loss_gram_xv = (m_sub * (gram_sp - gram_fs).pow(2)).sum() / den_sub
+                loss = loss + 0.5 * loss_cons + 0.25 * loss_gram_xv
 
         opt.zero_grad()
         loss.backward()
         torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
         opt.step()
         if model.vha is not None:
-            model.vha.clip_postmix_spectrum_()
+            model.vha.clip_spectrum_(delta_premix=0.15, delta_postmix=0.15)
         sched.step()
         last_loss = float(loss.item())
 

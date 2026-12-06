@@ -70,9 +70,13 @@ def fit_constrained_bilinear_kpm2(
     z_next: np.ndarray,
     lambda_a: float = 1e-2,
     lambda_ratio: float = 30.0,
+    u_max: Optional[np.ndarray] = None,
+    a_max_sv: float = 0.95,
+    total_op_cap: float = 0.995,
+    control_delta_cap: float = 0.25,
 ) -> Tuple[np.ndarray, np.ndarray, np.ndarray, Dict[str, float]]:
-    """Solves constrained KPM2 with anisotropic ridge `lambda_N = 30 * lambda_A`, SVD clip `[0.85, 0.995]`,
-    and median-norm gain calibration preserving `sigma_max(A) <= 0.999`."""
+    """Solves constrained KPM2 with anisotropic ridge `lambda_N = 30 * lambda_A`, SVD clip `[0.85, 0.95]`,
+    two-sided bilinear + `B u_t` spectral certificate, and median-norm gain calibration."""
     n, dz = z_t.shape
     du = u_t.shape[1]
     # Design features: [z_t (dz) | u_t (du) | u_{t,0}*z_t (dz) | ... | u_{t,du-1}*z_t (dz)]
@@ -89,35 +93,73 @@ def fit_constrained_bilinear_kpm2(
     w_all = np.linalg.solve(xtx, x.T @ y).T  # [dz, total_cols]
 
     a = w_all[:, :dz]
-    b = w_all[:, dz : dz + du]
-    g_raw = w_all[:, dz + du :].reshape(dz, du, dz).transpose(1, 0, 2)  # [du, dz, dz]
+    b = w_all[:, dz : dz + du].copy()
+    g_raw = w_all[:, dz + du :].reshape(dz, du, dz).transpose(1, 0, 2).copy()  # [du, dz, dz]
 
-    # SVD clip eigenvalues/singular values of A to [0.85, 0.995]
+    # SVD clip singular values of A to [0.85, a_max_sv]
     u_svd, s_svd, vh_svd = np.linalg.svd(a, full_matrices=False)
-    s_clipped = np.clip(s_svd, 0.85, 0.995)
+    s_clipped = np.clip(s_svd, 0.85, a_max_sv)
     a_clip = (u_svd * s_clipped[None, :]) @ vh_svd
 
-    # Predict next raw vectors and calibrate gain around median norm inside NormWatchdog band [0.80, 1.25]
+    u_bound = (
+        np.asarray(u_max, dtype=np.float64)
+        if u_max is not None
+        else np.maximum(np.max(np.abs(u_t), axis=0).astype(np.float64), 1.0)
+    )
+
+    def _op_norms(b_mat: np.ndarray, g_arr: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
+        gn = np.array([float(np.linalg.svdvals(g_arr[m])[0]) for m in range(du)], dtype=np.float64)
+        bn = np.array([float(np.linalg.norm(b_mat[:, m])) for m in range(du)], dtype=np.float64)
+        return gn, bn
+
+    # Two-sided bilinear certificate before median gain calibration
+    sigma_a0 = float(np.linalg.svdvals(a_clip)[0])
+    gn0, bn0 = _op_norms(b, g_raw)
+    bilin_budget0 = float(np.dot(u_bound, gn0))
+    avail_bilin = max(0.0, total_op_cap - sigma_a0)
+    if bilin_budget0 > avail_bilin and bilin_budget0 > 1e-12:
+        g_raw *= avail_bilin / (bilin_budget0 + 1e-12)
+        gn0, bn0 = _op_norms(b, g_raw)
+    ctrl_budget0 = float(np.dot(u_bound, gn0 + bn0))
+    if ctrl_budget0 > control_delta_cap and ctrl_budget0 > 1e-12:
+        scale_c = control_delta_cap / (ctrl_budget0 + 1e-12)
+        g_raw *= scale_c
+        b *= scale_c
+
+    # Predict next raw vectors and calibrate gain around median norm while strictly preserving spectral bounds
     pred_raw = z_t @ a_clip.T + u_t @ b.T
     for m in range(du):
-        pred_raw += (u_t[:, m : m + 1] * (z_t @ g_raw[m].T))
+        pred_raw += u_t[:, m : m + 1] * (z_t @ g_raw[m].T)
     med_norm = float(np.median(np.linalg.norm(pred_raw, axis=-1)))
     gain = 1.0 / max(0.5, med_norm)
-    # Only rescale B and G freely if scaling A would violate sigma_max(A) <= 0.999
-    if float(np.linalg.svdvals(a_clip * gain)[0]) <= 0.999:
+
+    sigma_a = float(np.linalg.svdvals(a_clip)[0])
+    gn, bn = _op_norms(b, g_raw)
+    bilin_sum = float(np.dot(u_bound, gn))
+    ctrl_sum = float(np.dot(u_bound, gn + bn))
+
+    # Scale A only if it stays within a_max_sv and preserves total_op_cap with G
+    if sigma_a * gain <= a_max_sv and (sigma_a + bilin_sum) * gain <= total_op_cap:
         a_out = a_clip * gain
+        bg_gain = min(gain, control_delta_cap / ctrl_sum if ctrl_sum > 1e-12 else gain)
     else:
         a_out = a_clip
-    b_out = b * gain
-    g_out = g_raw * gain
+        max_g_gain = max(0.0, total_op_cap - sigma_a) / bilin_sum if bilin_sum > 1e-12 else gain
+        max_c_gain = control_delta_cap / ctrl_sum if ctrl_sum > 1e-12 else gain
+        bg_gain = min(gain, max_g_gain, max_c_gain)
+    b_out = b * bg_gain
+    g_out = g_raw * bg_gain
 
     pred_final = z_t @ a_out.T + u_t @ b_out.T
     for m in range(du):
-        pred_final += (u_t[:, m : m + 1] * (z_t @ g_out[m].T))
+        pred_final += u_t[:, m : m + 1] * (z_t @ g_out[m].T)
     pred_norms = np.linalg.norm(pred_final, axis=-1)
     pred_unit = pred_final / np.maximum(1e-12, pred_norms[:, None])
     cos_1step = float(np.mean(np.sum(pred_unit * z_next, axis=-1)))
     sigma_max = float(np.linalg.svdvals(a_out)[0])
+    gn_f, bn_f = _op_norms(b_out, g_out)
+    bilin_op_sum = float(np.dot(u_bound, gn_f))
+    control_step_bound = float(np.dot(u_bound, gn_f + bn_f))
 
     metrics = {
         "median_raw_norm": float(np.median(pred_norms)),
@@ -125,8 +167,43 @@ def fit_constrained_bilinear_kpm2(
         "max_raw_norm": float(np.max(pred_norms)),
         "cos_1step": cos_1step,
         "sigma_max_a": sigma_max,
+        "bilin_op_sum": bilin_op_sum,
+        "control_step_bound": control_step_bound,
+        "total_op_norm": sigma_max + bilin_op_sum,
     }
     return a_out.astype(np.float32), b_out.astype(np.float32), g_out.astype(np.float32), metrics
+
+
+def verify_rollout_watchdog(
+    a: np.ndarray,
+    b: np.ndarray,
+    g: np.ndarray,
+    z0: np.ndarray,
+    u_seq: np.ndarray,
+    wd_min: float = 1e-3,
+    wd_max: float = 100.0,
+) -> Tuple[float, float, int]:
+    """Rolls out Koopman `KPM2` over `u_seq` and counts raw-norm NormWatchdog fallbacks."""
+    z = z0.astype(np.float64).copy()
+    z /= max(1e-12, float(np.linalg.norm(z)))
+    a64 = a.astype(np.float64)
+    b64 = b.astype(np.float64)
+    g64 = g.astype(np.float64)
+    min_n = float("inf")
+    max_n = 0.0
+    fallbacks = 0
+    for step_idx in range(u_seq.shape[0]):
+        u = u_seq[step_idx].astype(np.float64)
+        z_raw = a64 @ z + b64 @ u
+        for m in range(len(u)):
+            z_raw = z_raw + u[m] * (g64[m] @ z)
+        norm = float(np.linalg.norm(z_raw))
+        min_n = min(min_n, norm)
+        max_n = max(max_n, norm)
+        if not np.isfinite(norm) or norm < wd_min or norm > wd_max:
+            fallbacks += 1
+        z = z_raw / max(1e-12, norm)
+    return min_n, max_n, fallbacks
 
 
 def train_reflex_gmo(

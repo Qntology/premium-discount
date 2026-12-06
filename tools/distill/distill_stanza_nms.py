@@ -21,7 +21,13 @@ import torch.nn.functional as F
 from safetensors.torch import save_file
 
 from snms_shard_io import Snms1Record, Snms1SpanTarget, read_snms1, unit_64_np, write_snms1
-from vha_flashmask import build_document_pack_4vec, fourvec_to_dense_bool_mask, solve_ipo_3phase
+from vha_flashmask import (
+    _clip_postmix_lr_,
+    build_document_pack_4vec,
+    fourvec_to_dense_bool_mask,
+    q8_0_oscillation_damping_loss as q8_0_vha_damping_loss,
+    solve_ipo_3phase,
+)
 
 PACKED_OUT_DIM = 832
 SEM_DIM = 256
@@ -213,6 +219,7 @@ class StaticNmsStudent(nn.Module):
         word_feats: Optional[torch.Tensor] = None,
         oov_vec: Optional[torch.Tensor] = None,
         use_qat: bool = False,
+        post_mix: Optional[torch.Tensor] = None,
     ) -> Dict[str, torch.Tensor]:
         w_cnt = int(word_ptr.numel()) - 1
         d = self.d_model
@@ -264,7 +271,11 @@ class StaticNmsStudent(nn.Module):
         rms = torch.sqrt(res.pow(2).mean(dim=1, keepdim=True) + self.norm_eps)
         conv = (res / rms) * self.rms_weight.unsqueeze(0)
 
-        proj = conv @ w_head.t() + self.b_packed.unsqueeze(0)  # [W, 832]
+        proj_lin = conv @ w_head.t()  # [W, 832]
+        if post_mix is not None:
+            pm = post_mix.to(dtype=proj_lin.dtype, device=proj_lin.device)
+            proj_lin = torch.einsum("ij,wjc->wic", pm, proj_lin.reshape(w_cnt, 13, 64)).reshape(w_cnt, PACKED_OUT_DIM)
+        proj = proj_lin + self.b_packed.unsqueeze(0)  # [W, 832]
         p_head = proj[:, 0:256]
         p_mod = proj[:, 256:512]
         aux_polar = proj[:, 512:528]
@@ -577,6 +588,7 @@ def cmd_train(args: argparse.Namespace) -> None:
     if recs:
         lts, lte, uts, ute = build_document_pack_4vec([lengths[i] for i in buckets[0]], causal=False)
         assert fourvec_to_dense_bool_mask(lts, lte, uts, ute).shape[0] == sum(lengths[i] for i in buckets[0])
+    ipo_order = [idx for bkt in buckets for idx in bkt] or list(range(len(recs)))
 
     def tokenize_rec(rec: Snms1Record) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         sub_ids: List[int] = []
@@ -593,6 +605,7 @@ def cmd_train(args: argparse.Namespace) -> None:
     cached = [(r, *tokenize_rec(r)) for r in recs]
     qat_start = int(0.80 * steps)
     damp_start = int(0.90 * steps)
+    eye13 = torch.eye(13, dtype=torch.float32)
 
     model.train()
     for step in range(steps):
@@ -605,9 +618,12 @@ def cmd_train(args: argparse.Namespace) -> None:
                 post_b.zero_()
             vha_merged = True
 
-        r, sub_t, ptr_t, teacher_sem = cached[step % len(cached)]
+        r, sub_t, ptr_t, teacher_sem = cached[ipo_order[step % len(ipo_order)]]
         use_qat = step >= qat_start
-        out = model(sub_t, ptr_t, use_qat=use_qat)
+        cur_post = None if vha_merged else (eye13 + (post_b @ post_a.t()))
+        prev_w_packed = model.w_packed.detach().clone() if step >= damp_start else None
+        prev_vocab = model.vocab_table.detach().clone() if step >= damp_start else None
+        out = model(sub_t, ptr_t, use_qat=use_qat, post_mix=cur_post)
         loss = compute_4way_distill_loss(
             out,
             model,
@@ -621,15 +637,18 @@ def cmd_train(args: argparse.Namespace) -> None:
             m_norm = torch.linalg.matrix_norm(post_b @ post_a.t())
             loss = loss + 0.01 * m_norm.pow(2)
         if step >= damp_start:
-            # Final 10%: Nagel Q8_0 oscillation damping on `dw_taps` & `w_packed`
+            # Final 10%: Nagel Q8_0 oscillation damping strictly on Q8_0-exported weights (`w_packed` + `vocab_table`).
             loss = loss + 0.1 * (
-                q8_0_oscillation_damping_loss(model.w_packed) + q8_0_oscillation_damping_loss(model.dw_weight)
+                q8_0_vha_damping_loss(model.w_packed, prev_w_packed, block_size=QK8_0, f16_scale=True)
+                + q8_0_vha_damping_loss(model.vocab_table, prev_vocab, block_size=QK8_0, f16_scale=True)
             )
 
         opt.zero_grad()
         loss.backward()
-        torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+        torch.nn.utils.clip_grad_norm_(list(model.parameters()) + ([post_a, post_b] if not vha_merged else []), 1.0)
         opt.step()
+        if not vha_merged:
+            _clip_postmix_lr_(post_a, post_b, 0.15)
 
     tensors = export_model_q8_tensors(model)
     atomic_export_safetensors(tensors, args.output)
