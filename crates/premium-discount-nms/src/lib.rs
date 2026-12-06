@@ -20,6 +20,7 @@
 //!    `[행 × 열 × 역할]` 주소([`spatial::TableCellContext`])와 그 문맥으로 하는 요청 ↔ 셀 1:1 배정.
 //! 8. [`scope`]   – 원점수에 비례하는 스코프 가산([`scope::AdaptiveScopeBoost`]).
 
+pub mod abc_index;
 pub mod analyze;
 pub mod domain;
 pub mod embed;
@@ -33,10 +34,15 @@ pub mod semantic;
 pub mod scope;
 pub mod span;
 pub mod spatial;
+pub mod surface;
 pub mod temporal;
 pub mod utterance;
 
+pub use abc_index::{
+    AbcSparseIndex, ABC_BLOCK_SIZE, ABC_SUBBLOCK_SIZE, RISE_MAXSCORE_TERM_THRESHOLD,
+};
 pub use domain::{BankBackend, BankMatch, DomainBank, DomainEntry, DomainSpec, Hit};
+pub use surface::{label_embed_surface, match_piece_with_optional_space, LabelCaseVocab};
 
 /// granite 모델이 설치된 곳 (시험 · 진단용)
 #[cfg(feature = "neural")]

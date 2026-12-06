@@ -24,6 +24,7 @@
 #[cfg(feature = "audit")]
 pub mod audit;
 pub mod chain;
+pub mod csls;
 pub mod degeneracy;
 pub mod dimension;
 pub mod faceted;
@@ -42,16 +43,20 @@ pub mod temporal;
 
 mod persist;
 
+pub use csls::{compute_gallery_rt, csls_score, QbNormStats};
 pub use ledger::{Band, Ledger, Level};
 pub use matrix::{
-    bank_neutral_key_matrix, bank_neutral_key_matrix_with_prejudice, AssignDiag, TieKind,
+    bank_neutral_key_matrix, bank_neutral_key_matrix_spherical,
+    bank_neutral_key_matrix_spherical_with_prejudice, bank_neutral_key_matrix_with_prejudice,
+    AssignDiag, TieKind,
 };
 pub use moments::{backoff, Moments};
 pub use scope::{team_fate, MinObs, RunRetire, Scope, TeamFate, WriteMode};
 pub use stats::{
     adaptive_half_life_ms, bank_internal_cohesion, decay_shape, gumbel_expected_max_keff,
-    tie_verdict, CalibrationStat, ConfusionStat, DecayShape, DecayStat, GateStat, RejectStat,
-    ScopeStat, Welford, CALIBRATION_SHRINK_K, DRIFT_HALF_LIFE_GAMMA, DRIFT_HALF_LIFE_TRIGGER_Z,
+    spherical_beta_expected_max, spherical_beta_expected_max_keff, tie_verdict, CalibrationStat,
+    ConfusionStat, DecayShape, DecayStat, GateStat, RejectStat, ScopeStat, Welford,
+    CALIBRATION_SHRINK_K, DRIFT_HALF_LIFE_GAMMA, DRIFT_HALF_LIFE_TRIGGER_Z,
     DRIFT_MIN_HALF_LIFE_MS,
 };
 

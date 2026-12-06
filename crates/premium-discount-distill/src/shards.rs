@@ -285,6 +285,20 @@ pub enum NegKind {
     ValueCF = 1,
     SiblingField = 2,
     Chrome = 3,
+    StalePriorOverride = 4,
+}
+
+impl NegKind {
+    pub fn from_u8(v: u8) -> Option<Self> {
+        match v {
+            0 => Some(Self::LabelEcho),
+            1 => Some(Self::ValueCF),
+            2 => Some(Self::SiblingField),
+            3 => Some(Self::Chrome),
+            4 => Some(Self::StalePriorOverride),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -599,6 +613,161 @@ impl KoopmanDynamics {
             }
         }
         Ok(next)
+    }
+
+    /// Estimates spectral operator norm `||A_eff(u)||_2` via 32-step deterministic power iteration
+    /// for a given control input `u`, without heap allocations on matrix rows.
+    pub fn effective_spectral_norm(&self, u: &[f32]) -> Result<f32> {
+        let dz = self.state_dim;
+        let du = self.control_dim;
+        if dz == 0 || u.len() != du {
+            bail!("spectral norm dims dz={dz}, u={} (want {du})", u.len());
+        }
+        let mut v = vec![0.0f32; dz];
+        for (i, slot) in v.iter_mut().enumerate() {
+            *slot = ((i + 1) as f32).sin() + 1.0;
+        }
+        let norm0 = v.iter().map(|&x| (x as f64) * (x as f64)).sum::<f64>().sqrt();
+        if norm0 > 0.0 {
+            for x in &mut v {
+                *x = ((*x as f64) / norm0) as f32;
+            }
+        }
+        let mut av = vec![0.0f32; dz];
+        let mut atav = vec![0.0f32; dz];
+        let mut sigma_sq = 0.0f64;
+        for _ in 0..32 {
+            // av = (A + sum_m u_m G_m) v
+            for i in 0..dz {
+                let mut acc = 0.0f32;
+                let a_row = &self.a[i * dz..(i + 1) * dz];
+                for j in 0..dz {
+                    acc = a_row[j].mul_add(v[j], acc);
+                }
+                av[i] = acc;
+            }
+            if self.rank == 0 {
+                let mat = dz * dz;
+                for (m, &um) in u.iter().enumerate() {
+                    if um == 0.0 {
+                        continue;
+                    }
+                    let gm = &self.g_full[m * mat..(m + 1) * mat];
+                    for i in 0..dz {
+                        let row = &gm[i * dz..(i + 1) * dz];
+                        let mut dot = 0.0f32;
+                        for j in 0..dz {
+                            dot = row[j].mul_add(v[j], dot);
+                        }
+                        av[i] = um.mul_add(dot, av[i]);
+                    }
+                }
+            } else {
+                let r = self.rank;
+                let pair = 2 * dz * r;
+                let mut tmp = vec![0.0f32; r];
+                for (m, &um) in u.iter().enumerate() {
+                    if um == 0.0 {
+                        continue;
+                    }
+                    let base = m * pair;
+                    let u_mat = &self.g_lowrank[base..base + dz * r];
+                    let v_mat = &self.g_lowrank[base + dz * r..base + pair];
+                    tmp.fill(0.0);
+                    for j in 0..dz {
+                        let vj = v[j];
+                        for ri in 0..r {
+                            tmp[ri] = v_mat[j * r + ri].mul_add(vj, tmp[ri]);
+                        }
+                    }
+                    for i in 0..dz {
+                        let mut dot = 0.0f32;
+                        for ri in 0..r {
+                            dot = u_mat[i * r + ri].mul_add(tmp[ri], dot);
+                        }
+                        av[i] = um.mul_add(dot, av[i]);
+                    }
+                }
+            }
+
+            // atav = (A + sum_m u_m G_m)^T av
+            for j in 0..dz {
+                let mut acc = 0.0f32;
+                for i in 0..dz {
+                    acc = self.a[i * dz + j].mul_add(av[i], acc);
+                }
+                atav[j] = acc;
+            }
+            if self.rank == 0 {
+                let mat = dz * dz;
+                for (m, &um) in u.iter().enumerate() {
+                    if um == 0.0 {
+                        continue;
+                    }
+                    let gm = &self.g_full[m * mat..(m + 1) * mat];
+                    for j in 0..dz {
+                        let mut dot = 0.0f32;
+                        for i in 0..dz {
+                            dot = gm[i * dz + j].mul_add(av[i], dot);
+                        }
+                        atav[j] = um.mul_add(dot, atav[j]);
+                    }
+                }
+            } else {
+                let r = self.rank;
+                let pair = 2 * dz * r;
+                let mut tmp = vec![0.0f32; r];
+                for (m, &um) in u.iter().enumerate() {
+                    if um == 0.0 {
+                        continue;
+                    }
+                    let base = m * pair;
+                    let u_mat = &self.g_lowrank[base..base + dz * r];
+                    let v_mat = &self.g_lowrank[base + dz * r..base + pair];
+                    tmp.fill(0.0);
+                    for i in 0..dz {
+                        let avi = av[i];
+                        for ri in 0..r {
+                            tmp[ri] = u_mat[i * r + ri].mul_add(avi, tmp[ri]);
+                        }
+                    }
+                    for j in 0..dz {
+                        let mut dot = 0.0f32;
+                        for ri in 0..r {
+                            dot = v_mat[j * r + ri].mul_add(tmp[ri], dot);
+                        }
+                        atav[j] = um.mul_add(dot, atav[j]);
+                    }
+                }
+            }
+
+            let nrm = atav.iter().map(|&x| (x as f64) * (x as f64)).sum::<f64>().sqrt();
+            sigma_sq = nrm;
+            if nrm <= 1e-12 || !nrm.is_finite() {
+                break;
+            }
+            for j in 0..dz {
+                v[j] = ((atav[j] as f64) / nrm) as f32;
+            }
+        }
+        Ok(sigma_sq.sqrt() as f32)
+    }
+
+    /// Computes training spectral stability penalty `sum_u max(0, ||A_eff(u)||_2 - rho_cap)^2`
+    /// keeping bilinear Koopman rollouts inside the spectral unit disk (`rho_cap <= 1.0`).
+    pub fn spectral_stability_penalty(&self, control_samples: &[&[f32]], rho_cap: f32) -> Result<f32> {
+        let mut penalty = 0.0f32;
+        for &u in control_samples {
+            let norm = self.effective_spectral_norm(u)?;
+            let excess = (norm - rho_cap).max(0.0);
+            penalty += excess * excess;
+        }
+        Ok(penalty)
+    }
+
+    /// Returns `true` iff every control point satisfies `||A_eff(u)||_2 <= rho_cap`.
+    pub fn verify_spectral_stability(&self, control_samples: &[&[f32]], rho_cap: f32) -> Result<bool> {
+        Ok(self.spectral_stability_penalty(control_samples, rho_cap)? <= 1e-6)
     }
 }
 

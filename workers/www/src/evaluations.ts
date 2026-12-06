@@ -492,17 +492,49 @@ async function searchEvaluations(request: Request, env: EvalEnv, origin: string,
 		if (!to) throw new ValidationError('to must be a non-zero address')
 		filter.to = to
 	}
-	// 등급 조건. 판정은 Vectorize 메타데이터가 아니라 D1(eval_verdicts)에 있어서 받아 온 뒤에 거른다
 	const tiers = body.tier === undefined ? null : parseTierFilter(body.tier)
+	let matches: Array<{ id: string; score: number; metadata?: Record<string, unknown> }> = []
+	const verdicts = new Map<string, VerdictSummary>()
+	if (tiers) {
+		const preFilter: Record<string, unknown> = { ...filter }
+		if (tiers.length === 1) {
+			preFilter.tier = tiers[0]
+			if (tiers[0] === 'premium') preFilter.active = true
+		} else {
+			preFilter.tier = { $in: tiers }
+		}
+		try {
+			const preRes = await env.EVAL_VECTORIZE.query(vector, {
+				topK: Math.min(TOP_K_MAX, topK * 3),
+				returnMetadata: true,
+				filter: preFilter as Record<string, string>,
+			})
+			const preVerdicts = await verdictSummaries(env, preRes.matches.map((m) => m.id))
+			for (const [k, v] of preVerdicts) verdicts.set(k, v)
+			for (const m of preRes.matches) {
+				if (tiers.includes(preVerdicts.get(m.id)?.tier ?? 'unrated')) matches.push(m)
+			}
+		} catch {
+			// Fall back to overfetched unfiltered query if pre-filter index metadata is unavailable
+		}
+	}
 
-	const result = await env.EVAL_VECTORIZE.query(vector, {
-		// 거르고도 topK가 차도록 등급 조건이 있으면 세 배까지 받아 온다
-		topK: tiers ? Math.min(TOP_K_MAX, topK * 3) : topK,
-		returnMetadata: true,
-		...(Object.keys(filter).length ? { filter } : {}),
-	})
-	const verdicts = await verdictSummaries(env, result.matches.map((m) => m.id))
-	const matches = tiers ? result.matches.filter((m) => tiers.includes(verdicts.get(m.id)?.tier ?? 'unrated')) : result.matches
+	if (!tiers || matches.length < topK) {
+		const result = await env.EVAL_VECTORIZE.query(vector, {
+			// 거르고도 topK가 차도록 등급 조건이 있으면 세 배까지 받아 온다
+			topK: tiers ? Math.min(TOP_K_MAX, topK * 3) : topK,
+			returnMetadata: true,
+			...(Object.keys(filter).length ? { filter } : {}),
+		})
+		const fbVerdicts = await verdictSummaries(env, result.matches.map((m) => m.id))
+		for (const [k, v] of fbVerdicts) {
+			if (!verdicts.has(k)) verdicts.set(k, v)
+		}
+		const fbMatches = tiers ? result.matches.filter((m) => tiers.includes(fbVerdicts.get(m.id)?.tier ?? 'unrated')) : result.matches
+		for (const m of fbMatches) {
+			if (!matches.some((prev) => prev.id === m.id)) matches.push(m)
+		}
+	}
 
 	return json(
 		{

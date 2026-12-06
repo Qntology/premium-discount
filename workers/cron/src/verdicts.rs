@@ -142,6 +142,7 @@ pub async fn process_verdicts(env: &Env, now: f64) -> R<(f64, f64)> {
     }
 
     let mut judged: Vec<V> = Vec::new();
+    let mut vec_updates: Vec<(String, &'static str, bool)> = Vec::new();
     for r in rows.values() {
         let mut bs = Baselines::default();
         for s in scopes_of(&r.g("cc")?, &r.g("to")?) {
@@ -156,20 +157,28 @@ pub async fn process_verdicts(env: &Env, now: f64) -> R<(f64, f64)> {
         let prev_tier = r.g("tier")?;
         let prev_since = r.g("tier_since")?;
         let known = tier_of(&prev_tier);
+        let superseded = strict_eq(&r.g("superseded")?, &V::Num(1.0));
         let cx = Context {
             track: track(),
             baselines: &bs,
             prev: Prev { tier: known.unwrap_or(Tier::Unrated), since_ms: prev_since.to_num() as i64 },
             now_ms: now as i64,
             duel: None,
-            superseded: strict_eq(&r.g("superseded")?, &V::Num(1.0)),
+            superseded,
         };
         let v = judge_in(math(), r.g("evidence")?.to_num(), r.g("value")?.to_num(), &cx, params());
         // since: 등급이 그대로면 직전 값(D1 의 tier_since 그대로), 바뀌면 now. 모르는 글의 직전 등급과는 늘 다르다
         let since = if known == Some(v.tier) { prev_since } else { V::Num(now) };
+        let tier_name = v.tier.name();
+        let eval_id = r.g("eval_id")?;
+        if known != Some(v.tier) || superseded {
+            if let Some(id_s) = eval_id.as_str() {
+                vec_updates.push((id_s.to_string(), tier_name, !superseded));
+            }
+        }
         let item = V::new_obj();
-        item.put("id", r.g("eval_id")?);
-        item.put("tier", V::from(v.tier.name()));
+        item.put("id", eval_id);
+        item.put("tier", V::from(tier_name));
         item.put("grade", v.grade.map_or(V::Null, |g| V::Num(g as f64)));
         item.put("rank", v.rank.map_or(V::Null, V::Num));
         item.put("level", v.level.map_or(V::Null, |l| V::from(l.name())));
@@ -178,7 +187,49 @@ pub async fn process_verdicts(env: &Env, now: f64) -> R<(f64, f64)> {
         judged.push(item);
     }
     write_judgements(env, &judged, now).await?;
+    sync_vectorize_verdicts(env, &vec_updates).await;
     Ok((computed.len() as f64, judged.len() as f64))
+}
+
+/// Best-effort sync of verdict `tier` and `active` (`!superseded`) into `EVAL_VECTORIZE` metadata
+/// so pre-filtered Vectorize queries eliminate post-filter starvation.
+async fn sync_vectorize_verdicts(env: &Env, updates: &[(String, &'static str, bool)]) {
+    if updates.is_empty() || env.get("EVAL_VECTORIZE").is_nullish() {
+        return;
+    }
+    for chunk in updates.chunks(20) {
+        let ids = V::from(chunk.iter().map(|(id, _, _)| V::from(id.as_str())).collect::<Vec<_>>());
+        let Ok(found) = env.vectorize_get_by_ids("EVAL_VECTORIZE", &ids).await else {
+            continue;
+        };
+        if !found.is_arr() {
+            continue;
+        }
+        let mut upserts = Vec::new();
+        for item in found.items() {
+            let Ok(id) = item.g("id") else { continue };
+            let Some(id_s) = id.as_str() else { continue };
+            let Some((_, tier_name, active)) = chunk.iter().find(|(cid, _, _)| cid == id_s) else {
+                continue;
+            };
+            let values = item.get("values");
+            if values.is_nullish() {
+                continue;
+            }
+            let md = item.get("metadata");
+            let meta = if md.is_obj() { md } else { V::new_obj() };
+            meta.put("tier", V::from(*tier_name));
+            meta.put("active", V::Bool(*active));
+            let row = V::new_obj();
+            row.put("id", id);
+            row.put("values", values);
+            row.put("metadata", meta);
+            upserts.push(row);
+        }
+        if !upserts.is_empty() {
+            let _ = env.vectorize_upsert("EVAL_VECTORIZE", &V::from(upserts)).await;
+        }
+    }
 }
 
 /// `computeVerdict(env, id, ev, now)` — E·v 를 다시 계산해 저장한다. (투표자, 종류)마다 가장 최근 표만 센다
