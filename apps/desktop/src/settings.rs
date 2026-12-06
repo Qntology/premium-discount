@@ -34,6 +34,14 @@ pub struct Settings {
     pub model_base_url: String,
     /// 읽은(또는 읽을) 설정 파일. 안내문에 보여 준다
     pub config_path: PathBuf,
+    /// 시작 시 모델이 없으면 백그라운드 자동 내려받기를 시도할지 (기본 true, PD_AUTO_DOWNLOAD=0으로 끌 수 있음)
+    pub auto_download_model: bool,
+    /// 포커스된 프로그램/웹 탭의 액션 로그·체크포인트를 자동 추적할지 (기본 true, PD_AUTO_TRACK=0으로 끌 수 있음)
+    pub auto_track: bool,
+    /// 동일 기기의 raon-zena / louis-vision 컴패니언 창이 보이면 양보 연동할지 (기본 true)
+    pub auto_link_companion: bool,
+    /// 사용자가 env/config.json 으로 model_dir 을 직접 지정했는지 (false 면 공용 모델 폴더를 자동 탐색)
+    pub model_dir_explicit: bool,
 }
 
 #[derive(Deserialize, Default)]
@@ -47,11 +55,63 @@ struct FileConfig {
     filter_model_dir: Option<String>,
     draft_model_dir: Option<String>,
     model_base_url: Option<String>,
+    auto_download_model: Option<bool>,
+    auto_track: Option<bool>,
+    auto_link_companion: Option<bool>,
 }
 
 /// 빈 문자열은 지정하지 않은 것으로 본다
 fn non_empty(v: Option<String>) -> Option<String> {
     v.map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+}
+
+fn parse_bool(s: Option<String>) -> Option<bool> {
+    match s.as_deref()?.trim().to_ascii_lowercase().as_str() {
+        "1" | "true" | "yes" | "on" => Some(true),
+        "0" | "false" | "no" | "off" => Some(false),
+        _ => None,
+    }
+}
+
+fn has_embeddinggemma_installed(dir: &Path) -> bool {
+    dir.join("tokenizer.json").is_file()
+        && (dir.join("model-text.safetensors").is_file() || dir.join("model.safetensors").is_file())
+}
+
+/// `default_dir` 에 모델이 없을 때 같은 기기의 공용 폴더(`premium.discount`, `RaonZena`, `logis-center`)에서 이미 내려받은 모델을 찾는다.
+pub fn probe_shared_model_dir(default_dir: &Path) -> PathBuf {
+    probe_shared_model_dir_with(default_dir, &|k| std::env::var_os(k))
+}
+
+pub fn probe_shared_model_dir_with(default_dir: &Path, env: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> PathBuf {
+    if has_embeddinggemma_installed(default_dir) {
+        return default_dir.to_path_buf();
+    }
+    let mut roots: Vec<PathBuf> = Vec::new();
+    if let Some(local) = env("LOCALAPPDATA")
+        .or_else(|| env("XDG_DATA_HOME"))
+        .map(PathBuf::from)
+    {
+        for app in ["premium.discount", "RaonZena", "logis-center"] {
+            roots.push(local.join(app).join("models").join("embeddinggemma-2"));
+        }
+        roots.push(local.join("RaonZena").join("premium-discount").join("model"));
+    }
+    if let Some(home) = env("HOME").map(PathBuf::from) {
+        for base in [
+            home.join("Library").join("Application Support"),
+            home.join(".local").join("share"),
+        ] {
+            for app in ["premium.discount", "RaonZena", "logis-center"] {
+                roots.push(base.join(app).join("models").join("embeddinggemma-2"));
+            }
+            roots.push(base.join("RaonZena").join("premium-discount").join("model"));
+        }
+    }
+    roots
+        .into_iter()
+        .find(|cand| has_embeddinggemma_installed(cand))
+        .unwrap_or_else(|| default_dir.to_path_buf())
 }
 
 /// env는 환경 변수 조회 함수 (테스트에서 바꿔 끼운다). 설정 파일이 깨졌으면 파일 경로가 든 오류 문구를 돌려준다.
@@ -63,8 +123,9 @@ pub fn resolve(env: &dyn Fn(&str) -> Option<String>, config_dir: &Path, default_
         Err(e) => return Err(format!("설정 파일을 열지 못했습니다 ({}): {e}", config_path.display())),
     };
     let data_dir = non_empty(env("PD_DATA_DIR")).or(non_empty(file.data_dir)).map(PathBuf::from).unwrap_or_else(|| default_data_dir.to_path_buf());
-    let model_dir = non_empty(env("PD_MODEL_DIR"))
-        .or(non_empty(file.model_dir))
+    let explicit_model = non_empty(env("PD_MODEL_DIR")).or(non_empty(file.model_dir));
+    let model_dir_explicit = explicit_model.is_some();
+    let model_dir = explicit_model
         .map(PathBuf::from)
         .unwrap_or_else(|| data_dir.join("models").join("embeddinggemma-2"));
     let server_url = non_empty(env("PD_SERVER_URL")).or(non_empty(file.server_url)).unwrap_or_else(|| DEFAULT_SERVER_URL.to_string());
@@ -84,7 +145,27 @@ pub fn resolve(env: &dyn Fn(&str) -> Option<String>, config_dir: &Path, default_
         .unwrap_or_else(|| model_dir.parent().unwrap_or(Path::new(".")).join("qwen3.5-0.8b"));
     let model_base_url =
         non_empty(env("PD_MODEL_BASE_URL")).or(non_empty(file.model_base_url)).unwrap_or_else(|| DEFAULT_BASE_URL.to_string());
-    Ok(Settings { model_dir, data_dir, server_url, modalities, quant, filter, filter_model_dir, draft_model_dir, model_base_url, config_path })
+    let auto_download_model = parse_bool(non_empty(env("PD_AUTO_DOWNLOAD")))
+        .or(file.auto_download_model)
+        .unwrap_or_else(|| !parse_bool(non_empty(env("TAURI_WEBVIEW_AUTOMATION"))).unwrap_or(false));
+    let auto_track = parse_bool(non_empty(env("PD_AUTO_TRACK"))).or(file.auto_track).unwrap_or(true);
+    let auto_link_companion = parse_bool(non_empty(env("PD_AUTO_LINK_COMPANION"))).or(file.auto_link_companion).unwrap_or(true);
+    Ok(Settings {
+        model_dir,
+        data_dir,
+        server_url,
+        modalities,
+        quant,
+        filter,
+        filter_model_dir,
+        draft_model_dir,
+        model_base_url,
+        config_path,
+        auto_download_model,
+        auto_track,
+        auto_link_companion,
+        model_dir_explicit,
+    })
 }
 
 #[cfg(test)]
@@ -176,5 +257,33 @@ mod tests {
         std::fs::write(cfg.join("config.json"), "{ not json").unwrap();
         let err = resolve(&no_env, &cfg, &data).unwrap_err();
         assert!(err.contains("config.json") && err.contains("설정 파일을 읽지 못했습니다"), "{err}");
+    }
+
+    #[test]
+    fn shared_model_probe_finds_raon_zena_or_logis_model_when_default_missing() {
+        let local_root = temp("shared-local");
+        let shared = local_root.join("RaonZena").join("models").join("embeddinggemma-2");
+        std::fs::create_dir_all(&shared).unwrap();
+        std::fs::write(shared.join("tokenizer.json"), b"{}").unwrap();
+        std::fs::write(shared.join("model-text.safetensors"), b"weights").unwrap();
+        let def = temp("shared-default-missing").join("models").join("embeddinggemma-2");
+        let found = probe_shared_model_dir_with(&def, &|k| (k == "LOCALAPPDATA").then(|| local_root.as_os_str().to_os_string()));
+        assert_eq!(found, shared);
+        let _ = std::fs::remove_dir_all(&local_root);
+    }
+
+    #[test]
+    fn auto_download_and_auto_track_default_true_and_respect_env_override() {
+        let (cfg, data) = (temp("flags-cfg"), temp("flags-data"));
+        let s = resolve(&no_env, &cfg, &data).unwrap();
+        assert!(s.auto_download_model && s.auto_track && s.auto_link_companion);
+        let env = |k: &str| match k {
+            "PD_AUTO_DOWNLOAD" => Some("0".into()),
+            "PD_AUTO_TRACK" => Some("off".into()),
+            _ => None,
+        };
+        let s2 = resolve(&env, &cfg, &data).unwrap();
+        assert!(!s2.auto_download_model);
+        assert!(!s2.auto_track);
     }
 }

@@ -38,6 +38,7 @@ pub mod surface;
 pub use dock::{dock_clear_of, dock_step, ease_out_cubic, DOCK_DURATION};
 pub use identify::{
     apply_display_affinity, apply_noactivate_ex_style, exclude_self, foreground_window,
+    is_os_secure_input_active, is_screen_reader_active, platform_window_probe_supported,
     visible_windows_intersecting, window_at, VisibleWindowEntry, WindowInfo,
 };
 pub use layer::{

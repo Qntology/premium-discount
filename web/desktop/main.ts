@@ -19,6 +19,7 @@ import { makeCommands, syncCacheFromRust, toCommandFailure, type FetchProgress, 
 import { openLocalDb, type DexieLike } from './localdb.ts'
 import { openExternal, pickInvoke } from './transport.ts'
 import { renderQr } from './qr.ts'
+import { classifyGlobalShortcut, dualStrokeColors, formatFeedFallback, formatSyncStatusBadge, isImeComposingEvent, type OverviewSummary, type RingToneKind } from './ux.ts'
 import {
 	clampCutoutWithGuardFence,
 	illusionBadgeText,
@@ -158,8 +159,101 @@ const params = new URLSearchParams(location.search)
 let platform: Platform = normalizePlatform(params.get('platform') ?? platformFromUserAgent(navigator.userAgent))
 let mode: LayoutMode = layoutMode(platform)
 let stage: Stage = effectiveStage(mode, parseStage(params.get('stage')) ?? 0)
-/** 앱(Rust 코어)이 시작했는지. 시작하지 못했으면 알약을 눌렀을 때 바로 시작 안내(2단계)로 간다 */
-let appReady = true
+/** 3단계 오버레이 UI 자체가 열려 있는지 (모델 내려받기 중에도 알약 ↔ 미니 피드 ↔ 서랍 전환 가능) */
+let uiReady = true
+/** 로컬 임베딩 모델이 올라와 평가 등록 · 검색 · 자동 액션 추적이 준비되었는지 */
+let modelReady = false
+let imeComposing = false
+let signedInState = false
+let readyServicesStarted = false
+
+type NavCheckpointDto = {
+	step_id: string
+	kind: string
+	hash: string
+	gesture: string | null
+	label: string
+	elapsed_ms: number
+	committed: boolean
+}
+type NavCourseDto = {
+	course: string
+	runs: number
+	premium: number
+	discount: number
+	tier: string
+	best_ms: number
+	last_ms: number
+	pinned: boolean
+	step_count: number
+	step_labels: string[]
+}
+type NavPublicCourseDto = {
+	course: string
+	runs: number
+	tier: string
+	average_ms: number
+	record_ms: number
+	step_count: number
+	step_labels: string[]
+}
+type NavLiveGuideDto = {
+	course: string
+	passed: number
+	length: number
+	next_label: string | null
+	next_tier: string
+	vs_best_ms: number | null
+	vs_average_ms: number | null
+	live_overrun_ms: number
+	sync_state: string
+}
+type NavAppSnapshotDto = {
+	cc: string
+	app_hash: string
+	active_checkpoints: NavCheckpointDto[]
+	live_guide: NavLiveGuideDto | null
+	local_courses: NavCourseDto[]
+	public_courses: NavPublicCourseDto[]
+	pending_sync_count: number
+	pending_for_app_count: number
+	synced_count: number
+	last_sync_ms: number | null
+	last_sync_error: string | null
+}
+type ActiveContextDto = {
+	cc: string
+	display_title: string
+	is_browser: boolean
+	browser_url_template: string | null
+	locked: boolean
+	lock_reason: string | null
+	incognito: boolean
+	model_ready: boolean
+	tracking_active: boolean
+	companion?: { detected: boolean; name: string | null; yielded: boolean }
+}
+type NavStateResponseDto = {
+	snapshot: NavAppSnapshotDto
+	context: ActiveContextDto
+	model_ready: boolean
+	signed_in: boolean
+	auto_download_enabled: boolean
+	auto_download_blocked: string | null
+}
+
+let activeCc: string | null = null
+let activeContext: ActiveContextDto | null = null
+let navState: NavStateResponseDto | null = null
+const overviewCache = new Map<string, OverviewSummary>()
+let selectedGuideCourse: { title: string; steps: string[]; tier: string } | null = null
+
+document.addEventListener('compositionstart', () => {
+	imeComposing = true
+})
+document.addEventListener('compositionend', () => {
+	imeComposing = false
+})
 
 function el<K extends keyof HTMLElementTagNameMap>(tag: K, props: { class?: string; text?: string; tone?: string; type?: string } = {}, ...children: (Node | string)[]): HTMLElementTagNameMap[K] {
 	const node = document.createElement(tag)
@@ -252,7 +346,15 @@ function setStage(next: Stage) {
 	shell.dataset.stage = String(stage)
 	if (stage === 1) {
 		renderFeed()
+		renderNavUi()
 		quickText.focus({ preventScroll: true })
+	} else if (stage === 2) {
+		renderNavUi()
+	}
+	if (windowApi()) {
+		void invoke('cmd_window_stage_policy', {
+			args: { stage, exclude_from_capture: coachPrivacyCheck.checked },
+		}).catch(() => {})
 	}
 	// 단계를 빠르게 여러 번 바꿔도 창 조작은 하나씩, 마지막 단계에 맞춘다
 	windowQueue = windowQueue.then(() => fitWindow(stage))
@@ -261,7 +363,7 @@ function setStage(next: Stage) {
 let escArmed = false
 function go(event: StageEvent) {
 	const draftPending = (stage === 2 && Boolean(textInput.value.trim())) || (stage === 1 && Boolean(quickText.value.trim()))
-	const next = nextStageGuarded(stage, event, { ready: appReady, draftPending, armed: escArmed })
+	const next = nextStageGuarded(stage, event, { ready: uiReady, draftPending, armed: escArmed })
 	escArmed = next.armed
 	if (next.held) {
 		showNotice(noticeEl, { tone: 'warn', title: '작성 중인 글이 있습니다', detail: 'Esc를 한 번 더 누르면 닫습니다.', keepText: true })
@@ -458,12 +560,21 @@ function renderRows() {
 	}
 }
 
-// ---- 1단계: 미니 피드 ----
+// ---- 1단계: 미니 피드 (3계층 폴백: 로컬 노트 -> 공개 그래프 요약 -> 컨텍스트 CTA) ----
 function renderFeed() {
 	const rows = feedRows(rowsCache)
 	feedEl.replaceChildren()
 	if (rows.length === 0) {
-		feedEl.append(el('li', { class: 'empty', text: appReady ? '아직 쓴 글이 없습니다. 아래에 첫 메모를 남기세요.' : '앱이 아직 시작하지 못했습니다.' }))
+		const ccNow = (activeCc ?? ccInput.value).trim()
+		const ov = ccNow ? overviewCache.get(ccNow.toLowerCase()) ?? null : null
+		const fb = formatFeedFallback(ccNow, ov, modelReady || uiReady)
+		const li = el(
+			'li',
+			{ class: 'feed-row', tone: fb.tone },
+			el('span', { class: 'tag', text: fb.tag }),
+			el('span', { class: 'text', text: fb.text }),
+		)
+		feedEl.append(li)
 		return
 	}
 	rows.forEach((r, i) => {
@@ -481,7 +592,13 @@ function renderFeed() {
 			li.setAttribute('role', 'button')
 			li.setAttribute('aria-label', `전체 보기: ${line.tag}`)
 			li.addEventListener('click', () => go('feed-top'))
-			li.addEventListener('keydown', (ev) => (ev.key === 'Enter' || ev.key === ' ') && (ev.preventDefault(), go('feed-top')))
+			li.addEventListener('keydown', (ev) => {
+				if (isImeComposingEvent(ev, imeComposing)) return
+				if (ev.key === 'Enter' || ev.key === ' ') {
+					ev.preventDefault()
+					go('feed-top')
+				}
+			})
 		}
 		feedEl.append(li)
 	})
@@ -489,14 +606,26 @@ function renderFeed() {
 
 // ---- 알약 · 미니 피드 머리줄의 상태 ----
 function renderStatus() {
-	const dot = syncDot(rowsCache, netState, appReady)
-	for (const id of ['pillDot', 'miniDot']) $(id).dataset.tone = dot.tone
-	for (const id of ['pillSync', 'miniSync']) $(id).textContent = dot.label
+	const effectiveReady = uiReady && (modelReady || Boolean(navState))
+	const dot = syncDot(rowsCache, netState, effectiveReady)
+	if (activeContext?.incognito || activeContext?.locked) {
+		for (const id of ['pillDot', 'miniDot']) $(id).dataset.tone = 'wait'
+		for (const id of ['pillSync', 'miniSync']) $(id).textContent = activeContext.incognito ? '시크릿 보호' : '보안 잠금'
+	} else {
+		for (const id of ['pillDot', 'miniDot']) $(id).dataset.tone = dot.tone
+		for (const id of ['pillSync', 'miniSync']) $(id).textContent = dot.label
+	}
 	const latest = feedRows(rowsCache, 1)[0]
-	$('pillLine').textContent = appReady
-		? pillLine(lastNotice, latest ? { cc: latest.cc, state: latest.state, text: latest.data.text, created_at: latest.created_at } : null, Date.now())
-		: '눌러서 시작 안내 보기'
-	const cc = ccInput.value.trim()
+	const cc = (ccInput.value || activeCc || '').trim()
+	let lineText = uiReady ? pillLine(lastNotice, latest ? { cc: latest.cc, state: latest.state, text: latest.data.text, created_at: latest.created_at } : null, Date.now()) : '눌러서 시작 안내 보기'
+	if (!modelReady && lastDownloadProgress?.state === 'running' && lastDownloadProgress.total_bytes > 0) {
+		const pct = Math.min(100, Math.round((lastDownloadProgress.done_bytes * 100) / lastDownloadProgress.total_bytes))
+		lineText = `모델 자동 내려받는 중 · ${pct}%`
+	} else if (activeContext?.tracking_active && cc && !lastNotice) {
+		const cpCount = navState?.snapshot.active_checkpoints.length ?? 0
+		lineText = cpCount > 0 ? `${cc} · 체크포인트 ${cpCount}개` : `${cc} · 액션 자동 추적 중`
+	}
+	$('pillLine').textContent = lineText
 	$('miniCc').textContent = cc ? `cc: ${cc}` : ''
 	quickText.placeholder = quickPlaceholder(cc)
 	ccChipLabel.textContent = cc ? `현재 도메인만 (${cc})` : '현재 도메인만'
@@ -737,9 +866,240 @@ $('clearSearch').addEventListener('click', () => {
 	renderResults()
 })
 
+// ---- 로그인 없이 동작하는 체크포인트 · 코스 패널 & 자동 클라우드 동기화 ----
+function fmtMs(ms: number): string {
+	return `${(Math.max(0, ms) / 1000).toFixed(1)}s`
+}
+
+async function fetchOverviewForCc(cc: string) {
+	if (!windowApi() || !cc.trim()) return
+	try {
+		const res = await invoke<OverviewSummary>('cmd_cc_overview', { args: { cc } })
+		if (res && typeof res === 'object') {
+			overviewCache.set(cc.trim().toLowerCase(), res)
+			if (stage === 1) renderFeed()
+		}
+	} catch {
+		/* 오프라인이거나 구버전 브리지면 무시 */
+	}
+}
+
+async function refreshNavState(overrideCc?: string) {
+	if (!windowApi()) return
+	try {
+		const cc = (overrideCc ?? activeCc ?? ccInput.value.trim()) || undefined
+		navState = await invoke<NavStateResponseDto>('cmd_nav_state', { args: cc ? { cc } : {} })
+		if (navState.context) applyActiveContext(navState.context, false)
+		renderNavUi()
+		renderStatus()
+	} catch {
+		/* 브리지 전용 모드(dev-server.mjs)에서는 숨김 유지 */
+	}
+}
+
+function applyActiveContext(ctx: ActiveContextDto, triggerRefresh = true) {
+	const prevCc = activeCc
+	activeContext = ctx
+	modelReady = modelReady || Boolean(ctx.model_ready)
+	if (ctx.cc && !ctx.incognito && !ctx.locked) {
+		activeCc = ctx.cc
+		const curInput = ccInput.value.trim()
+		if (!reply && (!curInput || curInput === prevCc)) {
+			ccInput.value = ctx.cc
+			if (onlyCc.checked) renderAll()
+		}
+		if (ctx.cc !== prevCc) {
+			void fetchOverviewForCc(ctx.cc)
+			if (triggerRefresh) void refreshNavState(ctx.cc)
+		}
+	}
+	renderStatus()
+	if (stage === 1) renderFeed()
+}
+
+async function recordCheckpointAction(label: string, kind = 'region') {
+	const cc = (activeCc ?? ccInput.value).trim() || 'example.com'
+	try {
+		const snap = await invoke<NavAppSnapshotDto>('cmd_nav_record_checkpoint', {
+			args: { cc, kind, label },
+		})
+		if (navState) navState.snapshot = snap
+		else await refreshNavState(cc)
+		renderNavUi()
+		renderStatus()
+		showQuick({ tone: 'ok', title: `체크포인트 기록됨 (${snap.active_checkpoints.length}단계)`, keepText: true })
+	} catch (e) {
+		showQuick(describeError(toCommandFailure(e)))
+	}
+}
+
+async function finishCurrentCourse() {
+	const cc = (activeCc ?? ccInput.value).trim() || 'example.com'
+	try {
+		const res = await invoke<{ result: { course: string; step_count: number; total_ms: number; pending_sync_count: number }; snapshot: NavAppSnapshotDto }>(
+			'cmd_nav_finish_course',
+			{ args: { cc } },
+		)
+		if (navState) navState.snapshot = res.snapshot
+		else await refreshNavState(cc)
+		renderNavUi()
+		renderStatus()
+		const tail = signedInState ? '클라우드 동기화 예약됨' : `로그인 시 클라우드 동기화 대기 ${res.result.pending_sync_count}건`
+		showNotice(noticeEl, { tone: 'ok', title: `코스 저장 완료 (${res.result.step_count}단계 · ${fmtMs(res.result.total_ms)})`, detail: tail })
+		showQuick({ tone: 'ok', title: `코스 저장됨 (${res.result.step_count}단계)`, detail: tail })
+	} catch (e) {
+		const f = describeError(toCommandFailure(e))
+		showNotice(noticeEl, f)
+		showQuick(f)
+	}
+}
+
+async function syncNavTrials(silent = false) {
+	if (!windowApi()) return
+	const cc = (activeCc ?? ccInput.value).trim() || undefined
+	try {
+		const res = await invoke<{ report: { uploaded: number; fetched_public: number; remaining_pending: number; offline: boolean; error: string | null }; snapshot: NavAppSnapshotDto }>(
+			'cmd_nav_sync',
+			{ args: cc ? { cc } : {} },
+		)
+		if (navState) navState.snapshot = res.snapshot
+		else await refreshNavState(cc)
+		renderNavUi()
+		if (!silent) {
+			if (res.report.uploaded > 0) {
+				showNotice(noticeEl, { tone: 'ok', title: `로컬 코스 ${res.report.uploaded}건 클라우드 동기화 완료` })
+			} else if (res.report.offline) {
+				showNotice(noticeEl, { tone: 'warn', title: '오프라인 상태 · 로컬에 안전하게 보관 중' })
+			} else {
+				showNotice(noticeEl, { tone: 'ok', title: `공개 코스 ${res.report.fetched_public}건 확인` })
+			}
+		}
+	} catch {
+		/* 무시 */
+	}
+}
+
+function renderNavUi() {
+	if (!navState) return
+	const snap = navState.snapshot
+	const ctx = activeContext ?? navState.context
+	const signedIn = signedInState || navState.signed_in
+
+	// 1단계 & 2단계 패널 표시 (로그인 없이 항상 사용 가능)
+	$('miniNavBox').hidden = false
+	$('navSection').hidden = false
+
+	const trackText = ctx.locked || ctx.incognito ? '🔒 보호 중' : ctx.tracking_active ? '● 액션 추적' : modelReady ? '대기' : '모델 대기'
+	const trackTone = ctx.locked || ctx.incognito ? 'wait' : ctx.tracking_active ? 'ok' : modelReady ? 'muted' : 'busy'
+	$('miniNavBadge').textContent = trackText
+	;($('miniNavBadge') as HTMLElement).dataset.tone = trackTone
+	$('navTrackBadge').textContent = trackText
+	;($('navTrackBadge') as HTMLElement).dataset.tone = trackTone
+	$('navContextCc').textContent = snap.cc ? `· ${snap.cc}` : ''
+
+	const syncBadge = formatSyncStatusBadge(signedIn, snap.pending_sync_count, snap.synced_count)
+	$('miniNavSync').textContent = syncBadge.text
+	;($('miniNavSync') as HTMLElement).dataset.tone = syncBadge.tone
+	$('navSyncBanner').textContent = syncBadge.text
+	;($('navSyncBanner') as HTMLElement).dataset.tone = syncBadge.tone
+
+	const showLoginSync = !signedIn && snap.pending_sync_count > 0
+	$('miniSyncLogin').hidden = !showLoginSync
+	$('navLoginSyncBtn').hidden = signedIn
+
+	const guide = snap.live_guide
+	const guideText = guide
+		? `고스트 안내 (${guide.passed}/${guide.length}${guide.next_label ? ` → 다음: ${guide.next_label}` : ' · 결승'})`
+		: snap.active_checkpoints.length > 0
+			? `진행 중 체크포인트 ${snap.active_checkpoints.length}개 · 다른 앱 전환 또는 "코스 저장" 시 로컬 저장`
+			: '포커스된 프로그램의 화면/클릭 액션이 체크포인트로 자동 추적됩니다 (로그인 불필요).'
+	$('miniNavGuide').textContent = guideText
+	$('navLiveGuide').textContent = guideText
+
+	// 1단계 체크포인트 칩
+	$('miniNavSteps').replaceChildren(
+		...(snap.active_checkpoints.length
+			? snap.active_checkpoints.slice(-5).map((cp) => el('li', { text: cp.label }))
+			: [el('li', { text: '체크포인트 대기' })]),
+	)
+	$('miniFinishCourse').toggleAttribute('disabled', snap.active_checkpoints.length < 2)
+
+	// 2단계 체크포인트 상세
+	$('navActiveSteps').replaceChildren(
+		...(snap.active_checkpoints.length
+			? snap.active_checkpoints.map((cp) => el('li', { text: `[${cp.kind}] ${cp.label} (${fmtMs(cp.elapsed_ms)})` }))
+			: [el('li', { class: 'empty', text: '아직 진행 중인 체크포인트가 없습니다. 위 입력 또는 외부 프로그램 탐색으로 기록하세요.' })]),
+	)
+	;($('navFinishBtn') as HTMLButtonElement).disabled = snap.active_checkpoints.length < 2
+
+	// 2단계 내 로컬 코스 목록
+	$('navLocalCount').textContent = snap.local_courses.length ? `${snap.local_courses.length}개` : ''
+	$('navLocalCourses').replaceChildren(
+		...(snap.local_courses.length
+			? snap.local_courses.slice(0, 8).map((c) => {
+					const summary = `${c.pinned ? '▲ ' : ''}${c.step_labels.join(' → ') || `${c.step_count}단계`} (${c.runs}회 · ${fmtMs(c.best_ms)})`
+					const pinBtn = el('button', { type: 'button', class: 'link', text: c.pinned ? '고정 해제' : '▲ 고정' })
+					pinBtn.addEventListener('click', () => {
+						void invoke<NavAppSnapshotDto>('cmd_nav_pin_course', { args: { cc: snap.cc, course: c.course, pinned: !c.pinned } }).then((s) => {
+							if (navState) navState.snapshot = s
+							renderNavUi()
+						})
+					})
+					const guideBtn = el('button', { type: 'button', class: 'link', text: '가이드' })
+					guideBtn.addEventListener('click', () => {
+						selectedGuideCourse = { title: `${snap.cc} 로컬 코스`, steps: c.step_labels, tier: c.tier }
+						openCoachmark()
+					})
+					return el('li', { class: 'nav-course-row' }, el('span', { class: 'nav-course-info', text: summary }), el('div', { class: 'nav-course-btns' }, pinBtn, guideBtn))
+				})
+			: [el('li', { class: 'empty', text: '로컬에 저장된 코스가 없습니다.' })]),
+	)
+
+	// 2단계 공개 코스 (게스트 GET /nav/trials)
+	$('navPublicCount').textContent = snap.public_courses.length ? `${snap.public_courses.length}개` : ''
+	$('navPublicCourses').replaceChildren(
+		...(snap.public_courses.length
+			? snap.public_courses.slice(0, 6).map((c) => {
+					const summary = `[${c.tier}] ${c.step_labels.join(' → ') || `${c.step_count}단계`} (${c.runs}명 · 평균 ${fmtMs(c.average_ms)})`
+					const guideBtn = el('button', { type: 'button', class: 'link', text: '가이드' })
+					guideBtn.addEventListener('click', () => {
+						selectedGuideCourse = { title: `${snap.cc} 공개 코스`, steps: c.step_labels, tier: c.tier }
+						openCoachmark()
+					})
+					return el('li', { class: 'nav-course-row' }, el('span', { class: 'nav-course-info', text: summary }), el('div', { class: 'nav-course-btns' }, guideBtn))
+				})
+			: [el('li', { class: 'empty', text: '공개된 고스트 코스가 아직 없습니다.' })]),
+	)
+}
+
+$('miniAddCp').addEventListener('click', () => {
+	const draft = quickText.value.trim()
+	const label = draft || activeContext?.display_title || `${(activeCc ?? ccInput.value).trim() || '화면'} 체크포인트`
+	if (draft) quickText.value = ''
+	void recordCheckpointAction(label, activeContext?.is_browser ? 'element' : 'region')
+})
+$('miniFinishCourse').addEventListener('click', () => void finishCurrentCourse())
+$('miniSyncLogin').addEventListener('click', openLogin)
+$('navLoginSyncBtn').addEventListener('click', openLogin)
+$('navSyncBtn').addEventListener('click', () => void syncNavTrials(false))
+$('navFinishBtn').addEventListener('click', () => void finishCurrentCourse())
+$('navCpForm').addEventListener('submit', (ev) => {
+	ev.preventDefault()
+	const input = $<HTMLInputElement>('navCpInput')
+	const val = input.value.trim()
+	if (!val) return
+	input.value = ''
+	void recordCheckpointAction(val, activeContext?.is_browser ? 'element' : 'region')
+})
+$('navCpInput').addEventListener('keydown', (ev) => {
+	if (isImeComposingEvent(ev, imeComposing)) return
+})
+
 // ---- 계정과 QR 로그인 ----
 function renderAccount(info: { state: 'anonymous' | 'signed_in'; address: string | null; warning: string | null }) {
 	const v = accountView(info)
+	const wasSignedIn = signedInState
+	signedInState = v.signedIn
 	document.querySelector<HTMLElement>('.acct')!.hidden = false // 처음 상태를 알기 전에는 "게스트"를 보여 주지 않는다
 	acctLabel.textContent = v.label
 	acctLabel.title = info.address ?? ''
@@ -753,6 +1113,10 @@ function renderAccount(info: { state: 'anonymous' | 'signed_in'; address: string
 	walletAddr.hidden = !w.address
 	walletAddr.textContent = w.address
 	walletNote.textContent = w.note
+	if (v.signedIn && !wasSignedIn) {
+		void syncNavTrials(true)
+	}
+	renderNavUi()
 }
 
 async function refreshAccount(verify: boolean) {
@@ -790,7 +1154,8 @@ async function pollLogin(seq: number) {
 			stopLoginTimers()
 			showLoginPhase('done', { address: st.address })
 			await refreshAccount(false)
-			void refresh({ flush: true }) // 못 보낸 글은 이제 로그인한 계정으로 나간다
+			await syncNavTrials(false)
+			if (modelReady) void refresh({ flush: true }) // 못 보낸 글은 이제 로그인한 계정으로 나간다
 			window.setTimeout(() => seq === loginSeq && closeLogin(), 1200)
 		} else if (st.state === 'pending') {
 			remainingSec = st.remaining_sec ?? remainingSec
@@ -905,26 +1270,31 @@ $('loginClose').addEventListener('click', closeLogin)
 loginRetry.addEventListener('click', () => void beginLogin())
 copyAddr.addEventListener('click', () => void copyAddress())
 loginModal.addEventListener('click', (ev) => ev.target === loginModal && closeLogin()) // 바깥을 누르면 닫는다
-// P0 (F12 / Shift+Space 즉각 반사 암전) > P1 (IME 조합 중 보호) > P2 (Esc 닫기 · 호출 버튼 초점 복귀)
+// P0 (F12 / Ctrl+Shift+Esc 즉각 반사 암전) > P1 (IME 조합 중 보호) > P2 (Ctrl+Shift+G 코치마크 · Ctrl+K 검색 · Esc 닫기)
 window.addEventListener('keydown', (ev) => {
-	if (ev.key === 'F12' || (ev.shiftKey && ev.code === 'Space')) {
-		if (coachActive) {
-			ev.preventDefault()
-			coachPrivacyLock('reflex_hotkey')
-			return
-		}
-	}
-	if (ev.altKey && ev.code === 'Space') {
+	const action = classifyGlobalShortcut(ev, imeComposing, coachActive)
+	if (action === 'pass') return
+	if (action === 'blackout') {
 		ev.preventDefault()
-		if (stage < 2) setStage(2)
+		coachPrivacyLock('reflex_hotkey')
+		return
+	}
+	if (action === 'coachmark') {
+		ev.preventDefault()
 		toggleCoachmark()
 		return
 	}
-	if (ev.isComposing || ev.keyCode === 229) return
-	if (ev.key !== 'Escape') return
-	if (!coachOverlay.hidden) return closeCoachmark(true)
-	if (!loginModal.hidden) return closeLogin()
-	if (mode === 'overlay') go('escape')
+	if (action === 'search') {
+		ev.preventDefault()
+		if (stage < 2) setStage(2)
+		if (modelReady) queryInput.focus()
+		return
+	}
+	if (action === 'escape') {
+		if (!coachOverlay.hidden) return closeCoachmark(true)
+		if (!loginModal.hidden) return closeLogin()
+		if (mode === 'overlay') go('escape')
+	}
 })
 logoutBtn.addEventListener('click', async () => {
 	try {
@@ -934,10 +1304,10 @@ logoutBtn.addEventListener('click', async () => {
 	}
 })
 
-// ---- 시작 ----
-function showStartupFailure(status: { error: string | null; model_dir: string; data_dir: string; server_url: string; version?: string }) {
+// ---- 시작 및 모델 자동 내려받기 / 위치 버튼 폴백 ----
+function populateSetupScreen(status: { error: string | null; model_dir: string; data_dir: string; server_url: string; version?: string }) {
 	const d = describeStartup(status)
-	appReady = false
+	modelReady = false
 	$('layout').hidden = true
 	$('setup').hidden = false
 	$('setupTitle').textContent = d.title
@@ -948,6 +1318,10 @@ function showStartupFailure(status: { error: string | null; model_dir: string; d
 	$('setupHints').replaceChildren(...d.hints.map((h) => el('li', { text: h })))
 	$('setupVersion').textContent = status.version ? `버전 ${status.version}` : ''
 	$('acct')?.setAttribute('hidden', '')
+}
+
+function showStartupFailure(status: { error: string | null; model_dir: string; data_dir: string; server_url: string; version?: string }) {
+	populateSetupScreen(status)
 	// 시작 안내는 서랍(2단계) 크기로 보여 준다. 접으면 알약이 "설정 필요"를 보여 주고, 누르면 바로 여기로 온다
 	renderList().catch(() => renderStatus())
 	setStage(2)
@@ -955,8 +1329,9 @@ function showStartupFailure(status: { error: string | null; model_dir: string; d
 }
 $('setupRetry').addEventListener('click', () => location.reload())
 
-// ---- 모델 내려받기: 모델이 없을 때 시작 안내 화면에서 ----
+// ---- 모델 내려받기: 시작 시 자동 또는 프로그램 위치 버튼 ----
 let downloadTimer: ReturnType<typeof setTimeout> | undefined
+let lastDownloadProgress: FetchProgress | null = null
 
 async function showModelFetch() {
 	let status
@@ -975,11 +1350,12 @@ async function showModelFetch() {
 		}),
 	)
 	// 이전 화면에서 끝낸 설치인데 여전히 시작하지 못했다면 '설치를 마쳤습니다'를 다시 보이지 않는다
-	renderDownload(status.download.state === 'done' ? { ...status.download, state: 'idle' } : status.download)
+	renderDownload(status.download.state === 'done' && !windowApi() ? { ...status.download, state: 'idle' } : status.download)
 	if (status.download.state === 'running') pollDownload()
 }
 
 function renderDownload(p: FetchProgress) {
+	lastDownloadProgress = p
 	const d = describeDownload(p)
 	const bar = $<HTMLProgressElement>('dlProgress')
 	bar.hidden = d.percent === null
@@ -989,6 +1365,29 @@ function renderDownload(p: FetchProgress) {
 	statusEl.dataset.tone = d.tone
 	$('dlCancel').hidden = !d.busy
 	for (const b of $('dlChoices').querySelectorAll('button')) b.disabled = d.busy || p.state === 'done'
+
+	// Stage 0 알약 & Stage 1 미니 피드 위치의 모델 다운로드 컨트롤 반영
+	const pillDl = $<HTMLButtonElement>('pillDownloadBtn')
+	const miniBox = $('miniModelBox')
+	const miniProgress = $<HTMLProgressElement>('miniModelProgress')
+	const miniDlBtn = $<HTMLButtonElement>('miniModelDownloadBtn')
+	const miniCancelBtn = $<HTMLButtonElement>('miniModelCancelBtn')
+	if (modelReady || p.state === 'done') {
+		pillDl.hidden = true
+		miniBox.hidden = true
+	} else if (windowApi()) {
+		const needsButton = !d.busy
+		pillDl.hidden = !needsButton
+		pillDl.textContent = p.state === 'failed' || p.state === 'cancelled' ? '이어받기' : '모델 받기'
+		miniBox.hidden = false
+		miniProgress.hidden = d.percent === null
+		if (d.percent !== null) miniProgress.value = d.percent
+		miniDlBtn.hidden = !needsButton
+		miniDlBtn.textContent = p.state === 'failed' || p.state === 'cancelled' ? '다운로드 이어받기' : '모델 다운로드'
+		miniCancelBtn.hidden = !d.busy
+		$('miniModelText').textContent = d.busy ? d.text : (navState?.auto_download_blocked ?? '모델 준비 필요 (클릭해 574MB 다운로드)')
+	}
+	renderStatus()
 }
 
 async function startDownload(variant: ModelVariant) {
@@ -996,10 +1395,35 @@ async function startDownload(variant: ModelVariant) {
 		renderDownload(await commands.modelDownload(variant))
 		pollDownload()
 	} catch (e) {
+		const msg = toCommandFailure(e).message
 		const statusEl = $('dlStatus')
-		statusEl.textContent = toCommandFailure(e).message
+		statusEl.textContent = msg
 		statusEl.dataset.tone = 'bad'
+		$('miniModelText').textContent = msg
 	}
+}
+
+async function activateWhenModelReady() {
+	if (modelReady) return
+	try {
+		const st = await commands.appStatus()
+		if (st.ready) {
+			modelReady = true
+			$('setup').hidden = true
+			$('layout').hidden = false
+			$('pillDownloadBtn').hidden = true
+			$('miniModelBox').hidden = true
+			renderNavUi()
+			renderStatus()
+			await startReadyServices()
+			showNotice(noticeEl, { tone: 'ok', title: '모델 준비 완료', detail: '포커스된 프로그램 액션 로그를 자동으로 추적합니다.' })
+			showQuick({ tone: 'ok', title: '모델 준비 완료 · 액션 추적 시작' })
+			return
+		}
+	} catch {
+		/* fall back to reload below */
+	}
+	setTimeout(() => location.reload(), 600)
 }
 
 function pollDownload() {
@@ -1009,8 +1433,7 @@ function pollDownload() {
 			const s = await commands.modelStatus()
 			renderDownload(s.download)
 			if (s.download.state === 'running') pollDownload()
-			// 설치가 끝나면 다시 시작한다: 셸이 새 모델로 코어를 만든다
-			else if (s.download.state === 'done') setTimeout(() => location.reload(), 600)
+			else if (s.download.state === 'done' || s.installed !== 'none') await activateWhenModelReady()
 		} catch {
 			pollDownload()
 		}
@@ -1024,12 +1447,62 @@ $('dlCancel').addEventListener('click', async () => {
 		/* 다음 폴링이 상태를 보여 준다 */
 	}
 })
+$('miniModelCancelBtn').addEventListener('click', async () => {
+	try {
+		renderDownload(await commands.modelDownloadCancel())
+	} catch {
+		/* 무시 */
+	}
+})
+$('pillDownloadBtn').addEventListener('click', () => void startDownload('text'))
+$('miniModelDownloadBtn').addEventListener('click', () => void startDownload('text'))
+
+async function startReadyServices() {
+	if (readyServicesStarted) return
+	readyServicesStarted = true
+	await refreshAccount(false).then(() => refreshAccount(true))
+	await refresh({ flush: true })
+	setInterval(() => {
+		void hasWork().then((work) => {
+			if (work) void refresh({ flush: true })
+		})
+	}, RECHECK_MS)
+	void refreshModelLine()
+	void refreshFilter()
+	void refreshDraft()
+}
+
+function wireTauriEvents() {
+	const ev = (globalThis as { __TAURI__?: { event?: { listen?: <T>(name: string, cb: (e: { payload: T }) => void) => Promise<() => void> } } }).__TAURI__?.event
+	if (!ev?.listen) return
+	void ev.listen<ActiveContextDto>('pd://active-context', (e) => applyActiveContext(e.payload))
+	void ev.listen<NavAppSnapshotDto>('pd://nav-state', (e) => {
+		if (navState) navState.snapshot = e.payload
+		renderNavUi()
+		renderStatus()
+	})
+	void ev.listen<FetchProgress>('pd://model-progress', (e) => renderDownload(e.payload))
+	void ev.listen<{ ready: boolean }>('pd://model-ready', () => void activateWhenModelReady())
+}
 
 async function boot() {
 	applyMode()
 	shell.dataset.stage = String(stage)
 	renderChips()
-	// 앱(Rust 코어)이 준비되지 않았으면 다른 명령을 부르지 않고 원인을 보여 준다
+	setInterval(renderStatus, STATUS_TICK_MS)
+	window.addEventListener('online', () => {
+		if (modelReady) void refresh({ flush: true })
+		void syncNavTrials(true)
+	})
+	wireTauriEvents()
+
+	try {
+		ccInput.value = localStorage.getItem(LAST_CC_KEY) ?? ''
+	} catch {
+		/* 무시 */
+	}
+
+	let startupErr: { error: string | null; model_dir: string; data_dir: string; server_url: string; version?: string } | null = null
 	try {
 		const status = await commands.appStatus()
 		if (!params.get('platform')) {
@@ -1037,36 +1510,35 @@ async function boot() {
 			mode = layoutMode(platform)
 			applyMode()
 		}
-		if (!status.ready) return showStartupFailure(status)
+		if (status.ready) modelReady = true
+		else startupErr = status
 	} catch (e) {
 		const f = toCommandFailure(e)
-		// 코어가 없는 상태에서는 모든 명령이 not_ready 오류를 돌려준다
-		if (f.kind === 'not_ready') return showStartupFailure({ error: f.message, model_dir: '', data_dir: '', server_url: '' })
-		// 이 상태 명령을 모르는 이전 실행 파일이면 그냥 이어간다
+		if (f.kind === 'not_ready') startupErr = { error: f.message, model_dir: '', data_dir: '', server_url: '' }
 	}
-	// 첫 단계로 창을 맞춘다 (데스크톱: 작업 영역 오른쪽 아래의 알약, 모바일: 전체 화면 서랍)
+
+	if (!modelReady && startupErr) {
+		if (windowApi()) await refreshNavState()
+		const autoDisabledOrLegacy = !windowApi() || (navState && !navState.auto_download_enabled)
+		if (autoDisabledOrLegacy) {
+			return showStartupFailure(startupErr)
+		}
+		// 데스크톱 일반 실행: 자동 다운로드 또는 위치 버튼으로 받고, 그동안 로그인 없이 Stage 0 ↔ 1 ↔ 2 & 체크포인트/코스 진행
+		populateSetupScreen(startupErr)
+		if (isModelMissing(startupErr.error)) await showModelFetch()
+		uiReady = true
+		setStage(stage)
+		updateBytes()
+		renderStatus()
+		void refreshAccount(false).then(() => refreshAccount(true))
+		return
+	}
+
 	setStage(stage)
-	try {
-		ccInput.value = localStorage.getItem(LAST_CC_KEY) ?? ''
-	} catch {
-		/* 무시 */
-	}
 	updateBytes()
 	renderStatus()
-	// 계정은 이 기기에 저장된 상태로 먼저 즉시 그리고, 서버에 아직 유효한지 확인하는 것은 뒤에서 한다
-	void refreshAccount(false).then(() => refreshAccount(true))
-	void refresh({ flush: true })
-	setInterval(() => {
-		void hasWork().then((work) => {
-			if (work) void refresh({ flush: true })
-		})
-	}, RECHECK_MS)
-	// "방금 · n분 전"과 알림 1분을 알약에 맞춘다
-	setInterval(renderStatus, STATUS_TICK_MS)
-	window.addEventListener('online', () => void refresh({ flush: true }))
-	void refreshModelLine()
-	void refreshFilter()
-	void refreshDraft()
+	await refreshNavState()
+	await startReadyServices()
 }
 
 // ---- 모델 한 줄 (서랍 아래 접이식) ----
@@ -1181,9 +1653,25 @@ let coachReturnFocus: HTMLElement | null = null
 function collectCoachTargets(): RailAnchor[] {
 	const vw = Math.max(360, window.innerWidth)
 	const vh = Math.max(260, window.innerHeight)
+	if (selectedGuideCourse && selectedGuideCourse.steps.length > 0) {
+		const targetBox = $('navSection').hidden ? $('miniNavBox') : $('navActiveSteps')
+		const r = targetBox.getBoundingClientRect()
+		const tier: RailAnchor['tier'] = selectedGuideCourse.tier === 'discount' ? 'discount' : selectedGuideCourse.tier === 'premium' ? 'premium' : 'neutral'
+		return selectedGuideCourse.steps.slice(0, 6).map((label, i) => ({
+			id: i + 1,
+			cx: Math.max(12, Math.min(vw - 12, r.left + r.width * 0.5)),
+			cy: Math.max(12, Math.min(vh - 12, r.top + Math.min(r.height, (i + 1) * 20))),
+			title: `${selectedGuideCourse!.title} (${i + 1}/${selectedGuideCourse!.steps.length})`,
+			detail: label,
+			badge: tier === 'discount' ? 'skill_polarized' : 'none',
+			tier,
+			confidenceSufficient: true,
+			visibleRatio: r.width > 4 && r.height > 4 ? 1 : 0.5,
+		}))
+	}
 	const candidates: { el: HTMLElement; id: number; title: string; detail: string; badge: RailAnchor['badge']; tier: RailAnchor['tier']; advanceOn?: boolean }[] = [
-		{ el: queryInput, id: 1, title: '1. 문장 검색', detail: '찾고 싶은 평가나 도메인 경험을 문장으로 입력하세요.', badge: 'peek_and_return', tier: 'premium' },
-		{ el: chipsEl, id: 2, title: '2. 등급 걸러 보기', detail: '추천(★), 주의/함정(▲), 검수 대기를 한 번에 추립니다.', badge: 'skill_polarized', tier: 'premium', advanceOn: true },
+		{ el: !$('navSection').hidden ? $('navCpForm') : queryInput, id: 1, title: '1. 체크포인트 · 문장 검색', detail: '로그인 없이 체크포인트나 경험을 기록 · 검색하세요.', badge: 'peek_and_return', tier: 'premium' },
+		{ el: !$('navSection').hidden ? $('navLocalCourses') : chipsEl, id: 2, title: '2. 로컬 코스 · 등급 필터', detail: '자동/수동으로 저장한 코스(▲ 고정)를 확인하고 로그인 시 클라우드로 동기화합니다.', badge: 'skill_polarized', tier: 'premium', advanceOn: true },
 		{ el: composeBox, id: 3, title: '3. 평가 작성', detail: '선택한 도메인 경험과 마찰 여부를 직접 기록하세요.', badge: 'self_healed_anchor', tier: 'neutral' },
 		{ el: listEl, id: 4, title: '4. 내 평가 원장', detail: '서버 판정(premium/discount)과 사유가 실시간 동기화됩니다.', badge: 'none', tier: 'premium' },
 	]
@@ -1199,7 +1687,7 @@ function collectCoachTargets(): RailAnchor[] {
 			detail: c.detail,
 			badge: c.badge,
 			tier: c.tier,
-			confidenceSufficient: rowsCache.length >= 1,
+			confidenceSufficient: rowsCache.length >= 1 || Boolean(navState?.snapshot.local_courses.length),
 			visibleRatio: vis,
 			advanceOn: c.advanceOn,
 		})
@@ -1236,8 +1724,8 @@ function renderCoachmark() {
 	const idx = Math.max(0, Math.min(anchors.length - 1, coachStepIdx))
 	const activeAnchors = plane === 'plane_a' ? [anchors[idx]] : anchors
 	const boxes = activeAnchors.map((a) => {
-		const elTarget = [queryInput, chipsEl, composeBox, listEl][a.id - 1]
-		const rect = elTarget.getBoundingClientRect()
+		const fallbackEl = [!$('navSection').hidden ? $('navCpForm') : queryInput, !$('navSection').hidden ? $('navLocalCourses') : chipsEl, composeBox, listEl][(a.id - 1) % 4]
+		const rect = selectedGuideCourse ? ($('navSection').hidden ? $('miniNavBox') : $('navSection')).getBoundingClientRect() : fallbackEl.getBoundingClientRect()
 		return {
 			x: Math.max(8, rect.left),
 			y: Math.max(8, rect.top),
@@ -1256,6 +1744,9 @@ function renderCoachmark() {
 	const optics = solveRingOptics(isDark ? [20, 22, 28] : [244, 245, 248], boxes[0].w, boxes[0].h, 6, false)
 	for (let i = 0; i < holes.length; i++) {
 		const h = holes[i]
+		const anc = activeAnchors[i] ?? anchors[idx]
+		const ringKind: RingToneKind = anc?.tier === 'discount' ? 'trap' : anc?.tier === 'premium' ? 'premium' : 'neutral'
+		const strokes = dualStrokeColors(isDark, ringKind)
 		const outerRing = document.createElementNS(ns, 'rect')
 		outerRing.setAttribute('x', String(h.x))
 		outerRing.setAttribute('y', String(h.y))
@@ -1263,8 +1754,8 @@ function renderCoachmark() {
 		outerRing.setAttribute('height', String(h.h))
 		outerRing.setAttribute('rx', '6')
 		outerRing.setAttribute('fill', 'none')
-		outerRing.setAttribute('stroke', '#f4f4f5')
-		outerRing.setAttribute('stroke-width', String(optics.outerPx))
+		outerRing.setAttribute('stroke', strokes.outerStroke)
+		outerRing.setAttribute('stroke-width', String(Math.max(2, optics.outerPx)))
 		const innerRing = document.createElementNS(ns, 'rect')
 		innerRing.setAttribute('x', String(h.x + 1.5))
 		innerRing.setAttribute('y', String(h.y + 1.5))
@@ -1272,8 +1763,8 @@ function renderCoachmark() {
 		innerRing.setAttribute('height', String(Math.max(0, h.h - 3)))
 		innerRing.setAttribute('rx', '5')
 		innerRing.setAttribute('fill', 'none')
-		innerRing.setAttribute('stroke', '#09090b')
-		innerRing.setAttribute('stroke-width', String(optics.innerPx))
+		innerRing.setAttribute('stroke', strokes.innerStroke)
+		innerRing.setAttribute('stroke-width', String(Math.max(1.2, optics.innerPx)))
 		coachSvg.appendChild(outerRing)
 		coachSvg.appendChild(innerRing)
 	}
@@ -1324,8 +1815,9 @@ function renderCoachmark() {
 function openCoachmark() {
 	coachReturnFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null
 	coachActive = true
+	if (stage === 0) setStage(1)
 	coachOverlay.hidden = false
-	coachToggleBtn.setAttribute('aria-pressed', 'true')
+	for (const id of ['coachToggle', 'pillCoachBtn', 'miniCoachBtn']) $(id).setAttribute('aria-pressed', 'true')
 	renderCoachmark()
 	coachQuitBtnOrFocus()
 }
@@ -1337,8 +1829,10 @@ function coachQuitBtnOrFocus() {
 
 function closeCoachmark(restoreFocus: boolean) {
 	coachActive = false
+	selectedGuideCourse = null
+	coachStepIdx = 0
 	coachOverlay.hidden = true
-	coachToggleBtn.setAttribute('aria-pressed', 'false')
+	for (const id of ['coachToggle', 'pillCoachBtn', 'miniCoachBtn']) $(id).setAttribute('aria-pressed', 'false')
 	if (typeof (coachPopover as unknown as { hidePopover?: () => void }).hidePopover === 'function') {
 		try {
 			;(coachPopover as unknown as { hidePopover: () => void }).hidePopover()
@@ -1367,13 +1861,16 @@ function toggleCoachmark() {
 }
 
 coachToggleBtn.addEventListener('click', toggleCoachmark)
+$('pillCoachBtn').addEventListener('click', toggleCoachmark)
+$('miniCoachBtn').addEventListener('click', toggleCoachmark)
 $('coachQuit').addEventListener('click', () => closeCoachmark(true))
 coachPrevBtn.addEventListener('click', () => {
 	coachStepIdx = Math.max(0, coachStepIdx - 1)
 	renderCoachmark()
 })
 coachNextBtn.addEventListener('click', () => {
-	if (coachStepIdx + 1 >= 4) return closeCoachmark(true)
+	const maxSteps = Math.max(1, collectCoachTargets().length)
+	if (coachStepIdx + 1 >= maxSteps) return closeCoachmark(true)
 	coachStepIdx++
 	renderCoachmark()
 })
@@ -1381,5 +1878,17 @@ coachPlaneBCheck.addEventListener('change', renderCoachmark)
 coachCvdCheck.addEventListener('change', renderCoachmark)
 coachPrivacyCheck.addEventListener('change', renderCoachmark)
 coachFilterInput.addEventListener('input', renderCoachmark)
+coachFilterInput.addEventListener('keydown', (ev) => {
+	if (isImeComposingEvent(ev, imeComposing)) return
+})
+quickText.addEventListener('keydown', (ev) => {
+	if (isImeComposingEvent(ev, imeComposing)) return
+})
+textInput.addEventListener('keydown', (ev) => {
+	if (isImeComposingEvent(ev, imeComposing)) return
+})
+queryInput.addEventListener('keydown', (ev) => {
+	if (isImeComposingEvent(ev, imeComposing)) return
+})
 
 void boot()

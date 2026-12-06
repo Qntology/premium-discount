@@ -10,21 +10,49 @@
 <!-- 3단계 오버레이 (stage.ts): 0 알약 · 1 미니 피드 · 2 서랍. 데스크톱은 단계마다 창 크기가 바뀌고, 모바일은 2단계를 전체 화면으로 쓴다 -->
 <div id="shell" class="shell" data-stage="0">
 
-  <!-- 0단계: 알약. 누르면 1단계, 끌면 창을 옮긴다 -->
-  <button type="button" id="pill" class="pill-bar only-0" aria-label="최근 평가 펼치기">
-    <span class="dot" id="pillDot" data-tone="muted" aria-hidden="true"></span>
-    <span class="sync-label" id="pillSync">준비 중</span>
-    <span class="pill-line" id="pillLine">premium.discount</span>
-  </button>
+  <!-- 0단계: 알약. 누르면 1단계, 끌면 창을 옮긴다. 모델 미설치 시 위치에 받기/진행 표시 & 가이드 버튼 -->
+  <div class="pill-wrap only-0">
+    <button type="button" id="pill" class="pill-bar" aria-label="최근 평가 · 코스 펼치기">
+      <span class="dot" id="pillDot" data-tone="muted" aria-hidden="true"></span>
+      <span class="sync-label" id="pillSync">준비 중</span>
+      <span class="pill-line" id="pillLine">premium.discount</span>
+    </button>
+    <button type="button" id="pillDownloadBtn" class="pill-dl-btn" hidden>모델 받기</button>
+    <button type="button" id="pillCoachBtn" class="icon-btn pill-coach" aria-pressed="false" aria-label="코치마크 가이드 열기 (Ctrl+Shift+G)" title="가이드 (Ctrl+Shift+G)">✦</button>
+  </div>
 
-  <!-- 1단계: 최근 내 평가 3개와 빠른 입력 -->
-  <section id="mini" class="mini only-1" aria-label="최근 평가">
+  <!-- 1단계: 모델 상태/자동 내려받기 · 체크포인트/코스 · 최근 평가 · 빠른 입력 -->
+  <section id="mini" class="mini only-1" aria-label="최근 평가 및 체크포인트">
     <div class="mini-head drag-area">
       <span class="dot" id="miniDot" data-tone="muted" aria-hidden="true"></span>
       <span class="sync-label" id="miniSync">준비 중</span>
       <span class="mini-cc muted" id="miniCc"></span>
+      <button type="button" id="miniCoachBtn" class="icon-btn" aria-pressed="false" aria-label="가이드 (Ctrl+Shift+G)" title="가이드 (Ctrl+Shift+G)">✦</button>
       <button type="button" id="toDrawer" class="link">전체 ▸</button>
       <button type="button" id="collapse1" class="icon-btn" aria-label="접기 (Esc)" title="접기 (Esc)">—</button>
+    </div>
+    <div id="miniModelBox" class="mini-model" hidden>
+      <div class="row">
+        <span id="miniModelText" class="small">모델 상태를 확인하는 중…</span>
+        <div class="mini-model-actions">
+          <button type="button" id="miniModelDownloadBtn" class="primary small-btn" hidden>모델 다운로드</button>
+          <button type="button" id="miniModelCancelBtn" class="small-btn" hidden>멈추기</button>
+        </div>
+      </div>
+      <progress id="miniModelProgress" max="100" value="0" hidden></progress>
+    </div>
+    <div id="miniNavBox" class="mini-nav" hidden>
+      <div class="mini-nav-head">
+        <span id="miniNavBadge" class="pill">대기</span>
+        <span id="miniNavSync" class="pill" data-tone="muted">로컬 저장</span>
+        <button type="button" id="miniSyncLogin" class="link" hidden>로그인 동기화</button>
+      </div>
+      <p id="miniNavGuide" class="small muted mini-nav-guide">체크포인트 · 코스는 로그인 없이 로컬에 저장됩니다.</p>
+      <ol id="miniNavSteps" class="mini-nav-steps"></ol>
+      <div class="mini-nav-actions">
+        <button type="button" id="miniAddCp" class="small-btn">+ 체크포인트</button>
+        <button type="button" id="miniFinishCourse" class="small-btn primary">코스 저장</button>
+      </div>
     </div>
     <ol id="feed" class="feed" aria-live="polite"></ol>
     <p id="quickNotice" class="quick-notice" role="status" hidden></p>
@@ -34,13 +62,13 @@
     </form>
   </section>
 
-  <!-- 2단계: 검색 · 걸러 보기 · 타임라인 · 계정/지갑/모델 -->
+  <!-- 2단계: 검색 · 걸러 보기 · 체크포인트/코스 · 타임라인 · 계정/지갑/모델 -->
   <div id="drawer" class="drawer only-2">
     <header class="top drag-area">
       <h1>premium.discount</h1>
       <div class="top-right">
         <p id="net" class="net" hidden></p>
-        <button type="button" id="coachToggle" class="icon-btn" aria-pressed="false" aria-label="코치마크 및 감수 HUD 열기 (Alt+Space)" title="코치마크 · 감수 HUD (Alt+Space)">✦</button>
+        <button type="button" id="coachToggle" class="icon-btn" aria-pressed="false" aria-label="코치마크 및 감수 HUD 열기 (Ctrl+Shift+G)" title="코치마크 · 감수 HUD (Ctrl+Shift+G)">✦</button>
         <button type="button" id="collapse2" class="icon-btn only-overlay" aria-label="알약으로 접기" title="접기 (Esc는 한 단계)">—</button>
         <button type="button" id="closeApp" class="icon-btn only-overlay" aria-label="앱 끄기" title="앱 끄기">✕</button>
       </div>
@@ -99,6 +127,31 @@
         </details>
         <div id="notice" class="notice" role="status" aria-live="polite" hidden></div>
 
+        <section id="navSection" class="nav-section" aria-labelledby="h-nav" hidden>
+          <div class="row head">
+            <h2 id="h-nav">체크포인트 · 코스 <small id="navContextCc" class="muted"></small></h2>
+            <div class="nav-head-actions">
+              <span id="navTrackBadge" class="pill">대기</span>
+              <button type="button" id="navSyncBtn" class="link">동기화</button>
+            </div>
+          </div>
+          <div class="nav-sync-bar">
+            <span id="navSyncBanner" class="pill" data-tone="muted">로그인 없이 로컬 저장 중</span>
+            <button type="button" id="navLoginSyncBtn" class="link" hidden>로그인 후 클라우드 동기화</button>
+          </div>
+          <p id="navLiveGuide" class="small muted"></p>
+          <ol id="navActiveSteps" class="nav-steps"></ol>
+          <form id="navCpForm" class="nav-cp-form" autocomplete="off">
+            <input id="navCpInput" placeholder="체크포인트 메모 추가 (로그인 없이 저장)" spellcheck="false">
+            <button type="submit" id="navAddCpBtn">추가</button>
+            <button type="button" id="navFinishBtn" class="primary">코스 저장</button>
+          </form>
+          <div class="nav-subhead">내 로컬 코스 <small id="navLocalCount" class="muted num"></small></div>
+          <ul id="navLocalCourses" class="nav-courses"></ul>
+          <div class="nav-subhead">공개 코스 (고스트) <small id="navPublicCount" class="muted num"></small></div>
+          <ul id="navPublicCourses" class="nav-courses"></ul>
+        </section>
+
         <section id="resultsBox" aria-labelledby="h-results" hidden>
           <div class="row head">
             <h2 id="h-results">검색 결과 <small id="resultsCount" class="muted num"></small></h2>
@@ -155,7 +208,7 @@
               <label class="chip chip-cc"><input id="coachCvd" type="checkbox"> <span>색각 안전 팔레트 (ΔE≥30.7)</span></label>
               <label class="chip chip-cc"><input id="coachPrivacyLock" type="checkbox"> <span>WDA 캡처 차단 · Zero-Log</span></label>
             </div>
-            <p id="coachSummary" class="muted small">Alt+Space: 코치마크 · F12/Shift+Space: 즉시 반사 암전 (16.6ms)</p>
+            <p id="coachSummary" class="muted small">Ctrl+Shift+G: 코치마크 · Ctrl+K: 검색 · F12 / Ctrl+Shift+Esc: 즉시 반사 암전 (16.6ms)</p>
           </section>
         </div>
       </details>

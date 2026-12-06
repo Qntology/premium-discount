@@ -160,6 +160,130 @@ pub fn normalize_cc(raw: &str) -> Result<Cc> {
     Ok(Cc { cc, kind, scene: None })
 }
 
+const KNOWN_APP_ALIASES: &[(&str, &str)] = &[
+    ("com.microsoft.vscode", "code"),
+    ("com.visualstudio.code", "code"),
+    ("visual-studio-code", "code"),
+    ("com.microsoft.vscodeinsiders", "code-insiders"),
+    ("com.google.chrome", "chrome"),
+    ("google-chrome", "chrome"),
+    ("com.microsoft.edgemac", "msedge"),
+    ("com.microsoft.edge", "msedge"),
+    ("microsoft-edge", "msedge"),
+    ("com.brave.browser", "brave"),
+    ("brave-browser", "brave"),
+    ("org.mozilla.firefox", "firefox"),
+    ("com.apple.safari", "safari"),
+    ("company.thebrowser.browser", "arc"),
+    ("com.vivaldi.vivaldi", "vivaldi"),
+    ("com.operasoftware.opera", "opera"),
+    ("com.naver.whale", "whale"),
+    ("com.tinyspeck.slackmacgap", "slack"),
+    ("com.slack.slack", "slack"),
+    ("com.hnc.discord", "discord"),
+    ("com.discordapp.discord", "discord"),
+    ("md.obsidian", "obsidian"),
+    ("md.obsidian.obsidian", "obsidian"),
+    ("com.figma.desktop", "figma"),
+    ("notion.id", "notion"),
+    ("com.todesktop.230313mzl4w4u92", "cursor"),
+    ("com.anysphere.cursor", "cursor"),
+    ("com.kakao.kakaotalkmac", "kakaotalk"),
+    ("ru.keepcoder.telegram", "telegram"),
+    ("org.telegram.desktop", "telegram"),
+    ("com.spotify.client", "spotify"),
+    ("com.valvesoftware.steam", "steam"),
+    ("com.sublimetext.4", "sublime-text"),
+    ("com.jetbrains.intellij", "idea64"),
+];
+
+fn strip_version_arch_suffix(stem: &str) -> String {
+    let arch_or_os = [
+        "x86_64", "x86-64", "x86", "x64", "amd64", "aarch64", "arm64", "i386", "i686", "linux", "win32", "win64", "darwin",
+        "universal", "appimage",
+    ];
+    let mut current = stem.trim().to_string();
+    loop {
+        let lower = current.to_ascii_lowercase();
+        if let Some((head, tail)) = lower.rsplit_once(['-', '_']) {
+            let is_ver = (tail.starts_with('v') && tail[1..].chars().all(|c| c.is_ascii_digit() || c == '.'))
+                || (!tail.is_empty() && tail.chars().all(|c| c.is_ascii_digit() || c == '.'));
+            if (is_ver || arch_or_os.contains(&tail)) && !head.trim().is_empty() {
+                current = current[..head.len()].to_string();
+                continue;
+            }
+        }
+        break;
+    }
+    current
+}
+
+/// Normalizes a raw Windows/macOS/Linux executable, `.app` bundle, reverse-DNS bundle ID, Flatpak ID,
+/// or `.AppImage` filename into a canonical cross-platform `app://<name>.exe` URI so identical desktop
+/// programs converge to one `cc` across operating systems.
+pub fn canonical_app_uri(raw: &str) -> String {
+    let mut s = raw.trim();
+    if let Some(rest) = s.strip_prefix("app://").or_else(|| s.strip_prefix("APP://")) {
+        s = rest;
+    }
+    let s = s.split('/').next().unwrap_or(s);
+    let tail = s.rsplit(['\\', '/']).next().unwrap_or(s).trim();
+    if tail.is_empty() {
+        return "app://unknown.exe".into();
+    }
+    let lower = tail.to_ascii_lowercase();
+
+    // Exact or known reverse-DNS alias first (macOS bundle IDs & Linux Flatpak IDs)
+    if let Some((_, canonical)) = KNOWN_APP_ALIASES.iter().find(|(k, _)| *k == lower) {
+        return format!("app://{canonical}.exe");
+    }
+
+    let (raw_base, was_appimage) = if let Some(b) = lower.strip_suffix(".appimage") {
+        (&tail[..b.len()], true)
+    } else if let Some(b) = lower.strip_suffix(".app") {
+        (&tail[..b.len()], false)
+    } else if let Some(b) = lower.strip_suffix(".exe") {
+        (&tail[..b.len()], false)
+    } else {
+        (tail, false)
+    };
+    let lower_base = raw_base.to_ascii_lowercase();
+
+    let folded_full = fold_label(&lower_base);
+    if let Some((_, canonical)) = KNOWN_APP_ALIASES.iter().find(|(k, _)| *k == folded_full) {
+        return format!("app://{canonical}.exe");
+    }
+
+    // Reverse-DNS bundle / Flatpak ID (e.g. `org.gnome.Calculator`, `com.vendor.AppName`)
+    if !was_appimage && !lower.ends_with(".exe") && lower_base.contains('.') {
+        let segs: Vec<&str> = lower_base.split('.').filter(|p| !p.is_empty()).collect();
+        if segs.len() >= 3 && !segs.iter().any(|p| p.chars().all(|c| c.is_ascii_digit())) {
+            let last = fold_label(segs[segs.len() - 1]);
+            if !last.is_empty() {
+                return format!("app://{last}.exe");
+            }
+        }
+    }
+
+    let stripped = if lower.ends_with(".exe") {
+        raw_base.to_string()
+    } else {
+        strip_version_arch_suffix(raw_base)
+    };
+    let cleaned = fold_label(&stripped);
+    let final_slug = if cleaned.is_empty() { "unknown" } else { cleaned.as_str() };
+    if let Some((_, canonical)) = KNOWN_APP_ALIASES.iter().find(|(k, _)| *k == final_slug) {
+        return format!("app://{canonical}.exe");
+    }
+    format!("app://{final_slug}.exe")
+}
+
+/// Canonical cross-platform `cc` domain for a raw OS executable, bundle ID, Flatpak ID, or AppImage name.
+pub fn canonical_app_cc(raw: &str) -> Option<String> {
+    let uri = canonical_app_uri(raw);
+    normalize_cc(&uri).ok().map(|c| c.cc)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -213,5 +337,24 @@ mod tests {
         ] {
             check_domain(&cc(s)).unwrap();
         }
+    }
+
+    #[test]
+    fn canonical_app_converges_across_windows_macos_and_linux() {
+        assert_eq!(canonical_app_cc("Code.exe").as_deref(), Some("code.exe"));
+        assert_eq!(canonical_app_cc("com.microsoft.VSCode").as_deref(), Some("code.exe"));
+        assert_eq!(canonical_app_cc("com.visualstudio.code").as_deref(), Some("code.exe"));
+        assert_eq!(canonical_app_cc("Visual Studio Code.app").as_deref(), Some("code.exe"));
+
+        assert_eq!(canonical_app_cc("Cursor-0.48.2-x86_64.AppImage").as_deref(), Some("cursor.exe"));
+        assert_eq!(canonical_app_cc("com.todesktop.230313mzl4w4u92").as_deref(), Some("cursor.exe"));
+        assert_eq!(canonical_app_cc("Cursor.exe").as_deref(), Some("cursor.exe"));
+
+        assert_eq!(canonical_app_cc("Obsidian-1.7.7.AppImage").as_deref(), Some("obsidian.exe"));
+        assert_eq!(canonical_app_cc("md.obsidian.Obsidian").as_deref(), Some("obsidian.exe"));
+        assert_eq!(canonical_app_cc("md.obsidian").as_deref(), Some("obsidian.exe"));
+
+        assert_eq!(canonical_app_cc("org.gnome.Calculator").as_deref(), Some("calculator.exe"));
+        check_domain(&canonical_app_cc("카카오톡.exe").unwrap()).unwrap();
     }
 }

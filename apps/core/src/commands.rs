@@ -339,6 +339,8 @@ pub struct AppCore<B, E, F> {
     info: AppInfo,
     /// 웹 행동 분석 저장소 (사이트 주인 쪽). 없으면 분석 명령은 not_ready
     analytic: Option<crate::analytic::AnalyticStore>,
+    /// 로컬 체크포인트 · 코스 저장소 (로그인 없이 기록, 로그인 시 자동 클라우드 동기화)
+    nav_trials: Option<std::sync::Arc<std::sync::Mutex<crate::nav_trials::NavTrialStore>>>,
 }
 
 impl<B: EvalBackend, E: Embedder, F: ProfanityFilter> AppCore<B, E, F> {
@@ -352,7 +354,21 @@ impl<B: EvalBackend, E: Embedder, F: ProfanityFilter> AppCore<B, E, F> {
             account: RwLock::new(Account::default()),
             info: AppInfo::default(),
             analytic: None,
+            nav_trials: None,
         }
+    }
+
+    /// 로컬 체크포인트 · 코스 저장소를 연결한다 (로그인 완료 및 아웃박스 동기화 시 자동 클라우드 업로드)
+    pub fn with_nav_trials(mut self, store: std::sync::Arc<std::sync::Mutex<crate::nav_trials::NavTrialStore>>) -> Self {
+        self.nav_trials = Some(store);
+        self
+    }
+
+    /// 현재 로드된 임베더로 짧은 라벨 텍스트를 768차원 정규화 벡터로 만든다 (미준비 시 오류).
+    pub fn embed_label_vector(&self, label: &str) -> Result<Vec<f32>, AppError> {
+        let prompted = crate::embeddinggemma::with_prompt(crate::embeddinggemma::Role::Document, label);
+        let raw = self.evaluator.embedder().embed(&prompted)?;
+        crate::embedding::l2_normalize(raw)
     }
 
     /// 웹 행동 분석 저장소를 붙인다 (`<data_dir>/analytic`)
@@ -623,6 +639,16 @@ impl<B: EvalBackend, E: Embedder, F: ProfanityFilter> AppCore<B, E, F> {
                 eprintln!("outbox maintain: {e}");
             }
         }
+        drop(outbox);
+        if let Some(nav_store) = &self.nav_trials {
+            let _ = crate::nav_trials::sync_nav_trials_store(
+                nav_store.as_ref(),
+                self.evaluator.backend(),
+                None,
+                crate::queue::now_ms(),
+            )
+            .await;
+        }
         Ok(FlushSummary {
             auth_required,
             retry_after_ms,
@@ -713,7 +739,17 @@ impl<B: EvalBackend, E: Embedder, F: ProfanityFilter> AppCore<B, E, F> {
                 let mut account = self.account.write().await;
                 account.address = address.clone();
                 account.warning = None;
+                drop(account);
                 *pending = None;
+                if let Some(nav_store) = &self.nav_trials {
+                    let _ = crate::nav_trials::sync_nav_trials_store(
+                        nav_store.as_ref(),
+                        self.evaluator.backend(),
+                        None,
+                        crate::queue::now_ms(),
+                    )
+                    .await;
+                }
                 Ok(status("signed_in", address, None, warning))
             }
             "pending" => Ok(status("pending", None, Some(remaining), None)),
