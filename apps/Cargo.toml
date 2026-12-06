@@ -36,17 +36,17 @@ premium-discount-relay       = { path = "../crates/premium-discount-relay" }
 premium-discount-analytic    = { path = "../crates/premium-discount-analytic" }
 premium-discount-distill     = { path = "../crates/premium-discount-distill", features = ["candle"] }
 
-# Tier 1 (Qntology/louis-vision) pinned to merged <LV_FINAL_REV>
-lv-kernels = { git = "https://github.com/Qntology/louis-vision", rev = "a8f9b29e92ff67fba4736a786d3650e5eb8a154a" }
-lv-sds     = { git = "https://github.com/Qntology/louis-vision", rev = "a8f9b29e92ff67fba4736a786d3650e5eb8a154a" }
-lv-core    = { git = "https://github.com/Qntology/louis-vision", rev = "a8f9b29e92ff67fba4736a786d3650e5eb8a154a" }
-lv-screen  = { git = "https://github.com/Qntology/louis-vision", rev = "a8f9b29e92ff67fba4736a786d3650e5eb8a154a" }
-lv-doc     = { git = "https://github.com/Qntology/louis-vision", rev = "a8f9b29e92ff67fba4736a786d3650e5eb8a154a", default-features = false }
-lv-spatial = { git = "https://github.com/Qntology/louis-vision", rev = "a8f9b29e92ff67fba4736a786d3650e5eb8a154a" }
-lv-domain  = { git = "https://github.com/Qntology/louis-vision", rev = "a8f9b29e92ff67fba4736a786d3650e5eb8a154a" }
-lv-planar  = { git = "https://github.com/Qntology/louis-vision", rev = "a8f9b29e92ff67fba4736a786d3650e5eb8a154a", default-features = false, features = ["domain", "screen"] }
-lv-router  = { git = "https://github.com/Qntology/louis-vision", rev = "a8f9b29e92ff67fba4736a786d3650e5eb8a154a" }
-lv-agent   = { git = "https://github.com/Qntology/louis-vision", rev = "a8f9b29e92ff67fba4736a786d3650e5eb8a154a" }
+# Tier 1 (Qntology/louis-vision) pinned to merged ebe26a690bb8484e0ea94dc2769b9d8c4fb544ad
+lv-kernels = { git = "https://github.com/Qntology/louis-vision", rev = "ebe26a690bb8484e0ea94dc2769b9d8c4fb544ad" }
+lv-sds     = { git = "https://github.com/Qntology/louis-vision", rev = "ebe26a690bb8484e0ea94dc2769b9d8c4fb544ad" }
+lv-core    = { git = "https://github.com/Qntology/louis-vision", rev = "ebe26a690bb8484e0ea94dc2769b9d8c4fb544ad" }
+lv-screen  = { git = "https://github.com/Qntology/louis-vision", rev = "ebe26a690bb8484e0ea94dc2769b9d8c4fb544ad" }
+lv-doc     = { git = "https://github.com/Qntology/louis-vision", rev = "ebe26a690bb8484e0ea94dc2769b9d8c4fb544ad", default-features = false }
+lv-spatial = { git = "https://github.com/Qntology/louis-vision", rev = "ebe26a690bb8484e0ea94dc2769b9d8c4fb544ad" }
+lv-domain  = { git = "https://github.com/Qntology/louis-vision", rev = "ebe26a690bb8484e0ea94dc2769b9d8c4fb544ad" }
+lv-planar  = { git = "https://github.com/Qntology/louis-vision", rev = "ebe26a690bb8484e0ea94dc2769b9d8c4fb544ad", default-features = false, features = ["domain", "screen"] }
+lv-router  = { git = "https://github.com/Qntology/louis-vision", rev = "ebe26a690bb8484e0ea94dc2769b9d8c4fb544ad" }
+lv-agent   = { git = "https://github.com/Qntology/louis-vision", rev = "ebe26a690bb8484e0ea94dc2769b9d8c4fb544ad" }
 
 # Shared runtime & ML dependencies
 anyhow      = "1"
