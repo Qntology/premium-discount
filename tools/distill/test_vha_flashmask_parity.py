@@ -14,8 +14,9 @@ import torch.nn.functional as F
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from distill_gemma_dense import GemmaDensePatchHeadTorch, train_gemma_dense
-from distill_pd_eval_nav import train_pd_eval_nav
-from distill_reflex_gmo import train_reflex_gmo
+from distill_pd_eval_nav import clip_seq_ratio_loss, select_role_priority_leaves, train_pd_eval_nav
+from distill_reflex_gmo import fit_constrained_bilinear_kpm2, train_reflex_gmo, verify_rollout_watchdog
+from distill_stanza_nms import PACKED_OUT_DIM, StaticNmsStudent
 from shard_io import (
     Gdg2Record,
     Gdr1Crop,
@@ -33,19 +34,23 @@ from shard_io import (
     write_gdt1,
 )
 from vha_flashmask import (
+    Jev8x32VhaAdapter,
     RingBufferCursor,
     VhaReparamAdapter,
     assert_no_fp16_tensors,
     build_counterfactual_share_question_4vec,
     build_document_pack_4vec,
     build_panel_bounds_4vec,
+    build_single_pass_consistency_4vec,
     build_stage_perforated_4vec,
     classify_tile_3way,
     clip_shift_max_localize,
     compile_4vec_to_flex_blockmask,
+    compute_tree_normalized_loss,
     fourvec_to_dense_bool_mask,
     jev_8x32_vha_absorb,
     partial_rope_procrustes_orthogonal,
+    q8_0_oscillation_damping_loss,
     select_4tier_target,
     solve_ipo_3phase,
 )
@@ -107,15 +112,26 @@ def gate1_vha_algebraic_equivalence() -> None:
     y_merged = F.linear((qm_q * torch.sigmoid(qm_g)).reshape(6, 256), zvha.absorb_o_weight_out_in(o_proj.weight), None)
     assert float((y_unmerged - y_merged).abs().max().item()) < 1e-5
 
-    # 1c. JevHead 8x32 Kronecker VHA absorption & Partial-RoPE Procrustes
+    # 1c. JevHead 8x32 Kronecker VHA absorption, joint clip & Partial-RoPE Procrustes
     wj = torch.randn(256, 512) / math.sqrt(512.0)
-    p8 = torch.eye(32).unsqueeze(0).expand(8, -1, -1) + 0.05 * torch.randn(8, 32, 32)
-    a8 = torch.randn(8, 2) / math.sqrt(8.0)
-    b8 = torch.randn(8, 2) * 0.05
-    wj_abs = jev_8x32_vha_absorb(wj, p8, a8, b8)
+    bj = torch.randn(256) * 0.02
+    jev_adp = Jev8x32VhaAdapter(post_rank=4, premix_alpha=0.12, delta=0.15)
+    with torch.no_grad():
+        jev_adp.post_b.normal_(0.0, 0.4)
+        s_pre, s_post = jev_adp.clip_spectrum_()
+        assert s_pre <= 0.07 + 1e-6 and s_post <= 0.07 + 1e-6
+        m8 = torch.eye(8) + jev_adp.post_b @ jev_adp.post_a.t()
+        kron_m = torch.kron(m8, torch.eye(32))
+        diag_p = torch.block_diag(*[jev_adp.premix_8[g].t() for g in range(8)])
+        sv_comb = torch.linalg.svdvals(kron_m @ diag_p)
+        assert float(sv_comb.min().item()) >= 0.85 - 1e-4, f"sv_comb.min={float(sv_comb.min())}"
+        assert float(sv_comb.max().item()) <= 1.15 + 1e-4, f"sv_comb.max={float(sv_comb.max())}"
+
+    wj_abs, bj_abs = jev_8x32_vha_absorb(wj, jev_adp.premix_8.data, jev_adp.post_a.data, jev_adp.post_b.data, bj)
+    assert bj_abs is not None
     xj = torch.randn(4, 512)
-    lhs = torch.einsum("ij,bjd->bid", torch.eye(8) + b8 @ a8.t(), torch.einsum("gde,bgd->bge", p8, F.linear(xj, wj).view(4, 8, 32))).reshape(4, 256)
-    rhs = F.linear(xj, wj_abs)
+    lhs = jev_adp(F.linear(xj, wj, bj))
+    rhs = F.linear(xj, wj_abs, bj_abs)
     assert float((lhs - rhs).abs().max().item()) < 1e-5
     assert float(F.cosine_similarity(lhs, rhs).min().item()) >= 0.999999
 
@@ -125,6 +141,57 @@ def gate1_vha_algebraic_equivalence() -> None:
     assert float((orth @ orth.t() - torch.eye(256)).abs().max().item()) < 1e-5
     # Must be strictly block-diagonal (zero coupling between RoPE [0:64] and NoPE [64:256])
     assert float(orth[:64, 64:].abs().max().item()) < 1e-6
+
+    # 1d. Virtual-Q Subgroup Sharing GemmaDensePatchHeadTorch: full-rank KV +Premix/Postmix clip + F64 absorption
+    gd_model = GemmaDensePatchHeadTorch(in_dim=768, out_dim=768, num_heads=4, mlp_hidden=2304, use_vha=True)
+    assert gd_model.k_proj.weight.shape == (768, 768) and gd_model.v_proj.weight.shape == (768, 768)
+    with torch.no_grad():
+        gd_model.vha.post_b.normal_(0.0, 0.25)
+        gd_model.vha.q_premix.add_(0.08 * torch.randn_like(gd_model.vha.q_premix))
+        gd_model.vha.clip_spectrum_(0.15, 0.15)
+    gd_model.eval()
+    h_tap_test = torch.randn(12, 768)
+    with torch.no_grad():
+        gd_out = gd_model(h_tap_test, (3, 4), None)
+        gd_sd = gd_model.export_merged_state_dict()
+        gd_merged = GemmaDensePatchHeadTorch(in_dim=768, out_dim=768, num_heads=4, mlp_hidden=2304, use_vha=False)
+        gd_merged.eval()
+        gd_merged.tap_norm_w.copy_(gd_sd["tap_norm.weight"])
+        gd_merged.dw_weight.copy_(gd_sd["dw_conv.weight"])
+        gd_merged.dw_bias.copy_(gd_sd["dw_conv.bias"])
+        gd_merged.local_gate.copy_(gd_sd["local_gate"])
+        gd_merged.v_proj.weight.copy_(gd_sd["map.v_proj.weight"])
+        gd_merged.v_proj.bias.copy_(gd_sd["map.v_proj.bias"])
+        gd_merged.k_proj.weight.copy_(gd_sd["map.k_proj.weight"])
+        gd_merged.k_proj.bias.copy_(gd_sd["map.k_proj.bias"])
+        gd_merged.q_probe.copy_(gd_sd["map.q_probe"])
+        gd_merged.out_proj.weight.copy_(gd_sd["map.out_proj.weight"])
+        gd_merged.out_proj.bias.copy_(gd_sd["map.out_proj.bias"])
+        gd_merged.ctx_proj.weight.copy_(gd_sd["ctx_proj.weight"])
+        gd_merged.mlp_fc1.weight.copy_(gd_sd["mlp.fc1.weight"])
+        gd_merged.mlp_fc1.bias.copy_(gd_sd["mlp.fc1.bias"])
+        gd_merged.mlp_fc2.weight.copy_(gd_sd["mlp.fc2.weight"])
+        gd_merged.mlp_fc2.bias.copy_(gd_sd["mlp.fc2.bias"])
+        gd_m_out = gd_merged(h_tap_test, (3, 4), None)
+    assert float(F.cosine_similarity(gd_out["pooled_768"].unsqueeze(0), gd_m_out["pooled_768"].unsqueeze(0)).item()) >= 0.999999
+    assert float(F.cosine_similarity(gd_out["patch_embeds"], gd_m_out["patch_embeds"]).min().item()) >= 0.999999
+
+    # 1e. StaticNmsStudent Postmix grad + F64 absorption parity + Q8_0 damping
+    snms = StaticNmsStudent(vocab_size=32, d_model=64)
+    pa = torch.randn(13, 2, requires_grad=True)
+    pb = (torch.randn(13, 2) * 0.05).requires_grad_(True)
+    m_post = torch.eye(13) + pb @ pa.t()
+    out_sn = snms(torch.tensor([1, 2, 3, 4]), torch.tensor([0, 2, 4]), use_qat=False, post_mix=m_post)
+    (out_sn["p_head"].sum() + q8_0_oscillation_damping_loss(snms.w_packed, block_size=32, f16_scale=True)).backward()
+    assert pb.grad is not None and float(pb.grad.abs().sum().item()) > 0.0
+    with torch.no_grad():
+        sn_abs = StaticNmsStudent(vocab_size=32, d_model=64)
+        sn_abs.load_state_dict(snms.state_dict())
+        m64 = torch.eye(13, dtype=torch.float64) + (pb.double() @ pa.double().t())
+        sn_abs.w_packed.copy_(torch.einsum("ij,jcd->icd", m64, snms.w_packed.double().reshape(13, 64, 64)).reshape(PACKED_OUT_DIM, 64).float())
+        out_before = snms(torch.tensor([1, 2, 3, 4]), torch.tensor([0, 2, 4]), use_qat=False, post_mix=m64.float())
+        out_after = sn_abs(torch.tensor([1, 2, 3, 4]), torch.tensor([0, 2, 4]), use_qat=False)
+        assert float((out_before["p_head"] - out_after["p_head"]).abs().max().item()) < 1e-5
 
 
 def gate4_counterfactual_and_gate5_flashmask_fuzz() -> None:
@@ -172,15 +239,62 @@ def gate4_counterfactual_and_gate5_flashmask_fuzz() -> None:
                     assert np.all(sub), f"false UNMASKED at case={case}"
         assert compiled["skip_count"] + compiled["unmasked_count"] + compiled["partial_count"] >= 1
 
-    # Inner 3-Phase IPO solver balance check
+    # N=356 single-pass tail SKIP recovery (`9 -> 12` at block_size=64) + zero OOB UNMASKED tail leak
+    s_a, s_b, s_c, s_d = build_single_pass_consistency_4vec(216, 108, 32)
+    c356 = compile_4vec_to_flex_blockmask(s_a, s_b, s_c, s_d, n_q=356, block_size=64)
+    assert c356["skip_count"] == 12, f"expected 12 SKIP tiles on N=356 @ 64, got {c356['skip_count']}"
+    assert all(5 not in row for row in c356["full_kv_indices"]), "partial tail key block 5 must never be UNMASKED"
+
+    # Inner 3-Phase IPO solver balance check + Appendix C.3.1 Alg. 1 exact optimality checks
     parts = solve_ipo_3phase([10, 9, 8, 7, 6, 5, 4, 3, 2, 1], num_parts=4, kappa=3)
     assert len(parts) == 4 and sum(len(p) for p in parts) == 10
     assert all(len(p) <= 3 for p in parts)
 
-    # 4-Tier target semantics & RingBufferCursor
+    w_alg1_a = [10, 9, 8, 7, 6, 5, 4, 3, 2]
+    b_a = solve_ipo_3phase(w_alg1_a, num_parts=3, kappa=3)
+    assert max(sum(w_alg1_a[i] for i in bkt) for bkt in b_a) == 18
+    w_alg1_b = [12, 11, 10, 9, 8, 7, 6, 5, 4]
+    b_b = solve_ipo_3phase(w_alg1_b, num_parts=3, kappa=3)
+    assert max(sum(w_alg1_b[i] for i in bkt) for bkt in b_b) == 24
+
+    # 4-Tier target semantics (`pass`, `assessable=False`), QWENGYRE L_r/L_i & zero-safe L_i==0, RingBufferCursor
     assert select_4tier_target("fault") == (0.0, 0.0)
     assert select_4tier_target("abstain") == (0.5, 1.0)
+    assert select_4tier_target("pass") == (1.0, 1.0)
+    assert select_4tier_target("fail") == (0.0, 1.0)
     assert select_4tier_target("timeout", 0.91)[0] == 0.91
+    assert select_4tier_target("timeout", 0.70, assessable=False) == (0.0, 0.0)
+
+    tl_prop = compute_tree_normalized_loss(
+        [torch.tensor(2.0), torch.tensor(6.0)],
+        shared_prefix_loss=torch.tensor(4.0),
+        branch_token_counts=[10, 20],
+        shared_prefix_tokens=10,
+    )
+    assert abs(float(tl_prop.item()) - (10 * 4.0 + 10 * 2.0 + 20 * 6.0) / 40.0) < 1e-6
+    tl_zero = compute_tree_normalized_loss([], branch_token_counts=[], shared_prefix_tokens=0)
+    assert float(tl_zero.item()) == 0.0
+
+    leaves = select_role_priority_leaves([{"id": f"l{i}", "priority_tier": i % 2, "utility": float(i), "tokens": 10} for i in range(8)], j_max=5)
+    assert len(leaves) == 5
+    csr = clip_seq_ratio_loss(torch.tensor([-0.2, -0.3], requires_grad=True), torch.tensor([-0.5, -0.1]), torch.tensor([1.0, -0.5]))
+    assert torch.isfinite(csr)
+
+    # KPM2 two-sided bilinear + control norm certificate & LV-SDS-05 (force_n=60.0) rollout check
+    rng_k = np.random.default_rng(20260501)
+    zt_k = rng_k.normal(0.0, 1.0, size=(120, 32))
+    zt_k /= np.linalg.norm(zt_k, axis=-1, keepdims=True)
+    ut_k = rng_k.normal(0.0, 0.5, size=(120, 4))
+    zn_k = zt_k * 0.92 + rng_k.normal(0.0, 0.02, size=(120, 32))
+    zn_k /= np.linalg.norm(zn_k, axis=-1, keepdims=True)
+    a_k, b_k, g_k, m_k = fit_constrained_bilinear_kpm2(zt_k, ut_k, zn_k, u_max=np.ones(4))
+    assert m_k["total_op_norm"] <= 0.995 + 1e-6, f"total_op_norm={m_k['total_op_norm']}"
+    assert m_k["control_step_bound"] <= 0.25 + 1e-6, f"control_step_bound={m_k['control_step_bound']}"
+    # LV-SDS-05 stress: force_n=60.0 mapped into normalized actuator command [-1, 1]
+    u_stress = np.clip(rng_k.normal(0.0, 60.0 / 60.0, size=(20, 4)), -1.0, 1.0)
+    rmin, rmax, rfail = verify_rollout_watchdog(a_k, b_k, g_k, zt_k[0], u_stress, wd_min=1e-3, wd_max=100.0)
+    assert rfail == 0 and rmin >= 1e-3 and rmax <= 100.0
+
     cur = RingBufferCursor()
     assert cur.needs_refill()
     cur.step(512)
