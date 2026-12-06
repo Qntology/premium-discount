@@ -29,6 +29,8 @@ use crate::error::AppError;
 
 /// 로컬 평가 테이블 이름
 pub const TABLE: &str = "evaluations_local";
+/// 저선택도/소규모 활성 모수(`< 1024`)에서 ANN 고갈을 막기 위한 적응형 정확 스캔(AEF) 전환 임계값
+pub const AEF_EXACT_FALLBACK_THRESHOLD: usize = 1024;
 
 pub(crate) fn storage<E: std::fmt::Display>(e: E) -> AppError {
     AppError::Storage(e.to_string())
@@ -535,7 +537,53 @@ impl LocalDb {
         self.fetch(Some(format!("updated_at > {since_ms}")), false, None).await
     }
 
+    async fn exact_cosine_matches(&self, vector: &[f32], filter: String, top_k: usize) -> Result<Vec<LocalMatch>, AppError> {
+        let q_norm = vector.iter().map(|&x| (x as f64) * (x as f64)).sum::<f64>().sqrt();
+        if q_norm <= 1e-12 || !q_norm.is_finite() {
+            return Ok(Vec::new());
+        }
+        let rows = self.fetch(Some(filter), true, None).await?;
+        let mut out = Vec::with_capacity(rows.len());
+        for rec in rows {
+            let Some(ref v) = rec.vector else { continue };
+            let v_norm = v.iter().map(|&x| (x as f64) * (x as f64)).sum::<f64>().sqrt();
+            if v_norm <= 1e-12 || !v_norm.is_finite() {
+                continue;
+            }
+            let dot: f64 = v.iter().zip(vector.iter()).map(|(&a, &b)| (a as f64) * (b as f64)).sum();
+            let score = (dot / (q_norm * v_norm)) as f32;
+            out.push(LocalMatch {
+                request_id: rec.request_id,
+                local_id: rec.local_id,
+                id: rec.id,
+                cc: rec.cc,
+                to: rec.to,
+                root: rec.root,
+                ref_: rec.ref_,
+                state: rec.state,
+                text: rec.text,
+                score,
+                created_at: rec.created_at,
+            });
+        }
+        if top_k < out.len() {
+            out.select_nth_unstable_by(top_k - 1, |a, b| {
+                b.score
+                    .total_cmp(&a.score)
+                    .then_with(|| a.request_id.cmp(&b.request_id))
+            });
+            out.truncate(top_k);
+        }
+        out.sort_by(|a, b| {
+            b.score
+                .total_cmp(&a.score)
+                .then_with(|| a.request_id.cmp(&b.request_id))
+        });
+        Ok(out)
+    }
+
     /// 로컬 벡터 검색 (코사인). 거부·실패한 글과 벡터가 없는 행은 제외한다.
+    /// 적격 행이 `AEF_EXACT_FALLBACK_THRESHOLD (< 1024)` 이거나 ANN 반환이 부족하면 평탄 정확 스캔으로 전환한다.
     pub async fn search(&self, vector: &[f32], top_k: usize, cc: Option<&str>) -> Result<Vec<LocalMatch>, AppError> {
         if vector.len() != EMBEDDING_DIM {
             return Err(AppError::InvalidInput(format!(
@@ -551,13 +599,20 @@ impl LocalDb {
         if let Some(cc) = cc {
             filter.push_str(&format!(" AND cc = {}", sql_str(cc)));
         }
+        let eligible = self.table.count_rows(Some(filter.clone())).await.map_err(storage)?;
+        if eligible == 0 {
+            return Ok(vec![]);
+        }
+        if eligible < AEF_EXACT_FALLBACK_THRESHOLD {
+            return self.exact_cosine_matches(vector, filter, top_k).await;
+        }
         let batches: Vec<RecordBatch> = self
             .table
             .vector_search(vector.to_vec())
             .map_err(storage)?
             .column("vector")
             .distance_type(DistanceType::Cosine)
-            .only_if(filter)
+            .only_if(filter.clone())
             .limit(top_k)
             .execute()
             .await
@@ -601,6 +656,9 @@ impl LocalDb {
                     created_at: created_at.value(i),
                 });
             }
+        }
+        if out.len() < top_k {
+            return self.exact_cosine_matches(vector, filter, top_k).await;
         }
         out.sort_by(|a, b| b.score.partial_cmp(&a.score).unwrap_or(std::cmp::Ordering::Equal));
         Ok(out)
@@ -825,6 +883,25 @@ mod tests {
 
         assert_eq!(db.search(&axis(0), 1, None).await.unwrap().len(), 1, "top_k를 지킨다");
         assert!(db.search(&axis(0), 0, None).await.unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn aef_threshold_serves_exact_cosine_for_small_filtered_sets() {
+        assert_eq!(AEF_EXACT_FALLBACK_THRESHOLD, 1024);
+        let dir = temp_dir("aef_exact");
+        let db = LocalDb::open(&dir).await.unwrap();
+        let mut near_vec = vec![0.0; EMBEDDING_DIM];
+        near_vec[0] = 0.8;
+        near_vec[1] = 0.6;
+        db.upsert(&record("req-aef-1000000000", 1, Some(near_vec))).await.unwrap();
+        db.upsert(&record("req-aef-2000000000", 2, Some(axis(0)))).await.unwrap();
+
+        let hits = db.search(&axis(0), 2, Some("example.com")).await.unwrap();
+        assert_eq!(hits.len(), 2);
+        assert_eq!(hits[0].request_id, "req-aef-2000000000");
+        assert!((hits[0].score - 1.0).abs() < 1e-5);
+        assert!((hits[1].score - 0.8).abs() < 1e-5);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

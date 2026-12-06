@@ -716,36 +716,85 @@ mod wasm {
         let tier = body.get("tier");
         let tiers = if tier.is_undef() { None } else { Some(parse_tier_filter(&tier)?) };
 
-        // 거르고도 topK 가 차도록 등급 조건이 있으면 세 배(최대 50)의 창. 고침(fix-graph-similar-overfetch): 유령을 빼고도 창이 차도록
-        // 그 두 배(최대 50)를 받아 온다
-        let window = search_window(top_k, tiers.is_some());
-        let options = obj! { "topK" => search_query_top_k(window), "returnMetadata" => true };
-        if !filter.keys().is_empty() {
-            options.put("filter", filter);
+        let mut matches: Vec<V> = Vec::new();
+        let mut all_verdicts: Vec<(V, V)> = Vec::new();
+        if let Some(ref t) = tiers {
+            let pre_filter = filter.deep_clone();
+            if t.len() == 1 {
+                pre_filter.put("tier", V::from(t[0]));
+                if t[0] == "premium" {
+                    pre_filter.put("active", V::Bool(true));
+                }
+            } else {
+                let op = V::new_obj();
+                op.put("$in", V::from(t.iter().map(|&s| V::from(s)).collect::<Vec<_>>()));
+                pre_filter.put("tier", op);
+            }
+            let pre_win = search_window(top_k, true);
+            let pre_opts = obj! { "topK" => search_query_top_k(pre_win), "returnMetadata" => true, "filter" => pre_filter };
+            if let Ok(pre_res) = env.vectorize_query("EVAL_VECTORIZE", &vector, &pre_opts).await {
+                if let Ok(pre_list) = match_list(&pre_res) {
+                    let pre_ids: Vec<V> = pre_list.iter().filter_map(|m| m.g("id").ok()).collect();
+                    if let Ok((pre_stored, pre_verdicts)) = summaries(env, &pre_ids).await {
+                        for m in pre_list {
+                            let id = m.get("id");
+                            if !pre_stored.iter().any(|k| same_value_zero(k, &id)) {
+                                continue;
+                            }
+                            let m_tier = map_get(&pre_verdicts, &id).map(|v| v.get("tier")).filter(|x| !x.is_nullish()).unwrap_or_else(|| V::from("unrated"));
+                            if m_tier.as_str().is_some_and(|s| t.contains(&s)) {
+                                matches.push(m);
+                            }
+                        }
+                        all_verdicts.extend(pre_verdicts);
+                    }
+                }
+            }
         }
-        let result = env.vectorize_query("EVAL_VECTORIZE", &vector, &options).await?;
-        let mut ids = Vec::new();
-        for m in match_list(&result)? {
-            ids.push(m.g("id")?);
-        }
-        let (stored, verdicts) = summaries(env, &ids).await?;
-        // 고침(fix-graph-similar-phantom): D1 에 평가 행이 없는 결과(유령)는 등급 조건보다 먼저 뺀다 (남은 것의 차례는 그대로).
-        // 고침(fix-graph-similar-overfetch): 남은 것을 원본의 창으로 자른다 — 등급 조건은 원본처럼 창 안에서만
-        let found: Vec<V> = match_list(&result)?
-            .into_iter()
-            .filter(|m| stored.iter().any(|k| same_value_zero(k, &m.get("id"))))
-            .take(window as usize)
-            .collect();
-        let matches = match &tiers {
-            Some(t) => found
+
+        if tiers.is_none() || matches.len() < top_k as usize {
+            // 거르고도 topK 가 차도록 등급 조건이 있으면 세 배(최대 50)의 창. 고침(fix-graph-similar-overfetch): 유령을 빼고도 창이 차도록
+            // 그 두 배(최대 50)를 받아 온다
+            let window = search_window(top_k, tiers.is_some());
+            let options = obj! { "topK" => search_query_top_k(window), "returnMetadata" => true };
+            if !filter.keys().is_empty() {
+                options.put("filter", filter);
+            }
+            let result = env.vectorize_query("EVAL_VECTORIZE", &vector, &options).await?;
+            let mut ids = Vec::new();
+            for m in match_list(&result)? {
+                ids.push(m.g("id")?);
+            }
+            let (stored, verdicts) = summaries(env, &ids).await?;
+            for (k, v) in verdicts.clone() {
+                if map_get(&all_verdicts, &k).is_none() {
+                    all_verdicts.push((k, v));
+                }
+            }
+            // 고침(fix-graph-similar-phantom): D1 에 평가 행이 없는 결과(유령)는 등급 조건보다 먼저 뺀다 (남은 것의 차례는 그대로).
+            // 고침(fix-graph-similar-overfetch): 남은 것을 원본의 창으로 자른다 — 등급 조건은 원본처럼 창 안에서만
+            let found: Vec<V> = match_list(&result)?
                 .into_iter()
-                .filter(|m| {
-                    let tier = map_get(&verdicts, &m.get("id")).map(|v| v.get("tier")).filter(|x| !x.is_nullish()).unwrap_or_else(|| V::from("unrated"));
-                    tier.as_str().is_some_and(|s| t.contains(&s))
-                })
-                .collect(),
-            None => found,
-        };
+                .filter(|m| stored.iter().any(|k| same_value_zero(k, &m.get("id"))))
+                .take(window as usize)
+                .collect();
+            let fb = match &tiers {
+                Some(t) => found
+                    .into_iter()
+                    .filter(|m| {
+                        let tier = map_get(&verdicts, &m.get("id")).map(|v| v.get("tier")).filter(|x| !x.is_nullish()).unwrap_or_else(|| V::from("unrated"));
+                        tier.as_str().is_some_and(|s| t.contains(&s))
+                    })
+                    .collect(),
+                None => found,
+            };
+            for m in fb {
+                let id = m.get("id");
+                if !matches.iter().any(|prev| same_value_zero(&prev.get("id"), &id)) {
+                    matches.push(m);
+                }
+            }
+        }
 
         let null_if = |v: V| if v.is_nullish() { V::Null } else { v };
         let out: Vec<V> = matches
@@ -755,7 +804,7 @@ mod wasm {
                 let md = null_if(m.get("metadata"));
                 let md = if md.is_null() { V::new_obj() } else { md };
                 // 판정 행이 없으면 null (아직 판정 전)
-                let verdict = map_get(&verdicts, &m.get("id")).unwrap_or(V::Null);
+                let verdict = map_get(&all_verdicts, &m.get("id")).unwrap_or(V::Null);
                 let o = obj! { "id" => m.get("id"), "score" => m.get("score"), "cc" => null_if(md.get("cc")), "root" => null_if(md.get("root")), "ref" => null_if(md.get("ref")) };
                 // 앱 응답에는 to 를 포함하고, 공개 응답에서는 제외한다
                 if !public {

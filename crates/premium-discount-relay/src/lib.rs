@@ -2404,19 +2404,43 @@ fn paragraph_must_stay(p: &str) -> bool {
         || !technical_tokens(p).is_empty()
 }
 
-/// 장문(빈 줄로 나눈 문단 넷 이상) 천공의 문단 고르기: 첫 패스가 반드시 볼 문단을 남기고 나머지를 덜어 낸다.
-///
-/// * 머리말(0번)과 마크다운 제목(`#`) · 표 줄(`|`)은 그 문단만 남긴다.
-/// * 부정이 든 절이 있는 문단(premium-discount-nms 절 분석), 조건 · 예외 · 한도 낱말(경우 · 조건 · 단서 · 예외 · 제외 · 불가 · 금지 ·
-///   이상 · 이하 · 미만 · 초과 · 한하여, unless · except · only if · provided that · subject to · excluded · void), 금액(숫자 + 원 ·
-///   달러 · USD …, $ · € …), 네 자리 이상 숫자(식별자 · 날짜), 기술 기호([`technical_tokens`])가 든 문단은 앞뒤 한 문단과 함께 남긴다.
-/// * 낱말 단위로 견준다: "회원" · "직원" · "원하는" 의 "원", "이상한"(이상하다)의 "이상", "exceptional" 의 "except", "avoid" 의
-///   "void" 는 조건 · 금액이 아니다.
-/// * 남긴 문단 비율이 `max_ratio`(SDS `PERFORATION_BUDGET` 0.65)를 넘으면 원문 전체를 한 번에 돈다 (`fallback_full`).
-///
-/// louis-vision lv-core `select_perforated_document_text` 와 같은 자리다. 그쪽은 낱말 목록을 부분 문자열로 견주어 "회원" · "직원" ·
-/// "원하는" 이 든 문단까지 금액으로 남긴다.
-pub fn select_perforated_paragraphs(text: &str, max_ratio: f32) -> PerforatedText {
+/// Returns paragraph indices in `curr_text` that changed relative to `prev_text` or carry
+/// explicit diff/conflict markers (`@@ `, `<<<<<<<`, `=======`, `>>>>>>>`, or leading `+`/`-` hunk lines).
+pub fn diff_paragraph_indices(prev_text: &str, curr_text: &str) -> Vec<usize> {
+    let split_paras = |s: &str| -> Vec<String> {
+        s.split("\n\n")
+            .map(|p| p.split_whitespace().collect::<Vec<_>>().join(" "))
+            .filter(|p| !p.is_empty())
+            .collect()
+    };
+    let prev_set: BTreeSet<String> = split_paras(prev_text).into_iter().collect();
+    let curr_raw: Vec<&str> = curr_text.split("\n\n").map(str::trim).filter(|p| !p.is_empty()).collect();
+    let mut out = Vec::new();
+    for (i, raw_p) in curr_raw.iter().enumerate() {
+        let norm_p = raw_p.split_whitespace().collect::<Vec<_>>().join(" ");
+        let has_diff_marker = raw_p.lines().any(|line| {
+            let t = line.trim_start();
+            t.starts_with("@@ ")
+                || t.starts_with("<<<<<<<")
+                || t.starts_with("=======")
+                || t.starts_with(">>>>>>>")
+                || ((t.starts_with('+') || t.starts_with('-')) && t.len() >= 2 && !t.starts_with("--- ") && !t.starts_with("+++ ") && !t.starts_with("- "))
+        });
+        if has_diff_marker || (!prev_text.trim().is_empty() && !prev_set.contains(&norm_p)) {
+            out.push(i);
+        }
+    }
+    out
+}
+
+/// Revision-aware paragraph perforation: pins header `0`, headings/tables, negation/condition/amount/technical anchors,
+/// diff hunks against `prev_text` (with `±1` neighbor context), and `extra_pinned_indices` (`±1`).
+pub fn select_perforated_paragraphs_with_revision(
+    text: &str,
+    prev_text: Option<&str>,
+    extra_pinned_indices: &[usize],
+    max_ratio: f32,
+) -> PerforatedText {
     let paras: Vec<&str> = text.split("\n\n").map(str::trim).filter(|p| !p.is_empty()).collect();
     let n = paras.len();
     let whole = |anchors: Vec<usize>, kept: Vec<usize>, fallback_full: bool| PerforatedText {
@@ -2429,6 +2453,19 @@ pub fn select_perforated_paragraphs(text: &str, max_ratio: f32) -> PerforatedTex
     if n <= 3 {
         return whole(Vec::new(), (0..n).collect(), false);
     }
+    let mut diff_pin = vec![false; n];
+    if let Some(prev) = prev_text {
+        for idx in diff_paragraph_indices(prev, text) {
+            if idx < n {
+                diff_pin[idx] = true;
+            }
+        }
+    }
+    for &idx in extra_pinned_indices {
+        if idx < n {
+            diff_pin[idx] = true;
+        }
+    }
     let mut keep = vec![false; n];
     keep[0] = true;
     let mut anchors = Vec::new();
@@ -2436,7 +2473,7 @@ pub fn select_perforated_paragraphs(text: &str, max_ratio: f32) -> PerforatedTex
         if p.starts_with('#') || p.starts_with('|') {
             keep[i] = true;
         }
-        if paragraph_must_stay(p) {
+        if diff_pin[i] || paragraph_must_stay(p) {
             anchors.push(i);
             for k in keep.iter_mut().take(i + 2).skip(i.saturating_sub(1)) {
                 *k = true;
@@ -2450,6 +2487,19 @@ pub fn select_perforated_paragraphs(text: &str, max_ratio: f32) -> PerforatedTex
     }
     let out = kept.iter().map(|&i| paras[i]).collect::<Vec<_>>().join("\n\n");
     PerforatedText { text: out, paragraphs: n, anchors, kept, fallback_full: false }
+}
+
+/// 장문(빈 줄로 나눈 문단 넷 이상) 천공의 문단 고르기: 첫 패스가 반드시 볼 문단을 남기고 나머지를 덜어 낸다.
+///
+/// * 머리말(0번)과 마크다운 제목(`#`) · 표 줄(`|`)은 그 문단만 남긴다.
+/// * 부정이 든 절이 있는 문단(premium-discount-nms 절 분석), 조건 · 예외 · 한도 낱말(경우 · 조건 · 단서 · 예외 · 제외 · 불가 · 금지 ·
+///   이상 · 이하 · 미만 · 초과 · 한하여, unless · except · only if · provided that · subject to · excluded · void), 금액(숫자 + 원 ·
+///   달러 · USD …, $ · € …), 네 자리 이상 숫자(식별자 · 날짜), 기술 기호([`technical_tokens`])가 든 문단은 앞뒤 한 문단과 함께 남긴다.
+/// * 낱말 단위로 견준다: "회원" · "직원" · "원하는" 의 "원", "이상한"(이상하다)의 "이상", "exceptional" 의 "except", "avoid" 의
+///   "void" 는 조건 · 금액이 아니다.
+/// * 남긴 문단 비율이 `max_ratio`(SDS `PERFORATION_BUDGET` 0.65)를 넘으면 원문 전체를 한 번에 돈다 (`fallback_full`).
+pub fn select_perforated_paragraphs(text: &str, max_ratio: f32) -> PerforatedText {
+    select_perforated_paragraphs_with_revision(text, None, &[], max_ratio)
 }
 
 #[cfg(test)]
@@ -3336,5 +3386,37 @@ mod tests {
         b.qualifiers.insert("v2".into());
         assert!(ConditionDisjointGuard::are_disjoint(&a, &b));
         assert!(!ConditionDisjointGuard::are_disjoint(&a, &a));
+    }
+
+    #[test]
+    fn perforated_paragraphs_with_revision_pins_plain_diff_hunk_and_neighbors() {
+        let prev = [
+            "Guide overview",
+            "First plain chapter about setup.",
+            "Second plain chapter about storage.",
+            "Third plain chapter about cleaning.",
+            "Fourth plain chapter about folding.",
+            "Fifth plain chapter about shade.",
+            "Sixth plain chapter about packing.",
+            "Seventh plain chapter about travel.",
+        ]
+        .join("\n\n");
+        let curr = [
+            "Guide overview",
+            "First plain chapter about setup.",
+            "Second plain chapter about storage.",
+            "Third chapter revised to use dry cloth.",
+            "Fourth plain chapter about folding.",
+            "Fifth plain chapter about shade.",
+            "Sixth plain chapter about packing.",
+            "Seventh plain chapter about travel.",
+        ]
+        .join("\n\n");
+        let base = select_perforated_paragraphs(&curr, 0.65);
+        assert!(base.anchors.is_empty(), "plain prose alone has no anchors: {:?}", base.anchors);
+        let rev = select_perforated_paragraphs_with_revision(&curr, Some(&prev), &[], 0.65);
+        assert_eq!(rev.anchors, vec![3]);
+        assert!(rev.kept.contains(&2) && rev.kept.contains(&3) && rev.kept.contains(&4));
+        assert!(rev.perforated() && rev.text.contains("dry cloth"));
     }
 }

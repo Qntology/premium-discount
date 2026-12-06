@@ -187,6 +187,12 @@ impl Env {
         let index = self.get(name);
         call_async(&index, "query", &[to_js(vector), to_js(options)]).await
     }
+
+    /// `env[name].getByIds(ids)`
+    pub async fn vectorize_get_by_ids(&self, name: &str, ids: &V) -> R<V> {
+        let index = self.get(name);
+        call_async(&index, "getByIds", &[to_js(ids)]).await
+    }
 }
 
 /// `stmt.bind(...params)` — 새 준비된 문장. 고침: undefined 는 null 로 묶는다 (D1 은 undefined 를

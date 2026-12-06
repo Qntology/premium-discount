@@ -764,6 +764,223 @@ pub(crate) mod tests {
         let corr = gumbel_expected_max_keff(k, 0.90);
         assert!(corr > 0.0 && corr < iid, "corr={corr} iid={iid}");
     }
+
+    #[test]
+    fn spherical_beta_bounds_and_arcsine_consistency() {
+        assert_eq!(spherical_beta_expected_max_keff(0, 2, 0.0), 0.0);
+        assert_eq!(spherical_beta_expected_max_keff(1, 2, 0.0), 0.0);
+        assert_eq!(spherical_beta_expected_max_keff(56, 0, 0.0), 0.0);
+        assert!((spherical_beta_expected_max_keff(56, 2, 0.0) - 1.0).abs() < 1e-6);
+        assert!((spherical_beta_expected_max_keff(6, 2, 0.0) - 1.0).abs() < 1e-6);
+
+        // Q=3 exact Beta(0.5, 0.5) check: F^{-1}(p) = sin^2(pi * p / 2)
+        let b_3_56 = spherical_beta_expected_max_keff(56, 3, 0.0);
+        let p = 1.0 - 2.0 / (56.0 * 3.0);
+        let exact_x = (std::f64::consts::FRAC_PI_2 * p).sin().powi(2);
+        let exact_b = (2.0 * exact_x).sqrt() as f32;
+        assert!((b_3_56 - exact_b).abs() < 1e-5, "b_3_56={b_3_56} exact={exact_b}");
+        assert!(b_3_56 < std::f32::consts::SQRT_2);
+
+        for q in 2..=8usize {
+            let bound = ((q - 1) as f32).sqrt();
+            let v6 = spherical_beta_expected_max(6, q);
+            let v56 = spherical_beta_expected_max(56, q);
+            assert!(v6 <= bound + 1e-5 && v56 <= bound + 1e-5, "q={q} v6={v6} v56={v56}");
+            if q >= 3 {
+                assert!(v56 > v6, "q={q} monotonicity v56={v56} v6={v6}");
+            }
+        }
+        assert!(spherical_beta_expected_max(56, 1) > spherical_beta_expected_max(6, 1));
+    }
+}
+
+/// Standard normal inverse CDF (Acklam rational approximation, max error < 1.2e-7).
+fn norm_inv_cdf(p: f64) -> f64 {
+    let p = p.clamp(1e-12, 1.0 - 1e-12);
+    const A: [f64; 6] = [
+        -3.969683028665376e1,
+        2.209460984245205e2,
+        -2.759285104469687e2,
+        1.383577518672690e2,
+        -3.066479806614716e1,
+        2.506628277459239e0,
+    ];
+    const B: [f64; 5] = [
+        -5.447609879822406e1,
+        1.615858368580409e2,
+        -1.556989798598866e2,
+        6.680131188771972e1,
+        -1.328068155288572e1,
+    ];
+    const C: [f64; 6] = [
+        -7.784894002430293e-3,
+        -3.223964580411365e-1,
+        -2.400758277161838e0,
+        -2.549732539343734e0,
+        4.374664141464968e0,
+        2.938163982698783e0,
+    ];
+    const D: [f64; 4] = [
+        7.784695709041462e-3,
+        3.224671290700398e-1,
+        2.445134137142996e0,
+        3.754408661907416e0,
+    ];
+    const P_LOW: f64 = 0.02425;
+    const P_HIGH: f64 = 1.0 - P_LOW;
+    if p < P_LOW {
+        let q = (-2.0 * p.ln()).sqrt();
+        (((((C[0] * q + C[1]) * q + C[2]) * q + C[3]) * q + C[4]) * q + C[5])
+            / ((((D[0] * q + D[1]) * q + D[2]) * q + D[3]) * q + 1.0)
+    } else if p <= P_HIGH {
+        let q = p - 0.5;
+        let r = q * q;
+        (((((A[0] * r + A[1]) * r + A[2]) * r + A[3]) * r + A[4]) * r + A[5]) * q
+            / (((((B[0] * r + B[1]) * r + B[2]) * r + B[3]) * r + B[4]) * r + 1.0)
+    } else {
+        let q = (-2.0 * (1.0 - p).ln()).sqrt();
+        -(((((C[0] * q + C[1]) * q + C[2]) * q + C[3]) * q + C[4]) * q + C[5])
+            / ((((D[0] * q + D[1]) * q + D[2]) * q + D[3]) * q + 1.0)
+    }
+}
+
+fn ln_gamma(z: f64) -> f64 {
+    const COEF: [f64; 9] = [
+        0.99999999999980993,
+        676.5203681218851,
+        -1259.1392167224028,
+        771.32342877765313,
+        -176.61502916214059,
+        12.507343278686905,
+        -0.13857109526572012,
+        9.9843695780195716e-6,
+        1.5056327351493116e-7,
+    ];
+    if z < 0.5 {
+        std::f64::consts::PI.ln()
+            - (std::f64::consts::PI * z).sin().abs().ln()
+            - ln_gamma(1.0 - z)
+    } else {
+        let zm1 = z - 1.0;
+        let mut x = COEF[0];
+        for (i, &c) in COEF.iter().enumerate().skip(1) {
+            x += c / (zm1 + i as f64);
+        }
+        let t = zm1 + 7.5;
+        0.5 * (2.0 * std::f64::consts::PI).ln() + (zm1 + 0.5) * t.ln() - t + x.ln()
+    }
+}
+
+fn beta_cf(x: f64, a: f64, b: f64) -> f64 {
+    const TINY: f64 = 1e-30;
+    const EPS: f64 = 1e-13;
+    let qab = a + b;
+    let qap = a + 1.0;
+    let qam = a - 1.0;
+    let mut c = 1.0;
+    let mut d = 1.0 - qab * x / qap;
+    if d.abs() < TINY {
+        d = TINY;
+    }
+    d = 1.0 / d;
+    let mut h = d;
+    for m in 1..=200 {
+        let mf = m as f64;
+        let m2 = 2.0 * mf;
+        let aa = mf * (b - mf) * x / ((qam + m2) * (a + m2));
+        d = 1.0 + aa * d;
+        if d.abs() < TINY {
+            d = TINY;
+        }
+        c = 1.0 + aa / c;
+        if c.abs() < TINY {
+            c = TINY;
+        }
+        d = 1.0 / d;
+        h *= d * c;
+        let aa = -(a + mf) * (qab + mf) * x / ((a + m2) * (qap + m2));
+        d = 1.0 + aa * d;
+        if d.abs() < TINY {
+            d = TINY;
+        }
+        c = 1.0 + aa / c;
+        if c.abs() < TINY {
+            c = TINY;
+        }
+        d = 1.0 / d;
+        let del = d * c;
+        h *= del;
+        if (del - 1.0).abs() < EPS {
+            break;
+        }
+    }
+    h
+}
+
+fn regularized_incomplete_beta(x: f64, a: f64, b: f64) -> f64 {
+    if x <= 0.0 {
+        return 0.0;
+    }
+    if x >= 1.0 {
+        return 1.0;
+    }
+    let ln_bt = ln_gamma(a + b) - ln_gamma(a) - ln_gamma(b) + a * x.ln() + b * (1.0 - x).ln();
+    let bt = ln_bt.exp();
+    if x < (a + 1.0) / (a + b + 2.0) {
+        (bt * beta_cf(x, a, b) / a).clamp(0.0, 1.0)
+    } else {
+        (1.0 - bt * beta_cf(1.0 - x, b, a) / b).clamp(0.0, 1.0)
+    }
+}
+
+fn beta_inv_cdf(p: f64, a: f64, b: f64) -> f64 {
+    let p = p.clamp(0.0, 1.0);
+    if p <= 0.0 {
+        return 0.0;
+    }
+    if p >= 1.0 {
+        return 1.0;
+    }
+    let mut lo = 0.0;
+    let mut hi = 1.0;
+    for _ in 0..52 {
+        let mid = 0.5 * (lo + hi);
+        if regularized_incomplete_beta(mid, a, b) < p {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    0.5 * (lo + hi)
+}
+
+/// Finite-DOF Spherical-Beta expected maximum `B(K, Q)` correcting bounded support `<= sqrt(Q - 1)`
+/// after row standardization (`Q >= 2`) and intra-bank correlation (`cohesion` in `[0, 0.95]`).
+pub fn spherical_beta_expected_max_keff(k: usize, q: usize, bank_cohesion: f32) -> f32 {
+    if k <= 1 || q == 0 {
+        return 0.0;
+    }
+    let indep_frac = (1.0 - bank_cohesion.clamp(0.0, 0.95)).clamp(0.10, 1.0);
+    let k_eff = 1.0 + ((k - 1) as f64) * (indep_frac as f64);
+    if k_eff <= 1.0 + 1e-5 {
+        return 0.0;
+    }
+    if q == 1 {
+        let p = ((k_eff - 0.375) / (k_eff + 0.25)).clamp(0.5, 1.0 - 1e-12);
+        return norm_inv_cdf(p).max(0.0) as f32;
+    }
+    if q == 2 {
+        return 1.0;
+    }
+    let n_eff = (k_eff * (q as f64)).max(3.0);
+    let p = (1.0 - 2.0 / n_eff).clamp(0.5, 1.0 - 1e-12);
+    let x = beta_inv_cdf(p, 0.5, ((q - 2) as f64) * 0.5);
+    (((q - 1) as f64) * x).sqrt() as f32
+}
+
+/// Convenience wrapper for [`spherical_beta_expected_max_keff`] assuming zero intra-bank cohesion.
+pub fn spherical_beta_expected_max(k: usize, q: usize) -> f32 {
+    spherical_beta_expected_max_keff(k, q, 0.0)
 }
 
 /// Pairwise cosine cohesion of an embedding bank (`0.0..=0.95`), deterministically strided above 64 items.

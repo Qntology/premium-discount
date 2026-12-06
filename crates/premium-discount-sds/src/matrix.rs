@@ -299,38 +299,37 @@ fn is_valid_entry(v: f32) -> bool {
     v.is_finite() && v > PRESENT_FLOOR
 }
 
-fn bottom_q25_stats(vals: &[f32]) -> (f64, f64) {
+fn row_stats(vals: &[f32], full_row_for_small_q: bool) -> (f64, f64) {
     let mut sorted: Vec<f32> = vals.iter().copied().filter(|&v| is_valid_entry(v)).collect();
     if sorted.is_empty() {
         return (0.0, BG_SD_MIN);
     }
-    sorted.sort_by(f32::total_cmp);
-    let q25_cnt = (sorted.len() / 4).max(4).min(sorted.len());
-    let bg = &sorted[..q25_cnt];
-    let mu = bg.iter().map(|&v| v as f64).sum::<f64>() / (bg.len() as f64);
-    let var = bg
+    let slice: &[f32] = if full_row_for_small_q && sorted.len() <= 4 {
+        &sorted
+    } else {
+        sorted.sort_by(f32::total_cmp);
+        let q25_cnt = (sorted.len() / 4).max(4).min(sorted.len());
+        &sorted[..q25_cnt]
+    };
+    let mu = slice.iter().map(|&v| v as f64).sum::<f64>() / (slice.len() as f64);
+    let var = slice
         .iter()
         .map(|&v| {
             let d = (v as f64) - mu;
             d * d
         })
         .sum::<f64>()
-        / (bg.len() as f64);
+        / (slice.len() as f64);
     (mu, var.sqrt().max(BG_SD_MIN))
 }
 
-/// Bank-neutral double-centered scoring with bottom-25% (`Q0..Q25`) trimmed background baseline,
-/// optional relative prejudice penalty (`zb - weight * zp`), global `net_sd` standardization,
-/// and cohesion-corrected Gumbel expected-maximum penalty (`gumbel_expected_max_keff`).
-///
-/// Closed/masked cells (`!v.is_finite() || v <= -1e8`) preserve `-1e9`.
-/// Never collapses single-cell/single-row inputs via blind subtraction.
-pub fn bank_neutral_key_matrix_with_prejudice(
+fn bank_neutral_key_matrix_impl(
     raw: &[Vec<f32>],
     prejudice: Option<&[Vec<f32>]>,
     bank_sizes: &[usize],
     bank_cohesions: &[f32],
     prejudice_weight: f32,
+    use_spherical_beta: bool,
 ) -> Vec<Vec<f32>> {
     let rows = raw.len();
     if rows == 0 {
@@ -358,22 +357,28 @@ pub fn bank_neutral_key_matrix_with_prejudice(
         if let Some((r, c, v)) = lone {
             let k = bank_sizes.get(r).copied().unwrap_or(1);
             let coh = bank_cohesions.get(r).copied().unwrap_or(0.0);
-            let gumbel = crate::stats::gumbel_expected_max_keff(k, coh);
-            out[r][c] = v - gumbel;
+            let penalty = if use_spherical_beta {
+                crate::stats::spherical_beta_expected_max_keff(k, 1, coh)
+            } else {
+                crate::stats::gumbel_expected_max_keff(k, coh)
+            };
+            out[r][c] = v - penalty;
         }
         return out;
     }
 
     let mut zb = vec![vec![f64::NAN; cols]; rows];
+    let mut valid_counts = vec![0usize; rows];
     for r in 0..rows {
         let valid_cnt = raw[r].iter().filter(|&&v| is_valid_entry(v)).count();
+        valid_counts[r] = valid_cnt;
         if valid_cnt == 0 {
             continue;
         }
-        let (mu, sd) = bottom_q25_stats(&raw[r]);
+        let (mu, sd) = row_stats(&raw[r], use_spherical_beta);
         let p_stats = prejudice.and_then(|pm| pm.get(r)).map(|pr| {
             let p_cnt = pr.iter().filter(|&&v| is_valid_entry(v)).count();
-            (p_cnt, bottom_q25_stats(pr))
+            (p_cnt, row_stats(pr, use_spherical_beta))
         });
         for (c, &v) in raw[r].iter().enumerate() {
             if !is_valid_entry(v) {
@@ -450,15 +455,35 @@ pub fn bank_neutral_key_matrix_with_prejudice(
     for r in 0..rows {
         let k = bank_sizes.get(r).copied().unwrap_or(1);
         let coh = bank_cohesions.get(r).copied().unwrap_or(0.0);
-        let gumbel = crate::stats::gumbel_expected_max_keff(k, coh) as f64;
+        let penalty = if use_spherical_beta {
+            crate::stats::spherical_beta_expected_max_keff(k, valid_counts[r], coh) as f64
+        } else {
+            crate::stats::gumbel_expected_max_keff(k, coh) as f64
+        };
         for c in 0..cols {
             let v = zb[r][c];
             if v.is_finite() {
-                out[r][c] = (v / net_sd - gumbel) as f32;
+                out[r][c] = (v / net_sd - penalty) as f32;
             }
         }
     }
     out
+}
+
+/// Bank-neutral double-centered scoring with bottom-25% (`Q0..Q25`) trimmed background baseline,
+/// optional relative prejudice penalty (`zb - weight * zp`), global `net_sd` standardization,
+/// and cohesion-corrected Gumbel expected-maximum penalty (`gumbel_expected_max_keff`).
+///
+/// Closed/masked cells (`!v.is_finite() || v <= -1e8`) preserve `-1e9`.
+/// Never collapses single-cell/single-row inputs via blind subtraction.
+pub fn bank_neutral_key_matrix_with_prejudice(
+    raw: &[Vec<f32>],
+    prejudice: Option<&[Vec<f32>]>,
+    bank_sizes: &[usize],
+    bank_cohesions: &[f32],
+    prejudice_weight: f32,
+) -> Vec<Vec<f32>> {
+    bank_neutral_key_matrix_impl(raw, prejudice, bank_sizes, bank_cohesions, prejudice_weight, false)
 }
 
 /// Convenience wrapper for [`bank_neutral_key_matrix_with_prejudice`] without prejudice matrix.
@@ -468,6 +493,27 @@ pub fn bank_neutral_key_matrix(
     bank_cohesions: &[f32],
 ) -> Vec<Vec<f32>> {
     bank_neutral_key_matrix_with_prejudice(raw, None, bank_sizes, bank_cohesions, 0.0)
+}
+
+/// Spherical-Beta finite-DOF variant of [`bank_neutral_key_matrix_with_prejudice`] eliminating
+/// small-query (`Q = 1..4`) null negative bias on larger banks.
+pub fn bank_neutral_key_matrix_spherical_with_prejudice(
+    raw: &[Vec<f32>],
+    prejudice: Option<&[Vec<f32>]>,
+    bank_sizes: &[usize],
+    bank_cohesions: &[f32],
+    prejudice_weight: f32,
+) -> Vec<Vec<f32>> {
+    bank_neutral_key_matrix_impl(raw, prejudice, bank_sizes, bank_cohesions, prejudice_weight, true)
+}
+
+/// Convenience wrapper for [`bank_neutral_key_matrix_spherical_with_prejudice`] without prejudice matrix.
+pub fn bank_neutral_key_matrix_spherical(
+    raw: &[Vec<f32>],
+    bank_sizes: &[usize],
+    bank_cohesions: &[f32],
+) -> Vec<Vec<f32>> {
+    bank_neutral_key_matrix_spherical_with_prejudice(raw, None, bank_sizes, bank_cohesions, 0.0)
 }
 
 #[cfg(test)]
@@ -681,5 +727,50 @@ mod tests {
         let prej = vec![vec![0.1, 0.9, 0.1, 0.1, 0.1], vec![0.1, 0.1, 0.1, 0.1, 0.1]];
         let penalized = bank_neutral_key_matrix_with_prejudice(&raw, Some(&prej), &[8, 8], &[0.5, 0.5], 0.5);
         assert!(penalized[1][1] > penalized[0][1]);
+    }
+
+    #[test]
+    fn spherical_beta_matrix_eliminates_small_q_null_bias() {
+        // Deterministic LCG + Box-Muller generating null scores for two groups:
+        // Group A (56 rows, mimicking large bank) vs Group B (6 rows, mimicking small bank)
+        // at Q = 2, 3, 4. Group scores share row standardization with Q entries.
+        let mut state: u64 = 0x5EED_CAFE_1234_5678;
+        let mut next_u01 = || -> f64 {
+            state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            ((state >> 11) as f64) / ((1u64 << 53) as f64)
+        };
+        let mut next_norm = || -> f32 {
+            let u1 = next_u01().max(1e-12);
+            let u2 = next_u01();
+            ((-2.0 * u1.ln()).sqrt() * (2.0 * std::f64::consts::PI * u2).cos()) as f32
+        };
+        for q in [2usize, 3, 4] {
+            let trials = 200usize;
+            let mut sum_diff = 0.0f64;
+            for _ in 0..trials {
+                let mut raw = Vec::with_capacity(62);
+                let mut sizes = Vec::with_capacity(62);
+                let mut cohs = Vec::with_capacity(62);
+                for _ in 0..56 {
+                    raw.push((0..q).map(|_| next_norm()).collect::<Vec<_>>());
+                    sizes.push(56);
+                    cohs.push(0.0);
+                }
+                for _ in 0..6 {
+                    raw.push((0..q).map(|_| next_norm()).collect::<Vec<_>>());
+                    sizes.push(6);
+                    cohs.push(0.0);
+                }
+                let out = bank_neutral_key_matrix_spherical(&raw, &sizes, &cohs);
+                let max_a = out[..56].iter().flatten().copied().fold(f32::NEG_INFINITY, f32::max);
+                let max_b = out[56..].iter().flatten().copied().fold(f32::NEG_INFINITY, f32::max);
+                sum_diff += (max_a - max_b) as f64;
+            }
+            let mean_diff = sum_diff / (trials as f64);
+            assert!(
+                mean_diff.abs() < 0.25,
+                "small-Q null bias too large at Q={q}: mean_diff={mean_diff}"
+            );
+        }
     }
 }
