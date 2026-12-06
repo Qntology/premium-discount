@@ -125,6 +125,23 @@ pub fn apply_noactivate_ex_style(hwnd: isize, flags: crate::LayerFlags) -> bool 
     imp::apply_noactivate_ex_style(hwnd, flags)
 }
 
+/// Returns `true` when OS-level Secure Keyboard/Event Input is active (macOS `IsSecureEventInputEnabled`).
+/// On Windows and Linux this is `false` (password/auth fields are guarded via `PAYMENT_PROCESS_PREFIXES` & `sensitive_title`).
+pub fn is_os_secure_input_active() -> bool {
+    imp::is_os_secure_input_active()
+}
+
+/// Returns `true` when an assistive screen reader is currently active on the host OS.
+pub fn is_screen_reader_active() -> bool {
+    imp::is_screen_reader_active()
+}
+
+/// Returns `true` when full window/z-order probing is supported in the current runtime session.
+/// On Linux Wayland without X11 fallback this returns `false` so callers treat surface probing as fail-closed.
+pub fn platform_window_probe_supported() -> bool {
+    imp::platform_window_probe_supported()
+}
+
 #[cfg(all(windows, feature = "win32"))]
 mod imp {
     use super::{VisibleWindowEntry, WindowInfo};
@@ -148,9 +165,10 @@ mod imp {
         EnumWindows, GetAncestor, GetClassNameW, GetForegroundWindow, GetLayeredWindowAttributes,
         GetWindowDisplayAffinity, GetWindowLongW, GetWindowRect, GetWindowTextLengthW,
         GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindowVisible,
-        SetWindowDisplayAffinity, SetWindowLongW, SetWindowPos, WindowFromPoint,
-        GA_ROOT, GWL_EXSTYLE, LWA_ALPHA, SWP_FRAMECHANGED, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
-        WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
+        SetWindowDisplayAffinity, SetWindowLongW, SetWindowPos, SystemParametersInfoW,
+        WindowFromPoint, GA_ROOT, GWL_EXSTYLE, LWA_ALPHA, SWP_FRAMECHANGED, SWP_NOMOVE, SWP_NOSIZE,
+        SWP_NOZORDER, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+        WS_EX_TRANSPARENT,
     };
 
     pub fn window_at(x: i32, y: i32) -> Option<WindowInfo> {
@@ -347,6 +365,22 @@ mod imp {
         true
     }
 
+    pub fn is_os_secure_input_active() -> bool {
+        false
+    }
+
+    pub fn is_screen_reader_active() -> bool {
+        const SPI_GETSCREENREADER: u32 = 0x0046;
+        let mut active: i32 = 0;
+        // SAFETY: `active` is a valid aligned `i32` output buffer for `SPI_GETSCREENREADER`.
+        let ok = unsafe { SystemParametersInfoW(SPI_GETSCREENREADER, 0, &mut active as *mut i32 as *mut c_void, 0) };
+        ok != 0 && active != 0
+    }
+
+    pub fn platform_window_probe_supported() -> bool {
+        true
+    }
+
     /// EnumWindows 콜백: 창 핸들을 모은다.
     unsafe extern "system" fn collect(hwnd: HWND, lparam: LPARAM) -> BOOL {
         // SAFETY: lparam 은 visible_windows 의 hwnds 를 가리키고, 이 콜백은 EnumWindows 가 도는 동안만 불린다.
@@ -416,7 +450,381 @@ mod imp {
     }
 }
 
-#[cfg(not(all(windows, feature = "win32")))]
+#[cfg(all(target_os = "macos", feature = "win32"))]
+mod imp {
+    use super::{VisibleWindowEntry, WindowInfo};
+    use crate::surface::{PxRect, WDA_NONE};
+    use std::ffi::{c_char, c_void, CStr};
+
+    type CFIndex = isize;
+    type CFArrayRef = *const c_void;
+    type CFDictionaryRef = *const c_void;
+    type CFStringRef = *const c_void;
+    type CFNumberRef = *const c_void;
+    type CFTypeRef = *const c_void;
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct CGPoint {
+        x: f64,
+        y: f64,
+    }
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct CGSize {
+        width: f64,
+        height: f64,
+    }
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct CGRect {
+        origin: CGPoint,
+        size: CGSize,
+    }
+
+    const K_CG_WINDOW_LIST_OPTION_ON_SCREEN_ONLY: u32 = 1 << 0;
+    const K_CG_WINDOW_LIST_EXCLUDE_DESKTOP_ELEMENTS: u32 = 1 << 4;
+    const K_CF_STRING_ENCODING_UTF8: u32 = 0x0800_0100;
+    const K_CF_NUMBER_SINT64_TYPE: i32 = 4;
+
+    #[link(name = "CoreGraphics", kind = "framework")]
+    extern "C" {
+        fn CGWindowListCopyWindowInfo(option: u32, relative_to_window: u32) -> CFArrayRef;
+        fn CGRectMakeWithDictionaryRepresentation(dict: CFDictionaryRef, rect: *mut CGRect) -> u8;
+        static kCGWindowLayer: CFStringRef;
+        static kCGWindowNumber: CFStringRef;
+        static kCGWindowOwnerPID: CFStringRef;
+        static kCGWindowOwnerName: CFStringRef;
+        static kCGWindowName: CFStringRef;
+        static kCGWindowBounds: CFStringRef;
+    }
+
+    #[link(name = "CoreFoundation", kind = "framework")]
+    extern "C" {
+        fn CFArrayGetCount(the_array: CFArrayRef) -> CFIndex;
+        fn CFArrayGetValueAtIndex(the_array: CFArrayRef, idx: CFIndex) -> *const c_void;
+        fn CFDictionaryGetValue(the_dict: CFDictionaryRef, key: *const c_void) -> *const c_void;
+        fn CFStringGetCString(the_string: CFStringRef, buffer: *mut c_char, buffer_size: CFIndex, encoding: u32) -> u8;
+        fn CFNumberGetValue(number: CFNumberRef, the_type: i32, value_ptr: *mut c_void) -> u8;
+        fn CFRelease(cf: CFTypeRef);
+    }
+
+    #[link(name = "Carbon", kind = "framework")]
+    extern "C" {
+        fn IsSecureEventInputEnabled() -> u8;
+    }
+
+    unsafe fn dict_i64(dict: CFDictionaryRef, key: CFStringRef) -> Option<i64> {
+        let val = CFDictionaryGetValue(dict, key);
+        if val.is_null() {
+            return None;
+        }
+        let mut out = 0i64;
+        (CFNumberGetValue(val, K_CF_NUMBER_SINT64_TYPE, &mut out as *mut i64 as *mut c_void) != 0).then_some(out)
+    }
+
+    unsafe fn dict_string(dict: CFDictionaryRef, key: CFStringRef) -> Option<String> {
+        let val = CFDictionaryGetValue(dict, key);
+        if val.is_null() {
+            return None;
+        }
+        let mut buf = [0i8; 512];
+        if CFStringGetCString(val, buf.as_mut_ptr(), buf.len() as CFIndex, K_CF_STRING_ENCODING_UTF8) == 0 {
+            return None;
+        }
+        Some(CStr::from_ptr(buf.as_ptr()).to_string_lossy().into_owned())
+    }
+
+    pub fn window_at(x: i32, y: i32) -> Option<WindowInfo> {
+        visible_windows(PxRect::new(x, y, x + 1, y + 1))
+            .into_iter()
+            .next()
+            .map(|w| w.info)
+    }
+
+    pub fn foreground_window() -> Option<WindowInfo> {
+        visible_windows(PxRect::new(-32_768, -32_768, 32_767, 32_767))
+            .into_iter()
+            .next()
+            .map(|w| w.info)
+    }
+
+    pub fn visible_windows(capture: PxRect) -> Vec<VisibleWindowEntry> {
+        let mut out = Vec::new();
+        let me = std::process::id();
+        unsafe {
+            let list = CGWindowListCopyWindowInfo(
+                K_CG_WINDOW_LIST_OPTION_ON_SCREEN_ONLY | K_CG_WINDOW_LIST_EXCLUDE_DESKTOP_ELEMENTS,
+                0,
+            );
+            if list.is_null() {
+                return out;
+            }
+            let count = CFArrayGetCount(list);
+            for i in 0..count {
+                let dict = CFArrayGetValueAtIndex(list, i);
+                if dict.is_null() {
+                    continue;
+                }
+                let layer = dict_i64(dict, kCGWindowLayer).unwrap_or(-1);
+                if layer != 0 {
+                    continue;
+                }
+                let pid = dict_i64(dict, kCGWindowOwnerPID).unwrap_or(0).max(0) as u32;
+                if pid == 0 || pid == me {
+                    continue;
+                }
+                let wid = dict_i64(dict, kCGWindowNumber).unwrap_or(0) as isize;
+                let owner = dict_string(dict, kCGWindowOwnerName);
+                let title = dict_string(dict, kCGWindowName).unwrap_or_default();
+                let bounds_dict = CFDictionaryGetValue(dict, kCGWindowBounds);
+                if bounds_dict.is_null() {
+                    continue;
+                }
+                let mut cg = CGRect {
+                    origin: CGPoint { x: 0.0, y: 0.0 },
+                    size: CGSize { width: 0.0, height: 0.0 },
+                };
+                if CGRectMakeWithDictionaryRepresentation(bounds_dict, &mut cg) == 0 {
+                    continue;
+                }
+                let rect = PxRect::new(
+                    cg.origin.x.round() as i32,
+                    cg.origin.y.round() as i32,
+                    (cg.origin.x + cg.size.width).round() as i32,
+                    (cg.origin.y + cg.size.height).round() as i32,
+                );
+                if rect.is_empty() || !rect.intersects(capture) {
+                    continue;
+                }
+                out.push(VisibleWindowEntry {
+                    info: WindowInfo {
+                        hwnd: wid,
+                        pid,
+                        exe_path: None,
+                        exe_name: owner,
+                        title,
+                    },
+                    class_name: "NSWindow".into(),
+                    rect,
+                    ex_style: 0,
+                    display_affinity: WDA_NONE,
+                });
+            }
+            CFRelease(list);
+        }
+        out
+    }
+
+    pub fn apply_display_affinity(_hwnd: isize, _exclude_from_capture: bool) -> bool {
+        false
+    }
+
+    pub fn apply_noactivate_ex_style(_hwnd: isize, _flags: crate::LayerFlags) -> bool {
+        false
+    }
+
+    pub fn is_os_secure_input_active() -> bool {
+        unsafe { IsSecureEventInputEnabled() != 0 }
+    }
+
+    pub fn is_screen_reader_active() -> bool {
+        false
+    }
+
+    pub fn platform_window_probe_supported() -> bool {
+        true
+    }
+}
+
+#[cfg(all(target_os = "linux", feature = "win32"))]
+mod imp {
+    use super::{VisibleWindowEntry, WindowInfo};
+    use crate::surface::PxRect;
+    use std::ffi::{c_char, c_int, c_long, c_uchar, c_ulong, c_void, CStr};
+
+    type DisplayPtr = *mut c_void;
+    type Window = c_ulong;
+    type Atom = c_ulong;
+
+    const RTLD_LAZY: c_int = 1;
+    const ANY_PROPERTY_TYPE: Atom = 0;
+
+    extern "C" {
+        fn dlopen(filename: *const c_char, flags: c_int) -> *mut c_void;
+        fn dlsym(handle: *mut c_void, symbol: *const c_char) -> *mut c_void;
+        fn dlclose(handle: *mut c_void) -> c_int;
+    }
+
+    fn wayland_without_x11_active_fallback() -> bool {
+        let has_wayland = std::env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty());
+        let has_x11 = std::env::var_os("DISPLAY").is_some_and(|v| !v.is_empty());
+        !has_wayland && has_x11
+    }
+
+    pub fn platform_window_probe_supported() -> bool {
+        wayland_without_x11_active_fallback()
+    }
+
+    pub fn is_os_secure_input_active() -> bool {
+        false
+    }
+
+    pub fn is_screen_reader_active() -> bool {
+        std::env::var_os("ACCESSIBILITY_ENABLED").is_some_and(|v| v == "1" || v == "true")
+    }
+
+    pub fn apply_display_affinity(_hwnd: isize, _exclude_from_capture: bool) -> bool {
+        false
+    }
+
+    pub fn apply_noactivate_ex_style(_hwnd: isize, _flags: crate::LayerFlags) -> bool {
+        false
+    }
+
+    pub fn window_at(_x: i32, _y: i32) -> Option<WindowInfo> {
+        if !platform_window_probe_supported() {
+            return None;
+        }
+        foreground_window()
+    }
+
+    pub fn visible_windows(_capture: PxRect) -> Vec<VisibleWindowEntry> {
+        Vec::new()
+    }
+
+    pub fn foreground_window() -> Option<WindowInfo> {
+        if !platform_window_probe_supported() {
+            return None;
+        }
+        unsafe {
+            let lib = dlopen(b"libX11.so.6\0".as_ptr() as *const c_char, RTLD_LAZY);
+            if lib.is_null() {
+                return None;
+            }
+            struct LibGuard(*mut c_void);
+            impl Drop for LibGuard {
+                fn drop(&mut self) {
+                    unsafe { dlclose(self.0) };
+                }
+            }
+            let _lg = LibGuard(lib);
+
+            let x_open: extern "C" fn(*const c_char) -> DisplayPtr = std::mem::transmute(dlsym(lib, b"XOpenDisplay\0".as_ptr() as *const c_char));
+            let x_close: extern "C" fn(DisplayPtr) -> c_int = std::mem::transmute(dlsym(lib, b"XCloseDisplay\0".as_ptr() as *const c_char));
+            let x_default_root: extern "C" fn(DisplayPtr) -> Window = std::mem::transmute(dlsym(lib, b"XDefaultRootWindow\0".as_ptr() as *const c_char));
+            let x_intern_atom: extern "C" fn(DisplayPtr, *const c_char, c_int) -> Atom = std::mem::transmute(dlsym(lib, b"XInternAtom\0".as_ptr() as *const c_char));
+            let x_get_prop: extern "C" fn(DisplayPtr, Window, Atom, c_long, c_long, c_int, Atom, *mut Atom, *mut c_int, *mut c_ulong, *mut c_ulong, *mut *mut c_uchar) -> c_int =
+                std::mem::transmute(dlsym(lib, b"XGetWindowProperty\0".as_ptr() as *const c_char));
+            let x_free: extern "C" fn(*mut c_void) -> c_int = std::mem::transmute(dlsym(lib, b"XFree\0".as_ptr() as *const c_char));
+
+            if (x_open as usize) == 0
+                || (x_close as usize) == 0
+                || (x_default_root as usize) == 0
+                || (x_intern_atom as usize) == 0
+                || (x_get_prop as usize) == 0
+                || (x_free as usize) == 0
+            {
+                return None;
+            }
+
+            let dpy = x_open(std::ptr::null());
+            if dpy.is_null() {
+                return None;
+            }
+            struct DpyGuard(DisplayPtr, extern "C" fn(DisplayPtr) -> c_int);
+            impl Drop for DpyGuard {
+                fn drop(&mut self) {
+                    (self.1)(self.0);
+                }
+            }
+            let _dg = DpyGuard(dpy, x_close);
+
+            let root = x_default_root(dpy);
+            let active_atom = x_intern_atom(dpy, b"_NET_ACTIVE_WINDOW\0".as_ptr() as *const c_char, 1);
+            let pid_atom = x_intern_atom(dpy, b"_NET_WM_PID\0".as_ptr() as *const c_char, 1);
+            let net_name_atom = x_intern_atom(dpy, b"_NET_WM_NAME\0".as_ptr() as *const c_char, 1);
+            let wm_name_atom = x_intern_atom(dpy, b"WM_NAME\0".as_ptr() as *const c_char, 1);
+            if active_atom == 0 {
+                return None;
+            }
+
+            let mut actual_type = 0;
+            let mut actual_format = 0;
+            let mut nitems = 0;
+            let mut bytes_after = 0;
+            let mut prop: *mut c_uchar = std::ptr::null_mut();
+            if x_get_prop(dpy, root, active_atom, 0, 1, 0, ANY_PROPERTY_TYPE, &mut actual_type, &mut actual_format, &mut nitems, &mut bytes_after, &mut prop) != 0
+                || prop.is_null()
+                || nitems == 0
+            {
+                if !prop.is_null() {
+                    x_free(prop as *mut c_void);
+                }
+                return None;
+            }
+            let win = *(prop as *const c_ulong);
+            x_free(prop as *mut c_void);
+            if win == 0 {
+                return None;
+            }
+
+            let mut pid = 0u32;
+            if pid_atom != 0 {
+                let mut p_prop: *mut c_uchar = std::ptr::null_mut();
+                if x_get_prop(dpy, win, pid_atom, 0, 1, 0, ANY_PROPERTY_TYPE, &mut actual_type, &mut actual_format, &mut nitems, &mut bytes_after, &mut p_prop) == 0
+                    && !p_prop.is_null()
+                    && nitems > 0
+                {
+                    pid = *(p_prop as *const c_ulong) as u32;
+                }
+                if !p_prop.is_null() {
+                    x_free(p_prop as *mut c_void);
+                }
+            }
+
+            let mut title = String::new();
+            for atom in [net_name_atom, wm_name_atom] {
+                if atom == 0 {
+                    continue;
+                }
+                let mut t_prop: *mut c_uchar = std::ptr::null_mut();
+                if x_get_prop(dpy, win, atom, 0, 1024, 0, ANY_PROPERTY_TYPE, &mut actual_type, &mut actual_format, &mut nitems, &mut bytes_after, &mut t_prop) == 0
+                    && !t_prop.is_null()
+                    && nitems > 0
+                {
+                    title = CStr::from_ptr(t_prop as *const c_char).to_string_lossy().into_owned();
+                    x_free(t_prop as *mut c_void);
+                    break;
+                }
+                if !t_prop.is_null() {
+                    x_free(t_prop as *mut c_void);
+                }
+            }
+
+            let exe_path = (pid > 0).then(|| std::fs::read_link(format!("/proc/{pid}/exe")).ok()).flatten();
+            let exe_name = exe_path
+                .as_ref()
+                .and_then(|p| p.file_name())
+                .map(|n| n.to_string_lossy().into_owned())
+                .or_else(|| (pid > 0).then(|| std::fs::read_to_string(format!("/proc/{pid}/comm")).ok()).flatten().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()));
+
+            Some(WindowInfo {
+                hwnd: win as isize,
+                pid,
+                exe_path,
+                exe_name,
+                title,
+            })
+        }
+    }
+}
+
+#[cfg(not(any(
+    all(windows, feature = "win32"),
+    all(target_os = "macos", feature = "win32"),
+    all(target_os = "linux", feature = "win32")
+)))]
 mod imp {
     use super::{VisibleWindowEntry, WindowInfo};
     use crate::surface::PxRect;
@@ -438,6 +846,18 @@ mod imp {
     }
 
     pub fn apply_noactivate_ex_style(_hwnd: isize, _flags: crate::LayerFlags) -> bool {
+        false
+    }
+
+    pub fn is_os_secure_input_active() -> bool {
+        false
+    }
+
+    pub fn is_screen_reader_active() -> bool {
+        false
+    }
+
+    pub fn platform_window_probe_supported() -> bool {
         false
     }
 }
@@ -487,12 +907,16 @@ mod tests {
 
     #[test]
     fn far_away_point_does_not_panic() {
-        // 어느 모니터에도 없는 점: Windows 는 None 이거나 무언가를 주고, 다른 곳은 늘 None 이다
+        // 어느 모니터에도 없는 점: Windows/macOS 는 None 이거나 무언가를 주고, 기능 끄면 늘 None 이다
         let _ = window_at(i32::MIN, i32::MIN);
         let _ = window_at(i32::MAX, i32::MAX);
-        if !cfg!(all(windows, feature = "win32")) {
+        let _ = is_os_secure_input_active();
+        let _ = is_screen_reader_active();
+        let _ = platform_window_probe_supported();
+        if !cfg!(feature = "win32") {
             assert_eq!(window_at(0, 0), None);
             assert_eq!(foreground_window(), None);
+            assert!(!platform_window_probe_supported());
         }
     }
 }

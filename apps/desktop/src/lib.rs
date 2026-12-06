@@ -6,21 +6,39 @@
 //! 모델 명령(`cmd_model_*`) 말고는 not_ready 오류를 돌려주며, 화면이 원인과 "모델 내려받기"를 보여 준다.
 //! 내려받기가 끝나면(설치 세대가 바뀌면) 다음 명령에서 코어를 다시 만든다.
 
+mod browser_min;
+mod companion;
+mod overview;
 mod settings;
+mod tracker;
 
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use premium_discount_app::{
-    AppCore, AppError, AppInfo, AppStatus, CommandError, DownloadArgs, EmbeddingGemma, Evaluator, FetchProgress, FlushSummary, HttpBackend,
-    FilterSetting, LoadOptions, LocalMatchDto, LoginStartResult, LoginStatus, MergedSearch, ModelFetcher, ModelStatus, Outbox, SearchArgs, SwitchFilter, Variant,
-    SearchLocalArgs, SearchResponse, SessionArgs, SessionInfo, SessionStore, SubmitArgs, SubmitResult, SyncArgs,
+    platform, sync_nav_trials_store, AppCore, AppError, AppInfo, AppStatus, CommandError, DownloadArgs, EmbeddingGemma,
+    EvalBackend, Evaluator, FetchProgress, FetchState, FilterSetting, FlushSummary, HttpBackend, Installed, LoadOptions, LocalMatchDto,
+    LoginStartResult, LoginStatus, MergedSearch, ModelFetcher, ModelStatus, NavAppSnapshot, NavSyncReport, NavTrialStore,
+    Outbox, SavedSession, SearchArgs, SearchLocalArgs, SearchResponse, Session, SessionArgs, SessionInfo, SessionStore,
+    SubmitArgs, SubmitResult, SwitchFilter, SyncArgs, Variant,
 };
 use premium_discount_app::commands::{SupersedeArgs, SupersedeResult, VerdictsArgs, VerdictsResult, VoteArgs, VoteResult};
+use premium_discount_app::nav::{MarkType, StepKind};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use settings::Settings;
-use tauri::{Manager, State};
+use tauri::{Emitter, Manager, State};
 
 type Core = AppCore<HttpBackend, EmbeddingGemma, Arc<SwitchFilter>>;
+const LOGIN_TTL: Duration = Duration::from_secs(900);
+
+fn now_epoch_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
 
 /// 코어의 상태. 실패는 기억하되, 그 뒤에 모델 설치가 끝났으면(세대가 바뀌면) 다시 만든다.
 enum CoreState {
@@ -31,6 +49,10 @@ enum CoreState {
 
 struct Shell {
     settings: Result<Settings, String>,
+    backend: Option<HttpBackend>,
+    session_store: Option<Arc<SessionStore>>,
+    nav_trials: Option<Arc<Mutex<NavTrialStore>>>,
+    overview: Option<Arc<overview::OverviewCache>>,
     /// 모델 내려받기 (설정을 읽지 못했으면 없다)
     fetcher: Option<ModelFetcher>,
     /// 욕설 필터 모델(laya) 내려받기
@@ -43,6 +65,14 @@ struct Shell {
     draft_fetcher: Option<ModelFetcher>,
     draft: Option<premium_discount_app::items_draft::DraftEngine>,
     core: tokio::sync::Mutex<CoreState>,
+    model_ready_flag: Arc<AtomicBool>,
+    auto_download_blocked: Mutex<Option<String>>,
+    active_cc: Arc<Mutex<Option<String>>>,
+    last_context: Arc<Mutex<tracker::ActiveContextPayload>>,
+    sync_notify: Arc<tokio::sync::Notify>,
+    tracker_stop: Arc<AtomicBool>,
+    pending_login: tokio::sync::Mutex<Option<(Session, Instant)>>,
+    account_cache: tokio::sync::Mutex<(Option<String>, Option<String>)>,
 }
 
 impl Shell {
@@ -57,6 +87,18 @@ impl Shell {
         self.fetcher.as_ref().map_or(0, |f| f.generation())
     }
 
+    fn backend(&self) -> Result<&HttpBackend, CommandError> {
+        self.backend.as_ref().ok_or_else(|| {
+            CommandError::new("not_ready", self.settings.as_ref().err().cloned().unwrap_or_else(|| "백엔드를 초기화하지 못했습니다".into()))
+        })
+    }
+
+    fn nav_store(&self) -> Result<&Arc<Mutex<NavTrialStore>>, CommandError> {
+        self.nav_trials.as_ref().ok_or_else(|| {
+            CommandError::new("not_ready", "로컬 코스 저장소를 열지 못했습니다")
+        })
+    }
+
     /// 설정이 허락하고 laya가 설치되어 있으면 필터를 laya로 바꾼다. 설치 세대가 바뀔 때만 다시 확인한다
     async fn refresh_filter(&self) {
         let (Ok(settings), Some(ff)) = (&self.settings, &self.filter_fetcher) else { return };
@@ -69,7 +111,7 @@ impl Shell {
             return;
         }
         let dir = settings.filter_model_dir.clone();
-        let bits = settings.quant.tower_bits(premium_discount_app::platform());
+        let bits = settings.quant.tower_bits(platform());
         match tauri::async_runtime::spawn_blocking(move || premium_discount_app::laya::open_filter(&dir, bits)).await {
             Ok(Some(Ok(f))) => self.filter.set(Arc::new(f), "laya"),
             Ok(Some(Err(e))) => eprintln!("laya 필터를 열지 못했습니다 (사전 필터를 씁니다): {e}"),
@@ -90,14 +132,18 @@ impl Shell {
             }
             _ => {}
         }
-        let built = match &self.settings {
-            Ok(settings) => build_core(settings, self.filter.clone()).await.map_err(|e| e.to_string()),
-            Err(e) => Err(e.clone()),
+        let built = match (&self.settings, &self.backend) {
+            (Ok(settings), Some(backend)) => build_core(settings, self.filter.clone(), backend.clone(), self.nav_trials.clone())
+                .await
+                .map_err(|e| e.to_string()),
+            (Err(e), _) => Err(e.clone()),
+            (_, None) => Err("HTTP 백엔드를 열지 못했습니다".into()),
         };
         match built {
             Ok(core) => {
                 let core = Arc::new(core);
                 *state = CoreState::Ready(core.clone());
+                self.model_ready_flag.store(true, Ordering::Release);
                 Ok(core)
             }
             Err(error) => {
@@ -120,20 +166,39 @@ impl Shell {
             CommandError::new("not_ready", self.settings.as_ref().err().cloned().unwrap_or_else(|| "설정을 읽지 못했습니다".into()))
         })
     }
+
+    fn current_cc_or_fallback(&self, requested: Option<&str>) -> String {
+        if let Some(raw) = requested {
+            let trimmed = raw.trim();
+            if !trimmed.is_empty() {
+                return trimmed.to_string();
+            }
+        }
+        self.active_cc
+            .lock()
+            .ok()
+            .and_then(|g| g.clone())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "example.com".to_string())
+    }
 }
 
-async fn build_core(settings: &Settings, filter: Arc<SwitchFilter>) -> Result<Core, AppError> {
-    let backend = HttpBackend::new(settings.server_url.clone())?;
+async fn build_core(
+    settings: &Settings,
+    filter: Arc<SwitchFilter>,
+    backend: HttpBackend,
+    nav_trials: Option<Arc<Mutex<NavTrialStore>>>,
+) -> Result<Core, AppError> {
     // 모델 로드는 CPU를 오래 쓰므로 비동기 작업 스레드를 막지 않게 따로 돌린다
     let model_dir = settings.model_dir.clone();
-    let platform = premium_discount_app::platform();
+    let plat = platform();
     let options = LoadOptions {
         modalities: settings.modalities,
-        quant: settings.quant.recipe(platform),
+        quant: settings.quant.recipe(plat),
         encoder: settings.quant.encoder(),
-        tower_bits: settings.quant.tower_bits(platform),
-        vision_quant: Some(settings.quant.vision_plan(platform)),
-        audio_quant: Some(settings.quant.audio_plan(platform)),
+        tower_bits: settings.quant.tower_bits(plat),
+        vision_quant: Some(settings.quant.vision_plan(plat)),
+        audio_quant: Some(settings.quant.audio_plan(plat)),
         ..Default::default()
     };
     let embedder = tauri::async_runtime::spawn_blocking(move || EmbeddingGemma::load_with(&model_dir, options))
@@ -145,10 +210,14 @@ async fn build_core(settings: &Settings, filter: Arc<SwitchFilter>) -> Result<Co
     let info = AppInfo { model_dir: settings.model_dir.display().to_string(), data_dir: settings.data_dir.display().to_string(), server_url: settings.server_url.clone() };
     // 웹 행동 분석 저장소 (사이트 주인이 받아 온 사건). 헤드리스 코어(apps/core/src/main.rs)와 같은 자리
     let analytic = premium_discount_app::analytic::AnalyticStore::open(settings.data_dir.join("analytic")).await?;
-    Ok(AppCore::new(Evaluator::new(backend, embedder, filter), outbox)
+    let mut app_core = AppCore::new(Evaluator::new(backend, embedder, filter), outbox)
         .with_session_store(store)
         .with_info(info)
-        .with_analytic(analytic))
+        .with_analytic(analytic);
+    if let Some(nt) = nav_trials {
+        app_core = app_core.with_nav_trials(nt);
+    }
+    Ok(app_core)
 }
 
 // 웹 행동 분석 (사이트 주인): 사이트 확인 · 받기 + 구조화 · 리포트 · 지우기. 인자는 상위 크레이트(premium-discount-schema)의 형식 그대로다
@@ -208,6 +277,11 @@ async fn cmd_model_status(shell: State<'_, Shell>) -> Result<ModelStatus, Comman
 
 #[tauri::command]
 async fn cmd_model_download(shell: State<'_, Shell>, args: DownloadArgs) -> Result<FetchProgress, CommandError> {
+    if !matches!(args.variant, Variant::Filter | Variant::Draft) {
+        if let Ok(mut b) = shell.auto_download_blocked.lock() {
+            *b = None;
+        }
+    }
     match args.variant {
         Variant::Filter => shell
             .filter_fetcher
@@ -225,6 +299,9 @@ async fn cmd_model_download(shell: State<'_, Shell>, args: DownloadArgs) -> Resu
 
 #[tauri::command]
 async fn cmd_model_download_cancel(shell: State<'_, Shell>) -> Result<FetchProgress, CommandError> {
+    if let Ok(mut b) = shell.auto_download_blocked.lock() {
+        *b = Some("사용자가 내려받기를 잠시 멈췄습니다".into());
+    }
     for extra in [&shell.filter_fetcher, &shell.draft_fetcher].into_iter().flatten() {
         extra.cancel();
     }
@@ -269,6 +346,7 @@ async fn cmd_search_merged(shell: State<'_, Shell>, args: SearchArgs) -> Result<
 
 #[tauri::command]
 async fn cmd_flush_outbox(shell: State<'_, Shell>) -> Result<FlushSummary, CommandError> {
+    shell.sync_notify.notify_one();
     shell.core().await?.cmd_flush_outbox().await
 }
 
@@ -290,24 +368,115 @@ async fn cmd_verdicts(shell: State<'_, Shell>, args: VerdictsArgs) -> Result<Ver
     shell.core().await?.cmd_verdicts(args).await
 }
 
+/// 모델 없이도 로그인 상태를 조회/검증할 수 있도록 셸의 공유 HttpBackend + SessionStore를 사용한다.
 #[tauri::command]
 async fn cmd_session(shell: State<'_, Shell>, args: Option<SessionArgs>) -> Result<SessionInfo, CommandError> {
-    shell.core().await?.cmd_session(args.unwrap_or_default()).await
+    let args = args.unwrap_or_default();
+    let backend = shell.backend()?;
+    if args.verify && !backend.session().is_anonymous() {
+        if let Ok(status) = backend.session_status(&backend.session()).await {
+            if status.state == "signed_in" {
+                let mut acc = shell.account_cache.lock().await;
+                if let Some(addr) = status.address {
+                    acc.0 = Some(addr);
+                }
+                acc.1 = None;
+                shell.sync_notify.notify_one();
+            } else {
+                backend.set_session(Session::anonymous());
+                if let Some(store) = &shell.session_store {
+                    let _ = store.clear();
+                }
+                let mut acc = shell.account_cache.lock().await;
+                acc.0 = None;
+                acc.1 = Some("로그인이 만료되어 로그아웃했습니다. 다시 로그인하세요.".into());
+            }
+        }
+    }
+    let acc = shell.account_cache.lock().await;
+    let signed_in = !backend.session().is_anonymous();
+    Ok(SessionInfo {
+        state: if signed_in { "signed_in" } else { "anonymous" },
+        address: if signed_in { acc.0.clone() } else { None },
+        warning: acc.1.clone(),
+    })
 }
 
 #[tauri::command]
 async fn cmd_login_start(shell: State<'_, Shell>) -> Result<LoginStartResult, CommandError> {
-    shell.core().await?.cmd_login_start().await
+    let issued = shell.backend()?.session_start().await?;
+    *shell.pending_login.lock().await = Some((Session { hash: issued.hash, token: issued.token }, Instant::now()));
+    Ok(LoginStartResult { address: issued.address, mailto: issued.mailto, expires_in_sec: LOGIN_TTL.as_secs() })
 }
 
 #[tauri::command]
-async fn cmd_login_status(shell: State<'_, Shell>) -> Result<LoginStatus, CommandError> {
-    shell.core().await?.cmd_login_status().await
+async fn cmd_login_status(shell: State<'_, Shell>, app: tauri::AppHandle) -> Result<LoginStatus, CommandError> {
+    let status = |state: &'static str, address: Option<String>, remaining: Option<u64>, warning: Option<String>| LoginStatus { state, address, remaining_sec: remaining, warning };
+    let mut pending = shell.pending_login.lock().await;
+    let Some((session, started)) = pending.as_ref().cloned() else {
+        return Ok(status("none", None, None, None));
+    };
+    let elapsed = started.elapsed();
+    if elapsed >= LOGIN_TTL {
+        *pending = None;
+        return Ok(status("expired", None, None, None));
+    }
+    let remaining = (LOGIN_TTL - elapsed).as_secs();
+    let backend = shell.backend()?;
+    let st = backend.session_status(&session).await?;
+    match st.state.as_str() {
+        "signed_in" => {
+            let address = st.address;
+            backend.set_session(session.clone());
+            let mut warning = None;
+            if let Some(store) = &shell.session_store {
+                let saved = SavedSession { hash: session.hash, token: session.token, address: address.clone() };
+                if let Err(e) = store.save(&saved) {
+                    warning = Some(format!("로그인했지만 이 기기에 저장하지 못했습니다. 앱을 다시 켜면 로그아웃됩니다 ({e})"));
+                }
+            }
+            {
+                let mut acc = shell.account_cache.lock().await;
+                acc.0 = address.clone();
+                acc.1 = None;
+            }
+            *pending = None;
+            drop(pending);
+
+            // 로그인 직후 로컬에 저장해 둔 코스들을 즉시 클라우드에 동기화한다.
+            if let Some(nav_store) = &shell.nav_trials {
+                let cur_cc = shell.current_cc_or_fallback(None);
+                let _ = sync_nav_trials_store(nav_store.as_ref(), backend, Some(&cur_cc), now_epoch_ms()).await;
+                if let Ok(guard) = nav_store.lock() {
+                    let snap = guard.snapshot(&cur_cc, now_epoch_ms());
+                    let _ = app.emit("pd://nav-state", &snap);
+                }
+            }
+            shell.sync_notify.notify_one();
+            Ok(status("signed_in", address, None, warning))
+        }
+        "pending" => Ok(status("pending", None, Some(remaining), None)),
+        _ => {
+            *pending = None;
+            Ok(status("expired", None, None, None))
+        }
+    }
 }
 
 #[tauri::command]
 async fn cmd_logout(shell: State<'_, Shell>) -> Result<SessionInfo, CommandError> {
-    shell.core().await?.cmd_logout().await
+    let backend = shell.backend()?;
+    backend.set_session(Session::anonymous());
+    *shell.pending_login.lock().await = None;
+    {
+        let mut acc = shell.account_cache.lock().await;
+        acc.0 = None;
+        acc.1 = None;
+    }
+    if let Some(store) = &shell.session_store {
+        let _ = store.clear();
+    }
+    Ok(SessionInfo { state: "anonymous", address: None, warning: None })
 }
 
 #[derive(serde::Deserialize)]
@@ -458,16 +627,321 @@ fn cmd_coachmark_plan(args: CoachmarkPlanArgs) -> CoachmarkPlanResponse {
     CoachmarkPlanResponse { policy, cutout_union, guard_fences, optics, rail_cards, steps, heal }
 }
 
+// ---- 모델 · 로그인 비의존 오버뷰 / 체크포인트 · 코스 / OS 오버레이 정책 ----
+
+#[derive(Deserialize)]
+struct CcOverviewArgs {
+    cc: String,
+}
+
+#[tauri::command]
+async fn cmd_cc_overview(shell: State<'_, Shell>, args: CcOverviewArgs) -> Result<Value, CommandError> {
+    let ov = shell
+        .overview
+        .as_ref()
+        .ok_or_else(|| CommandError::new("not_ready", "오버뷰 캐시가 없습니다"))?;
+    ov.get(&args.cc)
+        .await
+        .map_err(|e| CommandError::new("offline", e))
+}
+
+#[derive(Deserialize, Default)]
+struct NavStateArgs {
+    cc: Option<String>,
+}
+
+#[derive(Serialize)]
+struct NavStateResponse {
+    snapshot: NavAppSnapshot,
+    context: tracker::ActiveContextPayload,
+    model_ready: bool,
+    signed_in: bool,
+    auto_download_enabled: bool,
+    auto_download_blocked: Option<String>,
+}
+
+#[tauri::command]
+async fn cmd_nav_state(shell: State<'_, Shell>, args: Option<NavStateArgs>) -> Result<NavStateResponse, CommandError> {
+    let cc = shell.current_cc_or_fallback(args.as_ref().and_then(|a| a.cc.as_deref()));
+    let store = shell.nav_store()?;
+    let now = now_epoch_ms();
+    let needs_refresh = store
+        .lock()
+        .ok()
+        .and_then(|g| g.needs_public_refresh(&cc, now));
+    if let (Some(app_h), Some(backend)) = (needs_refresh, shell.backend.as_ref()) {
+        if let Ok(resp) = premium_discount_app::EvalBackend::nav_trials_get(backend, &app_h).await {
+            if let Ok(mut g) = store.lock() {
+                g.apply_remote_get(&app_h, resp, now);
+            }
+        }
+    }
+    let snapshot = store
+        .lock()
+        .map_err(|_| CommandError::new("storage", "nav store lock poisoned"))?
+        .snapshot(&cc, now);
+    let mut context = shell
+        .last_context
+        .lock()
+        .map(|g| g.clone())
+        .unwrap_or_default();
+    let m_ready = shell.model_ready_flag.load(Ordering::Acquire);
+    context.model_ready = m_ready;
+    let signed_in = shell.backend.as_ref().is_some_and(|b| !b.session().is_anonymous());
+    let auto_download_enabled = shell.settings.as_ref().is_ok_and(|s| s.auto_download_model);
+    let auto_download_blocked = shell.auto_download_blocked.lock().ok().and_then(|g| g.clone());
+    Ok(NavStateResponse {
+        snapshot,
+        context,
+        model_ready: m_ready,
+        signed_in,
+        auto_download_enabled,
+        auto_download_blocked,
+    })
+}
+
+#[derive(Deserialize)]
+struct NavRecordCheckpointArgs {
+    cc: String,
+    kind: Option<String>,
+    label: String,
+    template: Option<String>,
+    committed: Option<bool>,
+}
+
+#[tauri::command]
+async fn cmd_nav_record_checkpoint(shell: State<'_, Shell>, args: NavRecordCheckpointArgs, app: tauri::AppHandle) -> Result<NavAppSnapshot, CommandError> {
+    let cc = shell.current_cc_or_fallback(Some(&args.cc));
+    let label = args.label.trim();
+    if label.is_empty() {
+        return Err(CommandError::new("invalid_input", "체크포인트 이름을 입력하세요"));
+    }
+    let kind = match args.kind.as_deref().unwrap_or("region").to_ascii_lowercase().as_str() {
+        "screen" => StepKind::Screen,
+        "page" => StepKind::Page,
+        "element" => StepKind::Element,
+        _ => StepKind::Region,
+    };
+    let tpl = args.template.unwrap_or_else(|| format!("manual:{}", label.to_ascii_lowercase()));
+    let now = now_epoch_ms();
+    let store = shell.nav_store()?;
+    let snap = {
+        let mut g = store.lock().map_err(|_| CommandError::new("storage", "nav store lock poisoned"))?;
+        let _ = g.record_action(&cc, kind, &tpl, label, None, args.committed.unwrap_or(false), now, &[]);
+        g.snapshot(&cc, now)
+    };
+    let _ = app.emit("pd://nav-state", &snap);
+    Ok(snap)
+}
+
+#[derive(Deserialize)]
+struct NavFinishCourseArgs {
+    cc: String,
+    mark: Option<String>,
+}
+
+#[derive(Serialize)]
+struct NavFinishCourseResponse {
+    result: premium_discount_app::FinishCourseResult,
+    snapshot: NavAppSnapshot,
+}
+
+#[tauri::command]
+async fn cmd_nav_finish_course(shell: State<'_, Shell>, args: NavFinishCourseArgs, app: tauri::AppHandle) -> Result<NavFinishCourseResponse, CommandError> {
+    let cc = shell.current_cc_or_fallback(Some(&args.cc));
+    let mark = match args.mark.as_deref() {
+        Some("premium") => Some(MarkType::Premium),
+        Some("discount") => Some(MarkType::Discount),
+        _ => None,
+    };
+    let now = now_epoch_ms();
+    let store = shell.nav_store()?;
+
+    // 모델이 올라와 있으면 0번 체크포인트(요약 라벨)에 768차원 정규화 임베딩 벡터를 첨부한다.
+    let step_vecs: Option<Vec<(usize, Vec<f32>)>> = if let Some(core) = shell.ready_core() {
+        let label_opt = store
+            .lock()
+            .ok()
+            .and_then(|g| g.snapshot(&cc, now).active_checkpoints.first().map(|c| c.label.clone()));
+        if let Some(lbl) = label_opt {
+            core.embed_label_vector(&lbl).ok().map(|v| vec![(0usize, v)])
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
+    let result = {
+        let mut g = store.lock().map_err(|_| CommandError::new("storage", "nav store lock poisoned"))?;
+        g.finish_course(&cc, mark, now, step_vecs.as_deref())?
+    };
+
+    if shell.backend.as_ref().is_some_and(|b| !b.session().is_anonymous()) {
+        shell.sync_notify.notify_one();
+    }
+    let snapshot = store
+        .lock()
+        .map_err(|_| CommandError::new("storage", "nav store lock poisoned"))?
+        .snapshot(&cc, now);
+    let _ = app.emit("pd://nav-state", &snapshot);
+    Ok(NavFinishCourseResponse { result, snapshot })
+}
+
+#[derive(Deserialize)]
+struct NavPinCourseArgs {
+    cc: String,
+    course: String,
+    pinned: bool,
+}
+
+#[tauri::command]
+async fn cmd_nav_pin_course(shell: State<'_, Shell>, args: NavPinCourseArgs, app: tauri::AppHandle) -> Result<NavAppSnapshot, CommandError> {
+    let cc = shell.current_cc_or_fallback(Some(&args.cc));
+    let now = now_epoch_ms();
+    let store = shell.nav_store()?;
+    let snap = {
+        let mut g = store.lock().map_err(|_| CommandError::new("storage", "nav store lock poisoned"))?;
+        let _ = g.pin_course(&cc, &args.course, args.pinned)?;
+        g.snapshot(&cc, now)
+    };
+    let _ = app.emit("pd://nav-state", &snap);
+    Ok(snap)
+}
+
+#[derive(Serialize)]
+struct NavSyncResponse {
+    report: NavSyncReport,
+    snapshot: NavAppSnapshot,
+}
+
+#[tauri::command]
+async fn cmd_nav_sync(shell: State<'_, Shell>, args: Option<NavStateArgs>, app: tauri::AppHandle) -> Result<NavSyncResponse, CommandError> {
+    let cc = shell.current_cc_or_fallback(args.as_ref().and_then(|a| a.cc.as_deref()));
+    let backend = shell.backend()?;
+    let store = shell.nav_store()?;
+    let now = now_epoch_ms();
+    let report = sync_nav_trials_store(store.as_ref(), backend, Some(&cc), now).await;
+    let snapshot = store
+        .lock()
+        .map_err(|_| CommandError::new("storage", "nav store lock poisoned"))?
+        .snapshot(&cc, now);
+    let _ = app.emit("pd://nav-state", &snapshot);
+    Ok(NavSyncResponse { report, snapshot })
+}
+
+#[derive(Deserialize)]
+struct WindowStagePolicyArgs {
+    stage: u8,
+    exclude_from_capture: Option<bool>,
+}
+
+#[derive(Serialize)]
+struct WindowStagePolicyResult {
+    applied: bool,
+    stage: u8,
+}
+
+#[tauri::command]
+fn cmd_window_stage_policy(window: tauri::Window, args: WindowStagePolicyArgs) -> WindowStagePolicyResult {
+    let exclude = args.exclude_from_capture.unwrap_or(false);
+    #[cfg(target_os = "windows")]
+    let applied = match window.hwnd() {
+        Ok(hwnd) => {
+            let h = hwnd.0 as isize;
+            let aff = premium_discount_app::window::apply_display_affinity(h, exclude);
+            let sty = premium_discount_app::window::apply_noactivate_ex_style(
+                h,
+                premium_discount_app::window::LayerFlags {
+                    click_through: false,
+                    topmost: true,
+                    typing: args.stage > 0,
+                },
+            );
+            aff || sty
+        }
+        Err(_) => false,
+    };
+    #[cfg(not(target_os = "windows"))]
+    let applied = {
+        let _ = (&window, exclude);
+        false
+    };
+    WindowStagePolicyResult { applied, stage: args.stage }
+}
+
+#[derive(Serialize)]
+struct PlatformCapabilitiesResult {
+    os: &'static str,
+    window_probe_supported: bool,
+    screen_reader_active: bool,
+    auto_download_enabled: bool,
+    auto_download_blocked: Option<String>,
+    companion_manifest_allowed: bool,
+    expected_sidecar: String,
+}
+
+#[tauri::command]
+fn cmd_platform_capabilities(shell: State<'_, Shell>) -> PlatformCapabilitiesResult {
+    PlatformCapabilitiesResult {
+        os: std::env::consts::OS,
+        window_probe_supported: premium_discount_app::window::platform_window_probe_supported(),
+        screen_reader_active: premium_discount_app::window::is_screen_reader_active(),
+        auto_download_enabled: shell.settings.as_ref().is_ok_and(|s| s.auto_download_model),
+        auto_download_blocked: shell.auto_download_blocked.lock().ok().and_then(|g| g.clone()),
+        companion_manifest_allowed: companion::pd_app_manifest_allowed(),
+        expected_sidecar: companion::expected_sidecar_name("premium-discount-mcp"),
+    }
+}
+
 /// 앱 실행. 데스크톱은 main.rs, 모바일은 Tauri가 만든 진입점이 부른다.
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    let tracker_stop = Arc::new(AtomicBool::new(false));
+    let tracker_stop_exit = Arc::clone(&tracker_stop);
     tauri::Builder::default()
         // 메일 앱(mailto:)을 여는 데 쓴다. 허용 범위는 capabilities/default.json에서 mailto:로 제한한다
         .plugin(tauri_plugin_opener::init())
-        .setup(|app| {
-            let data_default = app.path().app_data_dir()?;
+        .setup(move |app| {
+            let roaming = app.path().app_data_dir()?;
+            let local = app.path().app_local_data_dir().unwrap_or_else(|_| roaming.clone());
+            let data_default = if roaming != local
+                && (roaming.join("evaluations_local.lance").exists() || roaming.join("session.json").exists())
+                && !local.join("evaluations_local.lance").exists()
+                && !local.join("session.json").exists()
+            {
+                roaming
+            } else {
+                local
+            };
             let config_dir = app.path().app_config_dir()?;
-            let settings = settings::resolve(&|k| std::env::var(k).ok(), &config_dir, &data_default);
+            let mut settings = settings::resolve(&|k| std::env::var(k).ok(), &config_dir, &data_default);
+            if let Ok(ref mut s) = settings {
+                if !s.model_dir_explicit {
+                    s.model_dir = settings::probe_shared_model_dir(&s.model_dir);
+                }
+            }
+
+            let backend = settings.as_ref().ok().and_then(|s| HttpBackend::new(s.server_url.clone()).ok());
+            let session_store = settings.as_ref().ok().map(|s| Arc::new(SessionStore::new(s.data_dir.join("session.json"))));
+            let mut init_account = (None, None);
+            if let (Some(b), Some(ss)) = (&backend, &session_store) {
+                match ss.load() {
+                    Ok(Some(saved)) => {
+                        b.set_session(saved.session());
+                        init_account.0 = saved.address;
+                    }
+                    Ok(None) => {}
+                    Err(e) => init_account.1 = Some(format!("저장된 로그인 정보를 읽지 못해 로그아웃 상태로 시작했습니다 ({e})")),
+                }
+            }
+
+            let nav_trials = settings
+                .as_ref()
+                .ok()
+                .map(|s| Arc::new(Mutex::new(NavTrialStore::open(s.data_dir.join("nav_trials_v1.json")))));
+            let overview = backend.as_ref().map(|b| Arc::new(overview::OverviewCache::new(b.clone())));
+
             let fetcher = settings.as_ref().ok().and_then(|s| ModelFetcher::new(&s.model_dir, s.model_base_url.clone()).ok());
             let filter_fetcher = settings.as_ref().ok().and_then(|s| {
                 ModelFetcher::with_manifest(
@@ -481,9 +955,128 @@ pub fn run() {
                 ModelFetcher::with_manifest(&s.draft_model_dir, s.model_base_url.clone(), premium_discount_app::model_fetch::Manifest::qwen35_08b()).ok()
             });
             let draft = settings.as_ref().ok().map(|s| {
-                premium_discount_app::items_draft::DraftEngine::new(&s.draft_model_dir, s.quant.tower_bits(premium_discount_app::platform()))
+                premium_discount_app::items_draft::DraftEngine::new(&s.draft_model_dir, s.quant.tower_bits(platform()))
             });
+
+            let mut initially_installed = false;
+            let mut blocked_reason: Option<String> = None;
+            if let (Ok(s), Some(f)) = (&settings, &fetcher) {
+                let st = f.status();
+                if st.installed != Installed::None {
+                    initially_installed = true;
+                } else if s.auto_download_model {
+                    match std::fs::create_dir_all(&s.model_dir) {
+                        Ok(()) => {
+                            let _ = f.start(Variant::Text);
+                        }
+                        Err(e) => {
+                            blocked_reason = Some(format!("자동 모델 내려받기 경로를 열 수 없습니다: {e}"));
+                        }
+                    }
+                } else {
+                    blocked_reason = Some("자동 내려받기가 비활성화되어 있습니다. 아래 버튼으로 직접 받아 주세요.".into());
+                }
+            }
+
+            let model_ready_flag = Arc::new(AtomicBool::new(initially_installed));
+            let active_cc: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+            let last_context = Arc::new(Mutex::new(tracker::ActiveContextPayload::default()));
+            let sync_notify = Arc::new(tokio::sync::Notify::new());
+
+            // 1) 모델 자동 내려받기 완료 감지 -> 코어 자동 워밍업 & 포커스 액션 추적 자동 활성화
+            if let Some(app_for_watch) = Some(app.handle().clone()) {
+                let ready_flag = Arc::clone(&model_ready_flag);
+                let nav_opt = nav_trials.clone();
+                let cc_opt = Arc::clone(&active_cc);
+                tauri::async_runtime::spawn(async move {
+                    let mut last_done_bytes: u64 = u64::MAX;
+                    let mut last_state: Option<FetchState> = None;
+                    while !ready_flag.load(Ordering::Acquire) {
+                        tokio::time::sleep(Duration::from_millis(500)).await;
+                        let Some(sh) = app_for_watch.try_state::<Shell>() else { break };
+                        let Some(f) = sh.fetcher.as_ref() else { break };
+                        let st = f.status();
+                        let cur_state = st.download.state;
+                        if last_done_bytes != st.download.done_bytes || last_state != Some(cur_state) {
+                            last_done_bytes = st.download.done_bytes;
+                            last_state = Some(cur_state);
+                            let _ = app_for_watch.emit("pd://model-progress", &st.download);
+                        }
+                        if matches!(cur_state, FetchState::Failed | FetchState::Cancelled) {
+                            if let Ok(mut b) = sh.auto_download_blocked.lock() {
+                                *b = st.download.error.clone().or_else(|| Some("내려받기를 이어서 실행해 주세요".into()));
+                            }
+                        }
+                        if st.installed != Installed::None || cur_state == FetchState::Done {
+                            ready_flag.store(true, Ordering::Release);
+                            if let Ok(mut b) = sh.auto_download_blocked.lock() {
+                                *b = None;
+                            }
+                            let _ = app_for_watch.emit("pd://model-ready", serde_json::json!({ "ready": true }));
+                            let _ = sh.core().await;
+                            if let Some(ns) = &nav_opt {
+                                let cur = cc_opt
+                                    .lock()
+                                    .ok()
+                                    .and_then(|g| g.clone())
+                                    .unwrap_or_else(|| "example.com".to_string());
+                                if let Ok(g) = ns.lock() {
+                                    let _ = app_for_watch.emit("pd://nav-state", &g.snapshot(&cur, now_epoch_ms()));
+                                }
+                            }
+                            break;
+                        }
+                    }
+                });
+            }
+
+            // 2) 백그라운드 클라우드 동기화 루프 (시작 시 로그인 복원 or 로그인/코스 완료 시)
+            {
+                let app_for_sync = app.handle().clone();
+                let sync_sig = Arc::clone(&sync_notify);
+                let backend_opt = backend.clone();
+                let nav_opt = nav_trials.clone();
+                let cc_opt = Arc::clone(&active_cc);
+                tauri::async_runtime::spawn(async move {
+                    if let (Some(b), Some(ns)) = (&backend_opt, &nav_opt) {
+                        if !b.session().is_anonymous() && ns.lock().is_ok_and(|g| g.pending_count() > 0) {
+                            let cur = cc_opt.lock().ok().and_then(|g| g.clone());
+                            let _ = sync_nav_trials_store(ns.as_ref(), b, cur.as_deref(), now_epoch_ms()).await;
+                        }
+                    }
+                    loop {
+                        sync_sig.notified().await;
+                        let (Some(b), Some(ns)) = (&backend_opt, &nav_opt) else { continue };
+                        let cur: Option<String> = cc_opt.lock().ok().and_then(|g| g.clone());
+                        let _ = sync_nav_trials_store(ns.as_ref(), b, cur.as_deref(), now_epoch_ms()).await;
+                        let cur_cc = cur.unwrap_or_else(|| "example.com".to_string());
+                        if let Ok(g) = ns.lock() {
+                            let _ = app_for_sync.emit("pd://nav-state", &g.snapshot(&cur_cc, now_epoch_ms()));
+                        }
+                    }
+                });
+            }
+
+            let auto_track = settings.as_ref().is_ok_and(|s| s.auto_track);
+            #[cfg(not(mobile))]
+            if let Some(ns) = &nav_trials {
+                tracker::spawn_tracker(
+                    app.handle().clone(),
+                    Arc::clone(&tracker_stop),
+                    Arc::clone(&model_ready_flag),
+                    auto_track,
+                    Arc::clone(ns),
+                    Arc::clone(&active_cc),
+                    Arc::clone(&last_context),
+                    Arc::clone(&sync_notify),
+                );
+            }
+
             app.manage(Shell {
+                backend,
+                session_store,
+                nav_trials,
+                overview,
                 draft_fetcher,
                 draft,
                 settings,
@@ -492,6 +1085,14 @@ pub fn run() {
                 filter: Arc::new(SwitchFilter::dictionary()),
                 filter_checked: tokio::sync::Mutex::new(None),
                 core: tokio::sync::Mutex::new(CoreState::Empty),
+                model_ready_flag,
+                auto_download_blocked: Mutex::new(blocked_reason),
+                active_cc,
+                last_context,
+                sync_notify,
+                tracker_stop,
+                pending_login: tokio::sync::Mutex::new(None),
+                account_cache: tokio::sync::Mutex::new(init_account),
             });
             Ok(())
         })
@@ -520,12 +1121,22 @@ pub fn run() {
             cmd_analytic_forget,
             cmd_coachmark_window_policy,
             cmd_coachmark_plan,
+            cmd_cc_overview,
+            cmd_nav_state,
+            cmd_nav_record_checkpoint,
+            cmd_nav_finish_course,
+            cmd_nav_pin_course,
+            cmd_nav_sync,
+            cmd_window_stage_policy,
+            cmd_platform_capabilities,
         ])
         .build(tauri::generate_context!())
         .expect("Tauri 앱을 초기화하지 못했습니다")
-        .run(|app_handle, event| {
+        .run(move |app_handle, event| {
             if let tauri::RunEvent::Exit = event {
+                tracker_stop_exit.store(true, Ordering::Release);
                 if let Some(shell) = app_handle.try_state::<Shell>() {
+                    shell.tracker_stop.store(true, Ordering::Release);
                     if let Ok(mut guard) = shell.core.try_lock() {
                         *guard = CoreState::Empty;
                     }

@@ -84,13 +84,16 @@ html[data-mode="full"] .shell { inset: 0; width: 100%; height: 100%; border: 0; 
 
 /* ---- 0단계: 알약 (약 82% 불투명) ---- */
 .shell[data-stage="0"] { border-radius: 999px; background: color-mix(in srgb, var(--surface) 82%, transparent); backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px); }
+.pill-wrap { display: flex; align-items: center; width: 100%; height: 100%; min-width: 0; padding-right: 6px; border-radius: inherit; }
 .pill-bar {
   flex: 1; display: flex; align-items: center; gap: 10px; min-width: 0;
-  width: 100%; height: 100%; padding: 0 18px; border: 0; border-radius: inherit;
+  height: 100%; padding: 0 12px 0 18px; border: 0; border-radius: inherit;
   background: transparent; color: var(--text); text-align: left; cursor: pointer; user-select: none; -webkit-user-select: none; touch-action: none;
 }
 .pill-bar:hover { background: color-mix(in srgb, var(--mute-bg) 50%, transparent); }
 .pill-line { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 12.5px; color: var(--muted); }
+.pill-dl-btn { flex: none; padding: 3px 9px; font-size: 11px; font-weight: 650; border-radius: 999px; background: var(--accent); border-color: var(--accent); color: var(--accent-text); margin-right: 4px; white-space: nowrap; }
+.pill-coach { border-radius: 999px; }
 
 /* ---- 1단계: 미니 피드 ---- */
 .shell[data-stage="1"] { background: color-mix(in srgb, var(--surface) 90%, transparent); backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px); }
@@ -123,6 +126,32 @@ html[data-mode="full"] .shell { inset: 0; width: 100%; height: 100%; border: 0; 
 .quick { display: flex; gap: 6px; }
 .quick input { flex: 1; min-width: 0; padding: 6px 10px; font-size: 13px; }
 .quick button { flex: none; padding: 6px 12px; }
+
+/* 1단계 모델 · 체크포인트/코스 패널 */
+.mini-model { padding: 6px 8px; border-radius: 8px; border: 1px solid var(--border); background: var(--mute-bg); display: flex; flex-direction: column; gap: 4px; }
+.mini-model-actions { display: flex; gap: 4px; }
+.mini-model progress { width: 100%; height: 6px; accent-color: var(--accent); }
+.small-btn { padding: 3px 8px; font-size: 11.5px; border-radius: 6px; white-space: nowrap; }
+.mini-nav { padding: 6px 8px; border-radius: 8px; border: 1px solid var(--border); background: color-mix(in srgb, var(--surface) 92%, var(--mute-bg)); display: flex; flex-direction: column; gap: 4px; }
+.mini-nav-head { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
+.mini-nav-guide { font-size: 11.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.mini-nav-steps { list-style: none; margin: 0; padding: 0; display: flex; gap: 4px; overflow-x: auto; }
+.mini-nav-steps li { flex: none; max-width: 110px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 1px 6px; border-radius: 999px; background: var(--mute-bg); font-size: 11px; }
+.mini-nav-actions { display: flex; gap: 6px; justify-content: flex-end; }
+
+/* 2단계 체크포인트 · 코스 패널 */
+.nav-section { border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; display: flex; flex-direction: column; gap: 6px; background: color-mix(in srgb, var(--surface) 94%, var(--mute-bg)); }
+.nav-head-actions { display: flex; align-items: center; gap: 6px; }
+.nav-sync-bar { display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-wrap: wrap; }
+.nav-steps { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 3px; font-size: 12px; max-height: 110px; overflow-y: auto; }
+.nav-cp-form { display: flex; gap: 4px; }
+.nav-cp-form input { flex: 1; min-width: 0; padding: 5px 8px; font-size: 12px; }
+.nav-cp-form button { flex: none; padding: 5px 9px; font-size: 12px; white-space: nowrap; }
+.nav-subhead { font-size: 11.5px; font-weight: 650; color: var(--muted); margin-top: 2px; }
+.nav-courses { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+.nav-course-row { display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 5px 7px; border-radius: 6px; background: var(--mute-bg); font-size: 12px; min-width: 0; }
+.nav-course-info { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.nav-course-btns { flex: none; display: flex; align-items: center; gap: 4px; }
 
 /* ---- 2단계: 서랍 ---- */
 .drawer { flex: 1; display: flex; flex-direction: column; min-height: 0; }

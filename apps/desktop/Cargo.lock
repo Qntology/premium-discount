@@ -6573,6 +6573,7 @@ dependencies = [
  "tauri-build",
  "tauri-plugin-opener",
  "tokio",
+ "windows",
 ]
 
 [[package]]

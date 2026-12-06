@@ -7,3 +7,5 @@
 pub mod address;
 pub mod contract;
 pub mod envelope;
+
+pub use envelope::{canonical_app_cc, canonical_app_uri, check_domain, normalize_cc, Cc, CcKind};

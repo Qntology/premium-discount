@@ -31,6 +31,7 @@ pub mod laya;
 pub mod local;
 pub mod model_fetch;
 pub mod nav_live;
+pub mod nav_trials;
 pub mod outbox;
 pub mod pipeline;
 pub mod qwen35;
@@ -64,10 +65,15 @@ pub use pipeline::{
     TOP_K_MAX, TOP_K_MIN,
 };
 pub use local::{LocalDb, LocalMatch, LocalRecord, LocalState};
+pub use nav_trials::{
+    sync_nav_trials_store, FinishCourseResult, NavActionOutcome, NavAppSnapshot, NavCheckpointView,
+    NavCourseView, NavLiveGuideView, NavPublicCourseView, NavSyncReport, NavTrialStore, PendingTrialRun,
+};
 pub use outbox::{ImportReport, Outbox};
 pub use session::{SavedSession, SessionStore};
 pub use queue::{FlushReport, OfflineQueue, ParentRef, SyncReport, SyncedItem};
 pub use votes::{VoteFlushReport, VoteKind, VoteRecord, VoteState, VoteStore, VERDICT_TTL_MS};
 pub use premium_discount_nav as nav;
+pub use premium_discount_schema as schema;
 pub use premium_discount_verdict as verdict;
 pub use premium_discount_window as window;

@@ -246,7 +246,7 @@ pub trait EvalBackend: Send + Sync {
         Session::anonymous()
     }
 
-    // ---- 웹 행동 분석 (사이트 주인, 로그인 세션) ----
+    /// 웹 행동 분석 (사이트 주인, 로그인 세션)
 
     /// 사이트 확인 (POST /analytic/sites): 서버가 사이트 첫 화면의 `<meta name="premium-discount-site">` 를 본다
     async fn analytic_site(&self, _host: &str) -> Result<Value, AppError> {
@@ -256,6 +256,79 @@ pub trait EvalBackend: Send + Sync {
     async fn analytic_events(&self, _host: &str, _cursor: &crate::analytic::Cursor, _limit: u32) -> Result<crate::analytic::EventsPage, AppError> {
         Err(AppError::Rejected("web analytics is not supported by this backend".into()))
     }
+
+    // ---- 타임트라이얼 (체크포인트 · 코스, GET은 로그인 없이 공개 코스 조회 가능) ----
+
+    /// 공개/내 코스 조회 (`GET /nav/trials?app=0x...`)
+    async fn nav_trials_get(&self, _app_hash: &str) -> Result<NavTrialsGetResponse, AppError> {
+        Err(AppError::Rejected("nav trials are not supported by this backend".into()))
+    }
+    /// 완료한 코스 런 업로드 (`POST /nav/trials`, 로그인 세션 필요)
+    async fn nav_trials_post(&self, _req: &NavTrialsPostRequest) -> Result<NavTrialsPostResponse, AppError> {
+        Err(AppError::Rejected("nav trials upload is not supported by this backend".into()))
+    }
+    /// 도메인 공개 요약 그래프 (`GET /graph?cc=...`, 모델 · 로그인 없이 조회)
+    async fn graph_overview(&self, _cc: &str) -> Result<Value, AppError> {
+        Err(AppError::Rejected("graph overview is not supported by this backend".into()))
+    }
+}
+
+/// `GET /nav/trials` 의 내 코스 한 행 (`workers/www/src/navtrials.ts` readMine)
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct NavTrialMineCourse {
+    pub course: String,
+    pub steps: Vec<premium_discount_nav::StepRef>,
+    pub runs: u32,
+    pub premium: u32,
+    pub discount: u32,
+    #[serde(default)]
+    pub tier: String,
+    pub best: Vec<u32>,
+    pub last: Vec<u32>,
+    pub last_day: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct NavTrialsPolicy {
+    pub max_steps: usize,
+    pub max_courses: usize,
+    pub publish_min_runs: u32,
+}
+
+/// `GET /nav/trials?app=...` 응답
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct NavTrialsGetResponse {
+    pub app: String,
+    #[serde(default)]
+    pub account: Option<String>,
+    #[serde(default)]
+    pub mine: Option<Vec<NavTrialMineCourse>>,
+    #[serde(default)]
+    pub others: Vec<premium_discount_nav::PublicCourse>,
+    #[serde(default)]
+    pub policy: Option<NavTrialsPolicy>,
+}
+
+/// `POST /nav/trials` 요청 본문 (최대 10건)
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct NavTrialsPostRequest {
+    pub runs: Vec<premium_discount_nav::Run>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct NavTrialRunResult {
+    #[serde(default)]
+    pub course: Option<String>,
+    pub status: String,
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
+/// `POST /nav/trials` 응답
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct NavTrialsPostResponse {
+    pub account: String,
+    pub results: Vec<NavTrialRunResult>,
 }
 
 #[async_trait]
@@ -295,6 +368,15 @@ impl<T: EvalBackend + ?Sized> EvalBackend for Arc<T> {
     }
     async fn analytic_events(&self, host: &str, cursor: &crate::analytic::Cursor, limit: u32) -> Result<crate::analytic::EventsPage, AppError> {
         (**self).analytic_events(host, cursor, limit).await
+    }
+    async fn nav_trials_get(&self, app_hash: &str) -> Result<NavTrialsGetResponse, AppError> {
+        (**self).nav_trials_get(app_hash).await
+    }
+    async fn nav_trials_post(&self, req: &NavTrialsPostRequest) -> Result<NavTrialsPostResponse, AppError> {
+        (**self).nav_trials_post(req).await
+    }
+    async fn graph_overview(&self, cc: &str) -> Result<Value, AppError> {
+        (**self).graph_overview(cc).await
     }
 }
 
@@ -381,12 +463,13 @@ pub fn text_hash(text: &str) -> String {
 }
 
 /// Cloudflare Worker HTTP 구현
+#[derive(Clone)]
 pub struct HttpBackend {
     base_url: String,
     client: reqwest::Client,
     /// 로그인 세션. 기본값은 익명 자리값이고, 요청마다 x-oauth-hash / x-oauth-token 헤더로 보낸다.
-    /// 로그인하면 실행 중에 바뀌므로 RwLock으로 둔다.
-    session: std::sync::RwLock<Session>,
+    /// 로그인하면 실행 중에 바뀌고 clone 간에도 같은 세션을 공유하도록 Arc<RwLock>으로 둔다.
+    session: Arc<std::sync::RwLock<Session>>,
 }
 
 impl HttpBackend {
@@ -397,7 +480,7 @@ impl HttpBackend {
         Ok(Self {
             base_url: base_url.into().trim_end_matches('/').to_string(),
             client,
-            session: std::sync::RwLock::new(Session::anonymous()),
+            session: Arc::new(std::sync::RwLock::new(Session::anonymous())),
         })
     }
 
@@ -441,6 +524,21 @@ impl HttpBackend {
         R: DeserializeOwned,
     {
         self.get_as(path, query, &self.session()).await
+    }
+
+    /// 인증 헤더 없이 공개 엔드포인트를 조회한다 (예: 게스트 GET /nav/trials, GET /graph).
+    async fn get_public<R>(&self, path: &str, query: &[(&str, &str)]) -> Result<R, AppError>
+    where
+        R: DeserializeOwned,
+    {
+        let resp = self
+            .client
+            .get(format!("{}{}", self.base_url, path))
+            .query(query)
+            .send()
+            .await
+            .map_err(send_error)?;
+        read_response(resp).await
     }
 
     /// 지정한 세션으로 조회한다 (아직 쓰기 시작하지 않은 로그인 대기 세션을 확인할 때)
@@ -554,6 +652,36 @@ impl EvalBackend for HttpBackend {
     async fn analytic_events(&self, host: &str, cursor: &crate::analytic::Cursor, limit: u32) -> Result<crate::analytic::EventsPage, AppError> {
         let (since, limit) = (cursor.since.to_string(), limit.to_string());
         self.get("/analytic/events", &[("host", host), ("since", &since), ("after_id", &cursor.after_id), ("limit", &limit)]).await
+    }
+
+    async fn nav_trials_get(&self, app_hash: &str) -> Result<NavTrialsGetResponse, AppError> {
+        let session = self.session();
+        if session.is_anonymous() {
+            // 게스트는 x-oauth-* 헤더를 보내지 않아야 서버가 익명으로 처리해 공개 코스를 돌려준다 (navtrials.ts:654)
+            self.get_public("/nav/trials", &[("app", app_hash)]).await
+        } else {
+            self.get_as("/nav/trials", &[("app", app_hash)], &session).await
+        }
+    }
+
+    async fn nav_trials_post(&self, req: &NavTrialsPostRequest) -> Result<NavTrialsPostResponse, AppError> {
+        let session = self.session();
+        if session.is_anonymous() {
+            return Err(AppError::Server {
+                status: 401,
+                message: "sign in before uploading nav trials".into(),
+            });
+        }
+        self.post("/nav/trials", req).await
+    }
+
+    async fn graph_overview(&self, cc: &str) -> Result<Value, AppError> {
+        let session = self.session();
+        if session.is_anonymous() {
+            self.get_public("/graph", &[("cc", cc)]).await
+        } else {
+            self.get_as("/graph", &[("cc", cc)], &session).await
+        }
     }
 }
 
@@ -1067,5 +1195,32 @@ mod response_recovery_tests {
         assert!(heads[0].contains(&format!("x-oauth-hash: {ANONYMOUS_HASH}")), "{}", heads[0]);
         assert!(heads[1].contains(&format!("x-oauth-hash: {}", "ab".repeat(20))), "{}", heads[1]);
         assert!(heads[1].contains(&format!("x-oauth-token: {}", "cd".repeat(32))), "{}", heads[1]);
+    }
+
+    #[tokio::test]
+    async fn anonymous_nav_trials_get_omits_auth_headers_and_signed_in_post_sends_them() {
+        let get_body = r#"{"app":"0x1111111111111111111111111111111111111111","account":null,"mine":null,"others":[]}"#;
+        let post_body = r#"{"account":"session","results":[{"course":"0x2222222222222222222222222222222222222222","status":"stored"}]}"#;
+        let (url, server) = serve_script_full(vec![http("200 OK", get_body, None), http("200 OK", post_body, None)]);
+        let backend = HttpBackend::new(url).unwrap();
+        let cloned = backend.clone();
+
+        let got = cloned.nav_trials_get("0x1111111111111111111111111111111111111111").await.unwrap();
+        assert!(got.mine.is_none());
+
+        // Anonymous POST fails cleanly offline/locally without burning network
+        let err = cloned.nav_trials_post(&NavTrialsPostRequest { runs: vec![] }).await.unwrap_err();
+        assert!(matches!(err, AppError::Server { status: 401, .. }));
+
+        // Setting session on original shares live state with clone
+        backend.set_session(Session { hash: "ab".repeat(20), token: "cd".repeat(32) });
+        let posted = cloned.nav_trials_post(&NavTrialsPostRequest { runs: vec![] }).await.unwrap();
+        assert_eq!(posted.results[0].status, "stored");
+
+        let reqs = server.join().unwrap();
+        assert!(reqs[0].0.starts_with("get /nav/trials?app=0x1111"), "{}", reqs[0].0);
+        assert!(!reqs[0].0.contains("x-oauth-hash"), "anonymous GET must omit auth header: {}", reqs[0].0);
+        assert!(reqs[1].0.starts_with("post /nav/trials "), "{}", reqs[1].0);
+        assert!(reqs[1].0.contains(&format!("x-oauth-hash: {}", "ab".repeat(20))), "{}", reqs[1].0);
     }
 }

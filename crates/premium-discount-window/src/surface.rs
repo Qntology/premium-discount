@@ -220,16 +220,34 @@ impl SurfaceSignal {
 
 /// 이 실행 파일(소문자 이름의 앞부분)의 창은 결제 · 인증 화면으로 본다
 pub const PAYMENT_PROCESS_PREFIXES: &[&str] = &[
-    "gameoverlayui",      // Steam 오버레이 (게임 안 소액 결제 승인 창)
-    "eosoverlayrenderer", // Epic Online Services 오버레이
-    "credentialuibroker", // Windows 자격 증명 창
-    "consent.exe",        // 사용자 계정 컨트롤
-    "touchen",            // TouchEn nxKey (키보드 보안)
-    "astx",               // AhnLab Safe Transaction
-    "nprotect",           // nProtect Online Security
-    "1password",          // 비밀번호 관리자
+    "gameoverlayui",                 // Steam 오버레이 (게임 안 소액 결제 승인 창)
+    "eosoverlayrenderer",            // Epic Online Services 오버레이
+    "discordoverlay",                // Discord 인게임 오버레이
+    "nvidia share",                  // NVIDIA ShadowPlay / Overlay
+    "nvcontainer",                   // NVIDIA Overlay 호스트
+    "credentialuibroker",            // Windows 자격 증명 창
+    "consent.exe",                   // 사용자 계정 컨트롤 (Windows UAC)
+    "touchen",                       // TouchEn nxKey (키보드 보안)
+    "astx",                          // AhnLab Safe Transaction
+    "nprotect",                      // nProtect Online Security
+    "1password",                     // 비밀번호 관리자
     "bitwarden",
     "keepass",
+    // macOS 권한 승인 · 키체인 · Touch ID · 암호 관리자
+    "securityagent",
+    "coreservicesuiagent",
+    "authenticationservicesuiagent",
+    "keychain access",
+    "passwords",
+    // Linux Polkit · GNOME/KDE 키링 · GPG PIN 입력
+    "polkit-gnome",
+    "polkit-kde",
+    "lxpolkit",
+    "hyprpolkitagent",
+    "gcr-prompter",
+    "pinentry",
+    "kwalletd",
+    "seahorse",
 ];
 
 /// 창 제목(소문자)에 이 낱말이 있으면 결제 · 인증 · 시드 구문 · 비밀번호 화면으로 본다. 영숫자로만 된 낱말(`otp` · `2fa`)은
@@ -296,7 +314,13 @@ pub fn sensitive_title(title: &str) -> bool {
 
 /// 게임 오버레이 프로세스: 게임 내내 클릭 통과 · 비활성 · 초소형(≤ 16px) 호스트 창을 띄워 둘 수 있어,
 /// 실제로 클릭 · 포커스를 받거나 결제 · 인증 제목이 있는 활성 창만 결제 오버레이로 본다.
-const GAME_OVERLAY_PREFIXES: &[&str] = &["gameoverlayui", "eosoverlayrenderer"];
+const GAME_OVERLAY_PREFIXES: &[&str] = &[
+    "gameoverlayui",
+    "eosoverlayrenderer",
+    "discordoverlay",
+    "nvidia share",
+    "nvcontainer",
+];
 
 /// 게임 오버레이가 실제 결제 · Shift+Tab 창이 아니라 게임 중 늘 떠 있는 유휴 호스트 창인가.
 fn is_dormant_game_overlay(w: &VisibleWindowEntry, exe: &str, capture: PxRect) -> bool {
@@ -949,5 +973,25 @@ mod tests {
             ),
             FocusDivergence::UiaTreeDesync
         );
+    }
+
+    #[test]
+    fn cross_platform_auth_and_dormant_overlays_classify_safely() {
+        for auth_exe in ["SecurityAgent", "polkit-gnome-authentication-agent-1", "gcr-prompter", "1Password"] {
+            let w = win(600, auth_exe, "Authenticate", MONITOR);
+            assert_eq!(classify_window(&w, MONITOR), Some(SurfaceSignal::PaymentOverlay), "{auth_exe}");
+        }
+        // Dormant Discord/NVIDIA overlay (NOACTIVATE) without sensitive title is ignored
+        let dormant = VisibleWindowEntry {
+            ex_style: WS_EX_NOACTIVATE,
+            ..win(601, "DiscordOverlay.exe", "", MONITOR)
+        };
+        assert_eq!(classify_window(&dormant, MONITOR), None);
+        // Dormant-flagged process with sensitive title STILL locks screen (sensitive_title first)
+        let active_pay = VisibleWindowEntry {
+            ex_style: WS_EX_NOACTIVATE,
+            ..win(602, "DiscordOverlay.exe", "Checkout OTP Confirm", MONITOR)
+        };
+        assert_eq!(classify_window(&active_pay, MONITOR), Some(SurfaceSignal::PaymentOverlay));
     }
 }
