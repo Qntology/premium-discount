@@ -23,6 +23,7 @@ premium-discount-eval.workspace = true
 premium-discount-sds.workspace = true
 premium-discount-quant.workspace = true
 premium-discount-schema.workspace = true
+premium-discount-identity.workspace = true
 premium-discount-filter.workspace = true
 premium-discount-manifest.workspace = true
 premium-discount-window.workspace = true

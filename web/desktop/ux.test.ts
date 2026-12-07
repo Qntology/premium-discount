@@ -41,6 +41,14 @@ test('sync badge and stage1 fallback accurately reflect login-free local save vs
 	assert.equal(synced.tone, 'ok')
 	assert.match(synced.text, /클라우드 동기화됨/)
 
+	const consentOff = formatSyncStatusBadge(true, 2, 1, false)
+	assert.equal(consentOff.tone, 'wait')
+	assert.match(consentOff.text, /로컬 전용 보관 2건/)
+
+	const consentOffEmpty = formatSyncStatusBadge(true, 0, 0, false)
+	assert.equal(consentOffEmpty.tone, 'muted')
+	assert.match(consentOffEmpty.text, /로컬 전용 보관/)
+
 	const fb = formatFeedFallback('shop.example', { total: 4, premium: 3, discount: 1 }, false)
 	assert.equal(fb.tone, 'ok')
 	assert.match(fb.text, /추천 3 · 주의 1/)

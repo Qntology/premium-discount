@@ -240,11 +240,14 @@ type NavStateResponseDto = {
 	signed_in: boolean
 	auto_download_enabled: boolean
 	auto_download_blocked: string | null
+	auto_cloud_sync?: boolean
+	allow_public_ghost_fetch?: boolean
 }
 
 let activeCc: string | null = null
 let activeContext: ActiveContextDto | null = null
 let navState: NavStateResponseDto | null = null
+let autoCloudSync = false
 const overviewCache = new Map<string, OverviewSummary>()
 let selectedGuideCourse: { title: string; steps: string[]; tier: string } | null = null
 
@@ -889,6 +892,7 @@ async function refreshNavState(overrideCc?: string) {
 	try {
 		const cc = (overrideCc ?? activeCc ?? ccInput.value.trim()) || undefined
 		navState = await invoke<NavStateResponseDto>('cmd_nav_state', { args: cc ? { cc } : {} })
+		if (typeof navState.auto_cloud_sync === 'boolean') autoCloudSync = navState.auto_cloud_sync
 		if (navState.context) applyActiveContext(navState.context, false)
 		renderNavUi()
 		renderStatus()
@@ -989,15 +993,17 @@ function renderNavUi() {
 	$('miniNavBox').hidden = false
 	$('navSection').hidden = false
 
-	const trackText = ctx.locked || ctx.incognito ? '🔒 보호 중' : ctx.tracking_active ? '● 액션 추적' : modelReady ? '대기' : '모델 대기'
-	const trackTone = ctx.locked || ctx.incognito ? 'wait' : ctx.tracking_active ? 'ok' : modelReady ? 'muted' : 'busy'
+	const trackText = ctx.locked || ctx.incognito ? '🔒 보호 중' : ctx.tracking_active ? '● 액션 추적' : '대기'
+	const trackTone = ctx.locked || ctx.incognito ? 'wait' : ctx.tracking_active ? 'ok' : 'muted'
 	$('miniNavBadge').textContent = trackText
 	;($('miniNavBadge') as HTMLElement).dataset.tone = trackTone
 	$('navTrackBadge').textContent = trackText
 	;($('navTrackBadge') as HTMLElement).dataset.tone = trackTone
 	$('navContextCc').textContent = snap.cc ? `· ${snap.cc}` : ''
 
-	const syncBadge = formatSyncStatusBadge(signedIn, snap.pending_sync_count, snap.synced_count)
+	const syncToggle = document.getElementById('autoCloudSyncToggle') as HTMLInputElement | null
+	if (syncToggle) syncToggle.checked = autoCloudSync
+	const syncBadge = formatSyncStatusBadge(signedIn, snap.pending_sync_count, snap.synced_count, autoCloudSync)
 	$('miniNavSync').textContent = syncBadge.text
 	;($('miniNavSync') as HTMLElement).dataset.tone = syncBadge.tone
 	$('navSyncBanner').textContent = syncBadge.text
@@ -1082,6 +1088,22 @@ $('miniFinishCourse').addEventListener('click', () => void finishCurrentCourse()
 $('miniSyncLogin').addEventListener('click', openLogin)
 $('navLoginSyncBtn').addEventListener('click', openLogin)
 $('navSyncBtn').addEventListener('click', () => void syncNavTrials(false))
+document.getElementById('autoCloudSyncToggle')?.addEventListener('change', (ev) => {
+	const checked = (ev.target as HTMLInputElement).checked
+	autoCloudSync = checked
+	renderNavUi()
+	if (!windowApi()) return
+	void invoke<{ auto_cloud_sync: boolean }>('cmd_sync_settings', { args: { auto_cloud_sync: checked } })
+		.then((res) => {
+			autoCloudSync = res.auto_cloud_sync
+			void refreshNavState()
+			if (autoCloudSync && signedInState) void syncNavTrials(true)
+		})
+		.catch(() => {
+			autoCloudSync = !checked
+			renderNavUi()
+		})
+})
 $('navFinishBtn').addEventListener('click', () => void finishCurrentCourse())
 $('navCpForm').addEventListener('submit', (ev) => {
 	ev.preventDefault()
@@ -1113,7 +1135,7 @@ function renderAccount(info: { state: 'anonymous' | 'signed_in'; address: string
 	walletAddr.hidden = !w.address
 	walletAddr.textContent = w.address
 	walletNote.textContent = w.note
-	if (v.signedIn && !wasSignedIn) {
+	if (v.signedIn && !wasSignedIn && autoCloudSync) {
 		void syncNavTrials(true)
 	}
 	renderNavUi()
@@ -1154,8 +1176,12 @@ async function pollLogin(seq: number) {
 			stopLoginTimers()
 			showLoginPhase('done', { address: st.address })
 			await refreshAccount(false)
-			await syncNavTrials(false)
-			if (modelReady) void refresh({ flush: true }) // 못 보낸 글은 이제 로그인한 계정으로 나간다
+			if (autoCloudSync) {
+				await syncNavTrials(false)
+				if (modelReady) void refresh({ flush: true }) // 동의된 경우에만 자동 동기화
+			} else {
+				await refreshNavState()
+			}
 			window.setTimeout(() => seq === loginSeq && closeLogin(), 1200)
 		} else if (st.state === 'pending') {
 			remainingSec = st.remaining_sec ?? remainingSec
@@ -1491,8 +1517,8 @@ async function boot() {
 	renderChips()
 	setInterval(renderStatus, STATUS_TICK_MS)
 	window.addEventListener('online', () => {
-		if (modelReady) void refresh({ flush: true })
-		void syncNavTrials(true)
+		if (modelReady) void refresh({ flush: autoCloudSync })
+		if (autoCloudSync) void syncNavTrials(true)
 	})
 	wireTauriEvents()
 

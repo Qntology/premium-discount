@@ -166,6 +166,7 @@ fn worker_loop(rx: mpsc::Receiver<ProbeJob>) {
 #[cfg(target_os = "windows")]
 fn probe_win32(uia: &windows::Win32::UI::Accessibility::IUIAutomation, job: &ProbeJob) -> FocusProbeResult {
     use std::ffi::c_void;
+    use std::time::Instant;
     use windows::core::Interface;
     use windows::Win32::Foundation::HWND;
     use windows::Win32::UI::Accessibility::{
@@ -175,65 +176,16 @@ fn probe_win32(uia: &windows::Win32::UI::Accessibility::IUIAutomation, job: &Pro
         UIA_TabItemControlTypeId, UIA_TreeItemControlTypeId, UIA_ValuePatternId,
     };
 
+    const INTERNAL_BUDGET: Duration = Duration::from_millis(160);
+
     if is_incognito_title(&job.title) {
         return FocusProbeResult { incognito: true, ..Default::default() };
     }
 
+    let started = Instant::now();
     let mut out = FocusProbeResult::default();
-    let hwnd = HWND(job.hwnd as *mut c_void);
-    if let Ok(root) = unsafe { uia.ElementFromHandle(hwnd) } {
-        if let Ok(true_cond) = unsafe { uia.CreateTrueCondition() } {
-            if let Ok(all) = unsafe { root.FindAll(TreeScope_Descendants, &true_cond) } {
-                let len = unsafe { all.Length().unwrap_or(0) }.min(96);
-                for i in 0..len {
-                    let Ok(el) = (unsafe { all.GetElement(i) }) else { continue };
-                    let Ok(ct) = (unsafe { el.CurrentControlType() }) else { continue };
 
-                    if job.is_browser && out.browser_url.is_none() && (ct == UIA_DocumentControlTypeId || ct == UIA_EditControlTypeId) {
-                        if let Ok(pat) = unsafe { el.GetCurrentPattern(UIA_ValuePatternId) } {
-                            if let Ok(vp) = pat.cast::<IUIAutomationValuePattern>() {
-                                if let Ok(val) = unsafe { vp.CurrentValue() } {
-                                    let raw = val.to_string();
-                                    let s = raw.trim();
-                                    if s.starts_with("http://")
-                                        || s.starts_with("https://")
-                                        || (ct == UIA_EditControlTypeId && s.contains('.') && !s.contains(' ') && s.len() <= 512)
-                                    {
-                                        out.browser_url = Some(s.to_string());
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    if out.structure_nodes.len() < 24 {
-                        let role = match ct {
-                            x if x == UIA_ButtonControlTypeId => "button",
-                            x if x == UIA_TabItemControlTypeId => "tab",
-                            x if x == UIA_MenuItemControlTypeId => "menuitem",
-                            x if x == UIA_HyperlinkControlTypeId => "link",
-                            x if x == UIA_EditControlTypeId => "edit",
-                            x if x == UIA_DocumentControlTypeId => "document",
-                            _ => "",
-                        };
-                        if !role.is_empty() {
-                            let aid = unsafe { el.CurrentAutomationId().map(|b| b.to_string()).unwrap_or_default() };
-                            out.structure_nodes.push((1, role.into(), aid));
-                        }
-                    }
-                    if job.is_browser && out.browser_url.is_some() && out.structure_nodes.len() >= 12 {
-                        break;
-                    }
-                }
-            }
-        }
-    }
-
-    if out.browser_url.is_none() && job.is_browser {
-        out.browser_url = title_url_hint(&job.title);
-    }
-
-    // Focused element for interactive control checkpoints (skip password inputs!).
+    // 1. Focused element FIRST (O(1) IPC query; skip password inputs) before deep tree traversal.
     if let Ok(focused) = unsafe { uia.GetFocusedElement() } {
         let is_pw = unsafe { focused.CurrentIsPassword().map(|b| b.as_bool()).unwrap_or(false) };
         if !is_pw {
@@ -265,7 +217,85 @@ fn probe_win32(uia: &windows::Win32::UI::Accessibility::IUIAutomation, job: &Pro
         }
     }
 
+    // 2. Bounded shallow tree traversal within 160 ms internal budget.
+    if started.elapsed() < INTERNAL_BUDGET {
+        let hwnd = HWND(job.hwnd as *mut c_void);
+        if let Ok(root) = unsafe { uia.ElementFromHandle(hwnd) } {
+            if let Ok(true_cond) = unsafe { uia.CreateTrueCondition() } {
+                if let Ok(all) = unsafe { root.FindAll(TreeScope_Descendants, &true_cond) } {
+                    let len = unsafe { all.Length().unwrap_or(0) }.min(96);
+                    for i in 0..len {
+                        if started.elapsed() >= INTERNAL_BUDGET {
+                            break;
+                        }
+                        let Ok(el) = (unsafe { all.GetElement(i) }) else { continue };
+                        let Ok(ct) = (unsafe { el.CurrentControlType() }) else { continue };
+
+                        if job.is_browser && out.browser_url.is_none() && (ct == UIA_DocumentControlTypeId || ct == UIA_EditControlTypeId) {
+                            if let Ok(pat) = unsafe { el.GetCurrentPattern(UIA_ValuePatternId) } {
+                                if let Ok(vp) = pat.cast::<IUIAutomationValuePattern>() {
+                                    if let Ok(val) = unsafe { vp.CurrentValue() } {
+                                        let raw = val.to_string();
+                                        let s = raw.trim();
+                                        if s.starts_with("http://")
+                                            || s.starts_with("https://")
+                                            || (ct == UIA_EditControlTypeId && s.contains('.') && !s.contains(' ') && s.len() <= 512)
+                                        {
+                                            out.browser_url = Some(s.to_string());
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        if out.structure_nodes.len() < 24 {
+                            let role = match ct {
+                                x if x == UIA_ButtonControlTypeId => "button",
+                                x if x == UIA_TabItemControlTypeId => "tab",
+                                x if x == UIA_MenuItemControlTypeId => "menuitem",
+                                x if x == UIA_HyperlinkControlTypeId => "link",
+                                x if x == UIA_EditControlTypeId => "edit",
+                                x if x == UIA_DocumentControlTypeId => "document",
+                                _ => "",
+                            };
+                            if !role.is_empty() {
+                                let aid = unsafe { el.CurrentAutomationId().map(|b| b.to_string()).unwrap_or_default() };
+                                out.structure_nodes.push((1, role.into(), aid));
+                            }
+                        }
+                        if job.is_browser && out.browser_url.is_some() && out.structure_nodes.len() >= 12 {
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if out.browser_url.is_none() && job.is_browser {
+        out.browser_url = title_url_hint(&job.title);
+    }
+
     out
+}
+
+#[cfg(any(not(target_os = "windows"), test))]
+pub(crate) fn fallback_structure_and_focus_from_title(
+    title: &str,
+    is_browser: bool,
+    browser_url: Option<&str>,
+) -> (Vec<(u8, String, String)>, Option<String>, Option<String>) {
+    let clean = title.trim();
+    if clean.is_empty() {
+        return (Vec::new(), None, None);
+    }
+    let role = if is_browser || browser_url.is_some() {
+        "document"
+    } else {
+        "window"
+    };
+    let nodes = vec![(1u8, role.to_string(), String::new())];
+    (nodes, Some(role.to_string()), Some(clean.chars().take(80).collect()))
 }
 
 #[cfg(not(target_os = "windows"))]
@@ -277,10 +307,18 @@ fn worker_loop(rx: mpsc::Receiver<ProbeJob>) {
         } else {
             None
         };
+        let (structure_nodes, focused_role, focused_label) = if incognito {
+            (Vec::new(), None, None)
+        } else {
+            fallback_structure_and_focus_from_title(&job.title, job.is_browser, browser_url.as_deref())
+        };
         let _ = job.reply.try_send(FocusProbeResult {
             browser_url,
             incognito,
-            ..Default::default()
+            structure_nodes,
+            focused_role,
+            focused_id: None,
+            focused_label,
         });
     }
 }
@@ -313,5 +351,10 @@ mod tests {
         // Non-existent HWND cleanly falls back without blocking
         let normal = w.probe(0, "notepad.exe", "notes.txt");
         assert!(!normal.incognito);
+
+        let (nodes, role, label) = fallback_structure_and_focus_from_title("Checkout Page", true, Some("https://shop.example/pay"));
+        assert_eq!(nodes.len(), 1);
+        assert_eq!(role.as_deref(), Some("document"));
+        assert_eq!(label.as_deref(), Some("Checkout Page"));
     }
 }

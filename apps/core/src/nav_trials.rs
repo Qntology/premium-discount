@@ -6,9 +6,10 @@
 //! - Anonymous users still get public ghost courses via `GET /nav/trials?app=0x...` and store runs locally.
 //! - Once signed in, pending runs batch-upload to `POST /nav/trials` (up to 10 per request) automatically.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
 
+use premium_discount_identity::{detect_seed_phrase_span, wipe_string};
 use premium_discount_nav::{
     app_hash, checkpoint_id, element_hash, page_hash, region_hash, screen_hash, scrub_name, Checkpoint, Collection, Gesture, GhostSyncState,
     MarkType, PublicCourse, ReduceOptions, Run, StepKind, StepRef, LABEL_SPACE, MAX_COURSES,
@@ -32,6 +33,49 @@ pub const MAX_PENDING_RUNS: usize = 200;
 pub const EPISODE_IDLE_MS: i64 = 300_000;
 /// Cache lifetime for public `GET /nav/trials` ghost courses.
 pub const PUBLIC_CACHE_TTL_MS: i64 = 120_000;
+/// Maturation delay before an in-memory label is flushed to persisted JSON labels.
+pub const LABEL_MATURE_MS: i64 = 5_000;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NavSyncPolicy {
+    pub allow_cloud_upload: bool,
+    pub allow_public_fetch: bool,
+}
+
+impl Default for NavSyncPolicy {
+    fn default() -> Self {
+        Self {
+            allow_cloud_upload: true,
+            allow_public_fetch: true,
+        }
+    }
+}
+
+impl NavSyncPolicy {
+    pub fn local_only() -> Self {
+        Self {
+            allow_cloud_upload: false,
+            allow_public_fetch: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+struct StagedLabel {
+    step_id: String,
+    label: String,
+    recorded_at_ms: i64,
+}
+
+#[derive(Debug, Clone)]
+struct RecentFinishedRun {
+    app: String,
+    cc: String,
+    course: String,
+    finished_at_ms: i64,
+    mark: Option<MarkType>,
+    trace: ActiveTrace,
+}
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PendingTrialRun {
@@ -77,6 +121,8 @@ struct NavTrialPersisted {
     synced_count: u64,
     #[serde(default)]
     last_sync_ms: Option<i64>,
+    #[serde(default)]
+    vectorized_step_ids: BTreeSet<String>,
 }
 
 fn default_version() -> u32 {
@@ -182,6 +228,8 @@ pub struct NavTrialStore {
     persisted: NavTrialPersisted,
     active: BTreeMap<String, ActiveTrace>,
     public_cache: BTreeMap<String, PublicCacheEntry>,
+    staged_labels: VecDeque<StagedLabel>,
+    recent_finished: VecDeque<RecentFinishedRun>,
     last_sync_error: Option<String>,
 }
 
@@ -228,8 +276,156 @@ impl NavTrialStore {
             persisted,
             active: BTreeMap::new(),
             public_cache: BTreeMap::new(),
+            staged_labels: VecDeque::new(),
+            recent_finished: VecDeque::new(),
             last_sync_error: None,
         }
+    }
+
+    /// Moves staged labels older than `LABEL_MATURE_MS` into `persisted.labels`.
+    pub fn promote_matured_labels(&mut self, now_ms: i64) -> usize {
+        let mut promoted = 0;
+        while let Some(front) = self.staged_labels.front() {
+            if now_ms - front.recorded_at_ms < LABEL_MATURE_MS {
+                break;
+            }
+            if let Some(item) = self.staged_labels.pop_front() {
+                self.persisted.labels.insert(item.step_id, item.label);
+                promoted += 1;
+            }
+        }
+        promoted
+    }
+
+    fn promote_labels_for_trace(&mut self, trace: &ActiveTrace) {
+        let trace_step_ids: BTreeSet<String> = trace
+            .checkpoints
+            .iter()
+            .filter_map(|cp| {
+                checkpoint_id(&StepRef {
+                    kind: cp.kind,
+                    hash: cp.hash.clone(),
+                    gesture: cp.gesture,
+                })
+            })
+            .collect();
+        let mut remaining = VecDeque::with_capacity(self.staged_labels.len());
+        while let Some(item) = self.staged_labels.pop_front() {
+            if trace_step_ids.contains(&item.step_id) {
+                self.persisted.labels.insert(item.step_id, item.label);
+            } else {
+                remaining.push_back(item);
+            }
+        }
+        self.staged_labels = remaining;
+    }
+
+    /// Prunes persisted labels and vector markers no longer referenced by any active, local,
+    /// pending, or cloud course.
+    pub fn gc_orphan_labels(&mut self) -> usize {
+        let mut referenced = BTreeSet::new();
+        for trace in self.active.values() {
+            for cp in &trace.checkpoints {
+                if let Some(id) = checkpoint_id(&StepRef {
+                    kind: cp.kind,
+                    hash: cp.hash.clone(),
+                    gesture: cp.gesture,
+                }) {
+                    referenced.insert(id);
+                }
+            }
+        }
+        for courses in self.persisted.collection.apps.values() {
+            for c in courses {
+                for s in &c.steps {
+                    if let Some(id) = checkpoint_id(s) {
+                        referenced.insert(id);
+                    }
+                }
+            }
+        }
+        for pending in &self.persisted.pending_runs {
+            for s in &pending.run.steps {
+                referenced.insert(s.id.clone());
+            }
+        }
+        for staged in &self.staged_labels {
+            referenced.insert(staged.step_id.clone());
+        }
+        let before = self.persisted.labels.len();
+        self.persisted.labels.retain(|id, _| referenced.contains(id));
+        self.persisted.vectorized_step_ids.retain(|id| self.persisted.labels.contains_key(id));
+        before.saturating_sub(self.persisted.labels.len())
+    }
+
+    /// Returns unvectorized `(step_id, label)` pairs from matured persisted labels for background EmbeddingGemma.
+    pub fn claim_unvectorized_labels(&self, limit: usize) -> Vec<(String, String)> {
+        self.persisted
+            .labels
+            .iter()
+            .filter(|(id, _)| !self.persisted.vectorized_step_ids.contains(*id))
+            .take(limit)
+            .map(|(id, label)| (id.clone(), label.clone()))
+            .collect()
+    }
+
+    /// Attaches background-computed 768d vectors to queued runs and marks `step_id`s vectorized.
+    pub fn apply_step_vectors(&mut self, updates: &[(String, Vec<f32>)]) -> Result<usize, AppError> {
+        if updates.is_empty() {
+            return Ok(0);
+        }
+        let mut normalized: BTreeMap<String, Vec<f32>> = BTreeMap::new();
+        for (step_id, raw_vec) in updates {
+            if let Ok(norm) = l2_normalize(raw_vec.clone()) {
+                normalized.insert(step_id.clone(), norm);
+            }
+        }
+        if normalized.is_empty() {
+            return Ok(0);
+        }
+        let mut applied = 0usize;
+        for pending in &mut self.persisted.pending_runs {
+            let mut attached_any = false;
+            for idx in 0..pending.run.steps.len() {
+                let sid = pending.run.steps[idx].id.clone();
+                if let Some(vec) = normalized.get(&sid) {
+                    if pending.run.attach_vectors(idx, &[(GEMMA_NAV_SPACE, vec.as_slice())]).is_ok() {
+                        attached_any = true;
+                    }
+                }
+            }
+            if attached_any {
+                applied += 1;
+            }
+        }
+        for sid in normalized.keys() {
+            self.persisted.vectorized_step_ids.insert(sid.clone());
+        }
+        let _ = applied;
+        self.save()?;
+        Ok(normalized.len())
+    }
+
+    /// Finishes all active traces with `>= 2` checkpoints on app exit and saves atomically.
+    pub fn finish_all_active_on_exit(&mut self, now_ms: i64) -> usize {
+        self.promote_matured_labels(now_ms);
+        let finishable_ccs: Vec<String> = self
+            .active
+            .values()
+            .filter(|t| t.checkpoints.len() >= 2)
+            .map(|t| t.cc.clone())
+            .collect();
+        let mut finished = 0;
+        for cc in finishable_ccs {
+            if self.finish_course(&cc, None, now_ms, None).is_ok() {
+                finished += 1;
+            }
+        }
+        self.gc_orphan_labels();
+        if finished > 0 || !self.staged_labels.is_empty() {
+            let _ = self.save();
+        }
+        finished
     }
 
     pub fn path(&self) -> &Path {
@@ -298,8 +494,18 @@ impl NavTrialStore {
             gesture,
         };
         let step_id = checkpoint_id(&step_ref)?;
-        let label = scrub_local_label(local_label, &format!("{} · {}", kind.name(), &step_id[..8.min(step_id.len())]));
-        self.persisted.labels.insert(step_id.clone(), label);
+        let promoted = self.promote_matured_labels(now_ms);
+        let fallback_label = format!("{} · {}", kind.name(), &step_id[..8.min(step_id.len())]);
+        let label = if detect_seed_phrase_span(local_label).is_some() {
+            fallback_label
+        } else {
+            scrub_local_label(local_label, &fallback_label)
+        };
+        self.staged_labels.push_back(StagedLabel {
+            step_id: step_id.clone(),
+            label,
+            recorded_at_ms: now_ms,
+        });
 
         let public_courses = self
             .public_cache
@@ -348,7 +554,9 @@ impl NavTrialStore {
         }
 
         let count = trace.checkpoints.len();
-        let _ = self.save();
+        if auto_finished_course.is_some() || promoted > 0 {
+            let _ = self.save();
+        }
         Some(NavActionOutcome {
             cc,
             app_hash: app,
@@ -403,6 +611,7 @@ impl NavTrialStore {
         let step_count = run.steps.len();
         let total_ms = run.total_ms;
 
+        self.promote_labels_for_trace(&trace);
         self.persisted.collection.add_with_cap(&run, LOCAL_MAX_COURSES);
         self.persisted.pending_runs.push(PendingTrialRun {
             cc: cc.clone(),
@@ -412,7 +621,19 @@ impl NavTrialStore {
         while self.persisted.pending_runs.len() > MAX_PENDING_RUNS {
             self.persisted.pending_runs.remove(0);
         }
+        self.recent_finished.push_back(RecentFinishedRun {
+            app: app.clone(),
+            cc: cc.clone(),
+            course: course.clone(),
+            finished_at_ms: now_ms,
+            mark,
+            trace,
+        });
+        while self.recent_finished.len() > 32 {
+            self.recent_finished.pop_front();
+        }
         self.active.remove(&app);
+        self.gc_orphan_labels();
         self.save()?;
 
         Ok(FinishCourseResult {
@@ -435,12 +656,30 @@ impl NavTrialStore {
         self.finish_course(&cc, None, now_ms, None).ok()
     }
 
-    /// Zero-Log guarantee: drops checkpoints captured in the last `window_ms` upon privacy lockdown / incognito detection.
-    pub fn purge_recent_on_privacy_lock(&mut self, now_ms: i64, window_ms: i64) {
-        let cutoff = now_ms.saturating_sub(window_ms);
+    /// Zero-Log guarantee: drops checkpoints, staged labels, and suffix-trims recently
+    /// committed courses captured inside `[now_ms - window_ms, now_ms]`.
+    pub fn purge_recent_on_privacy_lock(&mut self, now_ms: i64, window_ms: i64) -> bool {
+        let cutoff = now_ms.saturating_sub(window_ms.max(0));
+        let mut changed = false;
+
+        let mut kept_labels = VecDeque::with_capacity(self.staged_labels.len());
+        while let Some(mut item) = self.staged_labels.pop_front() {
+            if item.recorded_at_ms >= cutoff {
+                wipe_string(&mut item.label);
+                changed = true;
+            } else {
+                kept_labels.push_back(item);
+            }
+        }
+        self.staged_labels = kept_labels;
+
         let mut emptied = Vec::new();
         for (app, trace) in &mut self.active {
+            let before = trace.checkpoints.len();
             trace.checkpoints.retain(|cp| cp.at_ms < cutoff);
+            if trace.checkpoints.len() != before {
+                changed = true;
+            }
             if trace.checkpoints.is_empty() {
                 emptied.push(app.clone());
             }
@@ -448,6 +687,63 @@ impl NavTrialStore {
         for app in emptied {
             self.active.remove(&app);
         }
+
+        let mut kept_recent = VecDeque::with_capacity(self.recent_finished.len());
+        let mut dirty_persisted = false;
+        while let Some(mut recent) = self.recent_finished.pop_front() {
+            if recent.finished_at_ms >= cutoff {
+                dirty_persisted = true;
+                changed = true;
+                let before_pending = self.persisted.pending_runs.len();
+                self.persisted.pending_runs.retain(|p| {
+                    !(p.recorded_at_ms == recent.finished_at_ms && p.run.course == recent.course && p.run.app == recent.app)
+                });
+                let _ = before_pending;
+                if let Some(entries) = self.persisted.collection.apps.get_mut(&recent.app) {
+                    if let Some(pos) = entries.iter().position(|e| e.course == recent.course) {
+                        if entries[pos].runs <= 1 {
+                            entries.remove(pos);
+                        } else {
+                            entries[pos].runs -= 1;
+                            match recent.mark {
+                                Some(MarkType::Premium) => entries[pos].premium = entries[pos].premium.saturating_sub(1),
+                                Some(MarkType::Discount) => entries[pos].discount = entries[pos].discount.saturating_sub(1),
+                                None => {}
+                            }
+                        }
+                    }
+                    if entries.is_empty() {
+                        self.persisted.collection.apps.remove(&recent.app);
+                    }
+                }
+                // If at least 2 checkpoints predate `cutoff`, preserve the safe suffix-trimmed prefix.
+                recent.trace.checkpoints.retain(|cp| cp.at_ms < cutoff);
+                if recent.trace.checkpoints.len() >= 2 {
+                    let opts = ReduceOptions {
+                        frozen_spans: &recent.trace.frozen_spans,
+                        ..ReduceOptions::default()
+                    };
+                    if let Ok(mut trimmed_run) = Run::from_checkpoints_with(&recent.app, &recent.trace.checkpoints, recent.mark, &opts) {
+                        trimmed_run.ghost = recent.trace.tracked_ghost.clone();
+                        self.persisted.collection.add_with_cap(&trimmed_run, LOCAL_MAX_COURSES);
+                        self.persisted.pending_runs.push(PendingTrialRun {
+                            cc: recent.cc.clone(),
+                            run: trimmed_run,
+                            recorded_at_ms: recent.trace.checkpoints.last().map_or(cutoff, |c| c.at_ms),
+                        });
+                    }
+                }
+            } else {
+                kept_recent.push_back(recent);
+            }
+        }
+        self.recent_finished = kept_recent;
+
+        let gc_removed = self.gc_orphan_labels();
+        if dirty_persisted || gc_removed > 0 {
+            let _ = self.save();
+        }
+        changed
     }
 
     pub fn pin_course(&mut self, cc_raw: &str, course: &str, pinned: bool) -> Result<bool, AppError> {
@@ -503,6 +799,13 @@ impl NavTrialStore {
             .labels
             .get(&id)
             .cloned()
+            .or_else(|| {
+                self.staged_labels
+                    .iter()
+                    .rev()
+                    .find(|s| s.step_id == id)
+                    .map(|s| s.label.clone())
+            })
             .unwrap_or_else(|| format!("{} · {}", step.kind.name(), &id[..8.min(id.len())]))
     }
 
@@ -652,16 +955,27 @@ impl NavTrialStore {
     }
 }
 
-/// Synchronizes public courses (`GET /nav/trials`, no login required) and pending local runs
-/// (`POST /nav/trials`, uploads automatically whenever session is signed in) without holding
-/// `std::sync::MutexGuard` across `.await`.
+/// Synchronizes public courses (`GET /nav/trials`) and pending local runs (`POST /nav/trials`)
+/// under [`NavSyncPolicy::default()`].
 pub async fn sync_nav_trials_store<B: EvalBackend + ?Sized>(
     store: &std::sync::Mutex<NavTrialStore>,
     backend: &B,
     active_cc: Option<&str>,
     now_ms: i64,
 ) -> NavSyncReport {
+    sync_nav_trials_store_with_policy(store, backend, active_cc, now_ms, NavSyncPolicy::default()).await
+}
+
+/// Synchronizes navigation trials while enforcing explicit cloud-upload and public ghost-fetch policy.
+pub async fn sync_nav_trials_store_with_policy<B: EvalBackend + ?Sized>(
+    store: &std::sync::Mutex<NavTrialStore>,
+    backend: &B,
+    active_cc: Option<&str>,
+    now_ms: i64,
+    policy: NavSyncPolicy,
+) -> NavSyncReport {
     let mut report = NavSyncReport::default();
+    let signed_in = !backend.session().is_anonymous();
 
     let mut apps_to_refresh: Vec<String> = Vec::new();
     if let Some(cc) = active_cc.and_then(canonical_cc_key) {
@@ -670,8 +984,8 @@ pub async fn sync_nav_trials_store<B: EvalBackend + ?Sized>(
         }
     }
 
-    // 1. Upload queued runs when signed in (batches of <= MAX_COURSES = 10 per worker limit).
-    if !backend.session().is_anonymous() {
+    // 1. Upload queued runs ONLY when explicitly permitted by policy AND signed in.
+    if policy.allow_cloud_upload && signed_in {
         loop {
             let batch: Vec<(usize, Run)> = {
                 let guard = store.lock().unwrap_or_else(|e| e.into_inner());
@@ -752,28 +1066,31 @@ pub async fn sync_nav_trials_store<B: EvalBackend + ?Sized>(
         }
     }
 
-    // 2. Fetch GET /nav/trials?app=... (works for anonymous users too — returns public courses).
-    for app in apps_to_refresh {
-        match backend.nav_trials_get(&app).await {
-            Ok(resp) => {
-                report.fetched_public += resp.others.len();
-                let mut guard = store.lock().unwrap_or_else(|e| e.into_inner());
-                guard.apply_remote_get(&app, resp, now_ms);
-                guard.last_sync_error = None;
-                if !backend.session().is_anonymous() {
-                    guard.persisted.last_sync_ms = Some(now_ms);
+    // 2. Fetch GET /nav/trials?app=... when public ghost fetch OR consented signed-in sync is enabled.
+    let allow_get = policy.allow_public_fetch || (signed_in && policy.allow_cloud_upload);
+    if allow_get {
+        for app in apps_to_refresh {
+            match backend.nav_trials_get(&app).await {
+                Ok(resp) => {
+                    report.fetched_public += resp.others.len();
+                    let mut guard = store.lock().unwrap_or_else(|e| e.into_inner());
+                    guard.apply_remote_get(&app, resp, now_ms);
+                    guard.last_sync_error = None;
+                    if signed_in {
+                        guard.persisted.last_sync_ms = Some(now_ms);
+                    }
+                    let _ = guard.save();
                 }
-                let _ = guard.save();
-            }
-            Err(AppError::Offline(msg)) => {
-                report.offline = true;
-                if report.error.is_none() {
-                    report.error = Some(msg);
+                Err(AppError::Offline(msg)) => {
+                    report.offline = true;
+                    if report.error.is_none() {
+                        report.error = Some(msg);
+                    }
                 }
-            }
-            Err(e) => {
-                if report.error.is_none() {
-                    report.error = Some(e.to_string());
+                Err(e) => {
+                    if report.error.is_none() {
+                        report.error = Some(e.to_string());
+                    }
                 }
             }
         }
@@ -923,9 +1240,71 @@ mod tests {
         let t0 = 1_780_000_000_000i64;
         s.record_action("chrome.exe", StepKind::Page, "https://bank.example/a", "a", None, false, t0, &[]);
         s.record_action("chrome.exe", StepKind::Page, "https://bank.example/b", "b", None, false, t0 + 10_000, &[]);
-        s.purge_recent_on_privacy_lock(t0 + 12_000, 5_000);
+        assert!(s.purge_recent_on_privacy_lock(t0 + 12_000, 5_000));
         let snap = s.snapshot("chrome.exe", t0 + 12_000);
         assert_eq!(snap.active_checkpoints.len(), 1, "last 5s purged, older preserved");
+        // Label "b" recorded inside the 5s window was staged in memory only and wiped.
+        assert!(!s.persisted.labels.values().any(|l| l == "b"));
+        // Label "a" recorded >= 5s before t0 + 10_000 matured when action b arrived!
+        assert!(s.persisted.labels.values().any(|l| l == "a"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn exit_flush_and_orphan_gc_and_retro_course_purge() {
+        let path = temp_store_path("exit-gc");
+        let dir = path.parent().unwrap().to_path_buf();
+        let mut s = NavTrialStore::open(&path);
+        let t0 = 1_780_000_000_000i64;
+        s.record_action("app.example", StepKind::Page, "https://app.example/home", "첫단계", None, false, t0, &[]);
+        s.record_action("app.example", StepKind::Page, "https://app.example/cart", "둘째단계", None, true, t0 + 2_000, &[]);
+        // Finish on exit commits >= 2 checkpoint course atomically.
+        assert_eq!(s.finish_all_active_on_exit(t0 + 2_500), 1);
+        assert_eq!(s.pending_count(), 1);
+        // Retroactive privacy lock inside 5s window evicts recently finished course (< 2 safe prefix cps).
+        assert!(s.purge_recent_on_privacy_lock(t0 + 3_000, 5_000));
+        assert_eq!(s.pending_count(), 0);
+        assert_eq!(s.snapshot("app.example", t0 + 3_000).local_courses.len(), 0);
+        assert!(s.persisted.labels.is_empty(), "orphan labels removed after course eviction");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn consent_policy_blocks_upload_until_enabled() {
+        let path = temp_store_path("policy");
+        let dir = path.parent().unwrap().to_path_buf();
+        let store = Arc::new(std::sync::Mutex::new(NavTrialStore::open(&path)));
+        let backend = Arc::new(MockNavServer::new());
+        backend.set_session(Session { hash: "ab".repeat(20), token: "cd".repeat(32) });
+        let t0 = 1_780_000_000_000i64;
+        {
+            let mut s = store.lock().unwrap();
+            s.record_action("shop.example", StepKind::Page, "https://shop.example/", "홈", None, false, t0, &[]);
+            s.record_action("shop.example", StepKind::Page, "https://shop.example/pay", "결제", None, true, t0 + 1_500, &[]);
+            s.finish_course("shop.example", None, t0 + 2_000, None).unwrap();
+        }
+        let blocked = sync_nav_trials_store_with_policy(
+            &store,
+            backend.as_ref(),
+            Some("shop.example"),
+            t0 + 3_000,
+            NavSyncPolicy::local_only(),
+        )
+        .await;
+        assert_eq!(blocked.uploaded, 0);
+        assert!(backend.uploaded.lock().unwrap().is_empty());
+        assert_eq!(blocked.remaining_pending, 1);
+
+        let allowed = sync_nav_trials_store_with_policy(
+            &store,
+            backend.as_ref(),
+            Some("shop.example"),
+            t0 + 4_000,
+            NavSyncPolicy::default(),
+        )
+        .await;
+        assert_eq!(allowed.uploaded, 1);
+        assert_eq!(allowed.remaining_pending, 0);
         let _ = std::fs::remove_dir_all(dir);
     }
 }

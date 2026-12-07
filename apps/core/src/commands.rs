@@ -19,22 +19,28 @@
 //!
 //! 읽기 명령(캐시 동기화, 검색)은 서로 막지 않는다. 저장과 전송은 보관함을 독점한다.
 
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
 use serde_json::Value;
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt};
-use tokio::sync::{Mutex, RwLock};
+use tokio::sync::{Mutex, Notify, RwLock};
 
-use crate::api::{EvalBackend, SearchResponse, Session};
+use crate::api::{text_hash, EvalBackend, SearchResponse, Session};
 use crate::embedding::Embedder;
 use crate::error::AppError;
 use crate::filter::ProfanityFilter;
+pub use crate::items_draft::{EnqueueItemDraftArgs, EnqueueItemDraftResult};
 use crate::local::LocalMatch;
-use crate::outbox::Outbox;
-use crate::pipeline::{Evaluator, MergedSearch, SearchOptions, SubmitInput, SubmitOutcome};
-use crate::queue::RejectedItem;
+use crate::nav_trials::{sync_nav_trials_store_with_policy, NavSyncPolicy};
+use crate::outbox::{Outbox, MAINTAIN_EVERY_MS};
+use crate::pipeline::{outcome_from_response_pub, outcome_from_row_pub, Evaluator, MergedSearch, SearchOptions, SubmitInput, SubmitOutcome};
+use crate::queue::{now_ms, run_flush_snapshot, run_sync_snapshot, RejectedItem};
 use crate::session::{SavedSession, SessionStore};
+use crate::staging::StagingJournal;
+use crate::votes::VoteStore;
 
 // 명령의 인자 · 결과 · 오류 타입은 공용 crate(`crates/premium-discount-schema` 의 `contract`)에 있다. premium-discount-mcp
 // 와 raon-zena 가 같은 정의를 쓴다. 앱 안의 타입에 기대는 결과(`VerdictsResult`, `AppStatus`)만 여기에 남는다.
@@ -328,10 +334,52 @@ impl From<AppError> for CommandError {
 
 // ---- 명령 계층 ----
 
+/// 클라우드 자동 업로드 및 공개 코스 수신 동의 정책.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CloudSyncPolicy {
+    pub auto_cloud_sync: bool,
+    pub allow_public_ghost_fetch: bool,
+    /// Desktop 0 ms 스테이징 모드 여부 (`true` 면 평가 제출 시 즉시 저널에 넣고 백그라운드 워커가 벡터화).
+    pub stage_before_embed: bool,
+}
+
+impl Default for CloudSyncPolicy {
+    fn default() -> Self {
+        Self {
+            auto_cloud_sync: true,
+            allow_public_ghost_fetch: true,
+            stage_before_embed: false,
+        }
+    }
+}
+
+/// 대화형 검색 중 백그라운드 벡터화 워커를 양보시키는 RAII 가드 (`CR-05` <= 600 ms).
+pub struct InteractiveHoldGuard {
+    counter: Arc<AtomicUsize>,
+}
+
+impl InteractiveHoldGuard {
+    pub fn enter(counter: &Arc<AtomicUsize>) -> Self {
+        counter.fetch_add(1, Ordering::AcqRel);
+        Self { counter: Arc::clone(counter) }
+    }
+}
+
+impl Drop for InteractiveHoldGuard {
+    fn drop(&mut self) {
+        self.counter.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
 /// 평가 파이프라인과 로컬 보관함을 함께 들고 있는 앱 코어
 pub struct AppCore<B, E, F> {
     evaluator: Evaluator<B, E, F>,
     outbox: RwLock<Outbox>,
+    flush_gate: Mutex<()>,
+    sync_policy: Arc<std::sync::RwLock<CloudSyncPolicy>>,
+    interactive_hold: Arc<AtomicUsize>,
+    privacy_epoch: Arc<AtomicU64>,
+    vectorize_notify: Arc<Notify>,
     store: Option<SessionStore>,
     login_ttl: Duration,
     pending: Mutex<Option<PendingLogin>>,
@@ -348,6 +396,11 @@ impl<B: EvalBackend, E: Embedder, F: ProfanityFilter> AppCore<B, E, F> {
         Self {
             evaluator,
             outbox: RwLock::new(outbox),
+            flush_gate: Mutex::new(()),
+            sync_policy: Arc::new(std::sync::RwLock::new(CloudSyncPolicy::default())),
+            interactive_hold: Arc::new(AtomicUsize::new(0)),
+            privacy_epoch: Arc::new(AtomicU64::new(0)),
+            vectorize_notify: Arc::new(Notify::new()),
             store: None,
             login_ttl: LOGIN_TTL,
             pending: Mutex::new(None),
@@ -356,6 +409,51 @@ impl<B: EvalBackend, E: Embedder, F: ProfanityFilter> AppCore<B, E, F> {
             analytic: None,
             nav_trials: None,
         }
+    }
+
+    pub fn with_sync_policy(mut self, policy: Arc<std::sync::RwLock<CloudSyncPolicy>>) -> Self {
+        self.sync_policy = policy;
+        self
+    }
+
+    pub fn with_runtime_handles(
+        mut self,
+        interactive_hold: Arc<AtomicUsize>,
+        privacy_epoch: Arc<AtomicU64>,
+        vectorize_notify: Arc<Notify>,
+    ) -> Self {
+        self.interactive_hold = interactive_hold;
+        self.privacy_epoch = privacy_epoch;
+        self.vectorize_notify = vectorize_notify;
+        self
+    }
+
+    pub fn outbox_lock(&self) -> &RwLock<Outbox> {
+        &self.outbox
+    }
+
+    pub fn evaluator(&self) -> &Evaluator<B, E, F> {
+        &self.evaluator
+    }
+
+    pub fn sync_policy(&self) -> &Arc<std::sync::RwLock<CloudSyncPolicy>> {
+        &self.sync_policy
+    }
+
+    pub fn interactive_hold(&self) -> &Arc<AtomicUsize> {
+        &self.interactive_hold
+    }
+
+    pub fn privacy_epoch(&self) -> &Arc<AtomicU64> {
+        &self.privacy_epoch
+    }
+
+    pub fn vectorize_notify(&self) -> &Arc<Notify> {
+        &self.vectorize_notify
+    }
+
+    pub async fn staging(&self) -> Arc<std::sync::Mutex<StagingJournal>> {
+        Arc::clone(self.outbox.read().await.staging())
     }
 
     /// 로컬 체크포인트 · 코스 저장소를 연결한다 (로그인 완료 및 아웃박스 동기화 시 자동 클라우드 업로드)
@@ -423,22 +521,25 @@ impl<B: EvalBackend, E: Embedder, F: ProfanityFilter> AppCore<B, E, F> {
 
     /// 웹 행동 분석: 자연어 질의 리포트 (기간 재계산 · 퍼널 · 병목 · 선택 대조 · 요약글 검색)
     pub async fn cmd_analytic_report(&self, args: AnalyticReportArgs) -> Result<crate::analytic::AnalyticReport, CommandError> {
+        let _hold = InteractiveHoldGuard::enter(&self.interactive_hold);
         let store = self.analytic_store()?;
         let host = Self::analytic_host(&args.host)?;
         let query = crate::analytic::parse_query(&args.query, args.lang.as_deref().unwrap_or("ko"), crate::analytic::now_ms());
         let range = query.range.as_ref().map(|r| (r.start_ms, r.end_ms));
-        let events = store.events(&host, range).await?;
         let top_k = args.top_k.unwrap_or(5).min(50) as usize;
         let prompted = crate::embeddinggemma::with_prompt(crate::embeddinggemma::Role::Query, &args.query);
         // 퍼널 · 병목 · 선택 대조(Track 1)는 모델 없이 계산된다. 임베딩이 안 되면 요약글 검색만 비우고 리포트는 낸다 (WA-11)
-        let matches = match self.evaluator.embedder().embed(&prompted).and_then(crate::embedding::l2_normalize) {
-            Ok(vector) => store.search(&vector, top_k, &host, range).await?,
+        match self.evaluator.embedder().embed(&prompted).and_then(crate::embedding::l2_normalize) {
+            Ok(vector) => {
+                let events = store.events(&host, range).await?;
+                let matches = store.search(&vector, top_k, &host, range).await?;
+                Ok(crate::analytic::build_report(&host, query, &events, matches))
+            }
             Err(e) => {
                 eprintln!("analytic report without summary search: {e}");
-                Vec::new()
+                Ok(crate::analytic::run_analytic_report_without_embedder(store, &host, &args.query, args.lang.as_deref().unwrap_or("ko"), crate::analytic::now_ms()).await?)
             }
-        };
-        Ok(crate::analytic::build_report(&host, query, &events, matches))
+        }
     }
 
     /// 웹 행동 분석: 사건 지우기. 묘비를 남겨 다시 받지 않는다. 사건 id 목록과 사이트의 시각 컷오프(`host` + `before_ms`,
@@ -494,9 +595,113 @@ impl<B: EvalBackend, E: Embedder, F: ProfanityFilter> AppCore<B, E, F> {
     }
 
     pub async fn cmd_submit_evaluation(&self, args: SubmitArgs) -> Result<SubmitResult, CommandError> {
-        let mut outbox = self.outbox.write().await;
-        let outcome = self.evaluator.submit_outbox(args.into(), &mut outbox).await?;
-        Ok(outcome.into())
+        let input: SubmitInput = args.into();
+        let Some(checked) = self.evaluator.check_and_filter(&input)? else {
+            return Ok(SubmitOutcome::Blocked.into());
+        };
+        let staging_arc = {
+            let outbox = self.outbox.read().await;
+            if let Some(row) = outbox.get(&checked.request_id).await? {
+                return Ok(outcome_from_row_pub(row)?.into());
+            }
+            Arc::clone(outbox.staging())
+        };
+        let policy = *self.sync_policy.read().unwrap_or_else(|p| p.into_inner());
+        if policy.stage_before_embed || !policy.auto_cloud_sync {
+            let entry = {
+                let mut guard = staging_arc.lock().unwrap_or_else(|p| p.into_inner());
+                guard.enqueue_evaluation(
+                    checked.request_id,
+                    checked.cc,
+                    checked.text,
+                    checked.text_hash,
+                    checked.from,
+                    checked.to,
+                    checked.bcc,
+                    checked.parent,
+                    now_ms(),
+                )?
+            };
+            self.vectorize_notify.notify_one();
+            return Ok(SubmitOutcome::Queued { local_id: entry.local_id }.into());
+        }
+
+        // 동기 CLI/MCP 경로: 임베딩과 네트워크 HTTP 전송 모두 outbox 락 밖에서 실행한다.
+        let embedded = {
+            let _hold = InteractiveHoldGuard::enter(&self.interactive_hold);
+            self.evaluator.embed_checked_standalone(checked.clone())
+        };
+        let (req, parent) = match embedded {
+            Ok(pair) => pair,
+            Err(AppError::Embed(_)) => {
+                let entry = {
+                    let mut guard = staging_arc.lock().unwrap_or_else(|p| p.into_inner());
+                    guard.enqueue_evaluation(
+                        checked.request_id,
+                        checked.cc,
+                        checked.text,
+                        checked.text_hash,
+                        checked.from,
+                        checked.to,
+                        checked.bcc,
+                        checked.parent,
+                        now_ms(),
+                    )?
+                };
+                self.vectorize_notify.notify_one();
+                return Ok(SubmitOutcome::Queued { local_id: entry.local_id }.into());
+            }
+            Err(e) => return Err(e.into()),
+        };
+
+        let local_id = self.outbox.write().await.enqueue(req, parent).await?;
+        let _gate = self.flush_gate.lock().await;
+        let flush_snap = self.outbox.read().await.flush_snapshot();
+        let net = run_flush_snapshot(flush_snap, self.evaluator.backend()).await;
+        let report = self.outbox.write().await.apply_flush_outcome(net).await;
+        if let Some(sent) = report.sent.into_iter().find(|s| s.local_id == local_id) {
+            return Ok(outcome_from_response_pub(sent.response)?.into());
+        }
+        if let Some(rejected) = report.rejected.into_iter().find(|r| r.local_id == local_id) {
+            return Err(CommandError::new("rejected", rejected.reason));
+        }
+        Ok(SubmitOutcome::Queued { local_id }.into())
+    }
+
+    /// 0 ms 비동기 아이템 초안 대기열 등록 (백그라운드 Phase A Qwen3.5 + Phase B EmbeddingGemma 처리).
+    pub async fn cmd_enqueue_item_draft(&self, args: EnqueueItemDraftArgs) -> Result<EnqueueItemDraftResult, CommandError> {
+        let trimmed = args.text.trim();
+        if trimmed.is_empty() {
+            return Err(CommandError::new("invalid_input", "페이지 글이 비었습니다"));
+        }
+        let hash = text_hash(trimmed);
+        let req_id = format!("draft-{}", &hash[..24.min(hash.len())]);
+        let staging_arc = self.staging().await;
+        let result = {
+            let mut guard = staging_arc.lock().unwrap_or_else(|p| p.into_inner());
+            if let Some(done) = guard.completed_draft(&req_id).cloned() {
+                EnqueueItemDraftResult {
+                    request_id: done.request_id,
+                    local_id: done.local_id,
+                    status: "completed",
+                    draft: Some(done.draft),
+                }
+            } else {
+                let entry = guard.enqueue_item_draft(req_id, trimmed.to_string(), hash, args.link, now_ms())?;
+                EnqueueItemDraftResult {
+                    request_id: entry.request_id,
+                    local_id: entry.local_id,
+                    status: match entry.state {
+                        crate::staging::StagedJournalState::PendingDraftLlm => "pending_draft_llm",
+                        crate::staging::StagedJournalState::PendingVectorize => "pending_vectorize",
+                        _ => "queued",
+                    },
+                    draft: None,
+                }
+            }
+        };
+        self.vectorize_notify.notify_one();
+        Ok(result)
     }
 
     /// `since` 이후 바뀐 행을 화면 캐시 형태로 돌려준다. 화면은 이 행을 그대로 `bulkPut`한다 (`web/desktop/localdb.ts`의 `syncFromRust`)
@@ -505,6 +710,7 @@ impl<B: EvalBackend, E: Embedder, F: ProfanityFilter> AppCore<B, E, F> {
     }
 
     pub async fn cmd_search_local(&self, args: SearchLocalArgs) -> Result<Vec<LocalMatchDto>, CommandError> {
+        let _hold = InteractiveHoldGuard::enter(&self.interactive_hold);
         let outbox = self.outbox.read().await;
         let cc = blank_to_none(args.cc);
         let found = self.evaluator.search_local(&args.query, args.top_k, cc.as_deref(), &outbox).await?;
@@ -512,6 +718,7 @@ impl<B: EvalBackend, E: Embedder, F: ProfanityFilter> AppCore<B, E, F> {
     }
 
     pub async fn cmd_search_remote(&self, args: SearchArgs) -> Result<SearchResponse, CommandError> {
+        let _hold = InteractiveHoldGuard::enter(&self.interactive_hold);
         let mut found = self.evaluator.search(&args.query, search_options(&args)).await?;
         let ids: Vec<String> = found.matches.iter().map(|m| m.id.clone()).collect();
         let mine = self.outbox.read().await.votes().my_votes(&ids).await?;
@@ -522,6 +729,7 @@ impl<B: EvalBackend, E: Embedder, F: ProfanityFilter> AppCore<B, E, F> {
     }
 
     pub async fn cmd_search_merged(&self, args: SearchArgs) -> Result<MergedSearch, CommandError> {
+        let _hold = InteractiveHoldGuard::enter(&self.interactive_hold);
         let outbox = self.outbox.read().await;
         let mut found = self.evaluator.search_merged(&args.query, search_options(&args), &outbox).await?;
         let ids: Vec<String> = found.matches.iter().filter_map(|m| m.id.clone()).collect();
@@ -627,25 +835,101 @@ impl<B: EvalBackend, E: Embedder, F: ProfanityFilter> AppCore<B, E, F> {
     }
 
     pub async fn cmd_flush_outbox(&self) -> Result<FlushSummary, CommandError> {
-        let mut outbox = self.outbox.write().await;
-        let flushed = self.evaluator.flush_outbox(&mut outbox).await;
-        let synced = self.evaluator.sync_outbox_status(&mut outbox).await;
-        let voted = outbox.votes().flush(self.evaluator.backend()).await;
-        let auth_required = flushed.auth_required || synced.auth_required || voted.auth_required;
-        let retry_after_ms = [flushed.retry_after_ms, synced.retry_after_ms, voted.retry_after_ms].into_iter().flatten().max();
-        // 보낼 것도 확인할 것도 없으면(유휴) 30분에 한 번 작은 파일을 합친다 (E-17: 오래 켜 둔 앱의 조각 파일)
-        if flushed.remaining == 0 && synced.still_pending == 0 && voted.remaining == 0 {
-            if let Some(Err(e)) = outbox.maintain_if_due(crate::queue::now_ms(), crate::outbox::MAINTAIN_EVERY_MS).await {
+        let policy = *self.sync_policy.read().unwrap_or_else(|p| p.into_inner());
+        self.cmd_flush_outbox_with_consent(policy.auto_cloud_sync).await
+    }
+
+    /// 분할 락(`outbox.read` -> 락 해제 후 HTTP 전송 -> 짧은 `outbox.write`)으로 아웃박스를 동기화한다.
+    pub async fn cmd_flush_outbox_with_consent(&self, allow_upload: bool) -> Result<FlushSummary, CommandError> {
+        let _gate = self.flush_gate.lock().await;
+        let policy = *self.sync_policy.read().unwrap_or_else(|p| p.into_inner());
+        if !allow_upload {
+            let (remaining, still_pending, votes_remaining) = {
+                let mut ob = self.outbox.write().await;
+                let worker_idle = !ob.staging().lock().unwrap_or_else(|p| p.into_inner()).has_pending_work();
+                if let Some(Err(e)) = ob.maintain_if_needed(now_ms(), MAINTAIN_EVERY_MS, worker_idle).await {
+                    eprintln!("outbox maintain: {e}");
+                }
+                let vr = ob.votes().queued_count().await.unwrap_or(0);
+                (ob.queued(), ob.awaiting_result(), vr)
+            };
+            if let Some(nav_store) = &self.nav_trials {
+                let _ = sync_nav_trials_store_with_policy(
+                    nav_store.as_ref(),
+                    self.evaluator.backend(),
+                    None,
+                    now_ms(),
+                    NavSyncPolicy {
+                        allow_cloud_upload: false,
+                        allow_public_fetch: policy.allow_public_ghost_fetch,
+                    },
+                )
+                .await;
+            }
+            return Ok(FlushSummary {
+                auth_required: false,
+                retry_after_ms: None,
+                sent: 0,
+                rejected: Vec::new(),
+                remaining,
+                stopped: None,
+                stored: 0,
+                sync_rejected: Vec::new(),
+                missing: 0,
+                still_pending,
+                sync_stopped: None,
+                persist_error: None,
+                votes_sent: 0,
+                votes_remaining,
+                votes_rejected: Vec::new(),
+                votes_stopped: None,
+            });
+        }
+
+        // Phase 1: 짧은 read lock 으로 스냅샷만 복제하고 락을 즉시 푼다.
+        let (flush_snap, sync_snap, queued_votes) = {
+            let mut ob = self.outbox.write().await;
+            let _ = ob.promote_local_only_to_queued().await;
+            let flush_snap = ob.flush_snapshot();
+            let sync_snap = ob.sync_snapshot();
+            let qv = ob.votes().queued().await?;
+            (flush_snap, sync_snap, qv)
+        };
+
+        // Phase 2: 락 0개 상태에서 네트워크 HTTP I/O 실행.
+        let flush_net = run_flush_snapshot(flush_snap, self.evaluator.backend()).await;
+        let sync_net = run_sync_snapshot(sync_snap, self.evaluator.backend()).await;
+        let (mut voted, dirty_votes) = VoteStore::execute_flush_network(queued_votes, self.evaluator.backend()).await;
+
+        // Phase 3: 짧은 write lock 으로 결과 delta + LanceDB 기록 + 유휴 압축.
+        let (flushed, synced) = {
+            let mut ob = self.outbox.write().await;
+            let flushed = ob.apply_flush_outcome(flush_net).await;
+            let synced = ob.apply_sync_outcome(sync_net).await;
+            ob.votes().apply_flush_outcome(&dirty_votes, &mut voted).await;
+            let worker_idle = !ob.staging().lock().unwrap_or_else(|p| p.into_inner()).has_pending_work();
+            if let Some(Err(e)) = ob.maintain_if_needed(now_ms(), MAINTAIN_EVERY_MS, worker_idle).await {
                 eprintln!("outbox maintain: {e}");
             }
-        }
-        drop(outbox);
+            (flushed, synced)
+        };
+
+        let auth_required = flushed.auth_required || synced.auth_required || voted.auth_required;
+        let retry_after_ms = [flushed.retry_after_ms, synced.retry_after_ms, voted.retry_after_ms]
+            .into_iter()
+            .flatten()
+            .max();
+
         if let Some(nav_store) = &self.nav_trials {
-            let _ = crate::nav_trials::sync_nav_trials_store(
+            let _ = sync_nav_trials_store_with_policy(
                 nav_store.as_ref(),
                 self.evaluator.backend(),
                 None,
-                crate::queue::now_ms(),
+                now_ms(),
+                NavSyncPolicy {
+                    allow_cloud_upload: true,
+                    allow_public_fetch: policy.allow_public_ghost_fetch,
+                },
             )
             .await;
         }
@@ -741,14 +1025,21 @@ impl<B: EvalBackend, E: Embedder, F: ProfanityFilter> AppCore<B, E, F> {
                 account.warning = None;
                 drop(account);
                 *pending = None;
+                let policy = *self.sync_policy.read().unwrap_or_else(|p| p.into_inner());
                 if let Some(nav_store) = &self.nav_trials {
-                    let _ = crate::nav_trials::sync_nav_trials_store(
-                        nav_store.as_ref(),
-                        self.evaluator.backend(),
-                        None,
-                        crate::queue::now_ms(),
-                    )
-                    .await;
+                    if policy.auto_cloud_sync || policy.allow_public_ghost_fetch {
+                        let _ = sync_nav_trials_store_with_policy(
+                            nav_store.as_ref(),
+                            self.evaluator.backend(),
+                            None,
+                            now_ms(),
+                            NavSyncPolicy {
+                                allow_cloud_upload: policy.auto_cloud_sync,
+                                allow_public_fetch: policy.allow_public_ghost_fetch,
+                            },
+                        )
+                        .await;
+                    }
                 }
                 Ok(status("signed_in", address, None, warning))
             }
@@ -784,6 +1075,7 @@ impl<B: EvalBackend, E: Embedder, F: ProfanityFilter> AppCore<B, E, F> {
     pub async fn dispatch(&self, cmd: &str, args: Value) -> Result<Value, CommandError> {
         match cmd {
             "cmd_submit_evaluation" => out(self.cmd_submit_evaluation(parse(args)?).await?),
+            "cmd_enqueue_item_draft" => out(self.cmd_enqueue_item_draft(parse(args)?).await?),
             "cmd_sync_cache" => out(self.cmd_sync_cache(parse(args)?).await?),
             "cmd_search_local" => out(self.cmd_search_local(parse(args)?).await?),
             "cmd_search_remote" => out(self.cmd_search_remote(parse(args)?).await?),
@@ -1714,5 +2006,91 @@ mod tests {
         assert_eq!(failed["data_dir"], "/d", "경로는 같은 자리에 나란히 있다 (flatten)");
         let err = CommandError::new("not_ready", "x");
         assert_eq!(err.kind, "not_ready");
+    }
+
+    #[tokio::test]
+    async fn slow_network_flush_does_not_block_concurrent_cache_readers_and_draft_enqueue_is_instant() {
+        use tokio::sync::Notify;
+
+        struct BlockingBackend {
+            entered_save: Arc<Notify>,
+            release_save: Arc<Notify>,
+            inner: FakeServer,
+        }
+
+        #[async_trait]
+        impl EvalBackend for BlockingBackend {
+            async fn save(&self, req: &SaveRequest) -> Result<SaveResponse, AppError> {
+                self.entered_save.notify_one();
+                self.release_save.notified().await;
+                self.inner.save(req).await
+            }
+            async fn search(&self, req: &SearchRequest) -> Result<SearchResponse, AppError> {
+                self.inner.search(req).await
+            }
+            async fn status(&self, id: &str) -> Result<StatusResponse, AppError> {
+                self.inner.status(id).await
+            }
+        }
+
+        let dir = temp_dir("commands-split-lock");
+        let entered = Arc::new(Notify::new());
+        let release = Arc::new(Notify::new());
+        let backend = Arc::new(BlockingBackend {
+            entered_save: entered.clone(),
+            release_save: release.clone(),
+            inner: FakeServer::new(),
+        });
+        let mut outbox = Outbox::open(&dir).await.unwrap();
+        // Queue one item directly into outbox before spawning slow flush.
+        let req = SaveRequest {
+            request_id: "0190f0a0-0000-7000-8000-000000000011".into(),
+            cc: "example.com".into(),
+            text: "느린 네트워크 테스트".into(),
+            text_hash: text_hash("느린 네트워크 테스트"),
+            vector: vec![1.0 / (EMBEDDING_DIM as f32).sqrt(); EMBEDDING_DIM],
+            from: None,
+            to: None,
+            bcc: None,
+            ref_: None,
+        };
+        outbox.enqueue(req, None).await.unwrap();
+        let policy = Arc::new(std::sync::RwLock::new(CloudSyncPolicy {
+            auto_cloud_sync: true,
+            allow_public_ghost_fetch: true,
+            stage_before_embed: true,
+        }));
+        let core = Arc::new(
+            AppCore::new(Evaluator::new(backend, AxisEmbedder, LocalFilter::default()), outbox)
+                .with_sync_policy(policy),
+        );
+
+        let core_flush = core.clone();
+        let flush_task = tokio::spawn(async move { core_flush.cmd_flush_outbox().await.unwrap() });
+        entered.notified().await;
+
+        // While backend.save is awaiting release, reader & 0 ms submit MUST NOT block!
+        let cached = core.cmd_sync_cache(SyncArgs { since: 0 }).await.unwrap();
+        assert_eq!(cached.len(), 1);
+        let staged_eval = core.cmd_submit_evaluation(submit("즉시 스테이징 평가")).await.unwrap();
+        assert!(matches!(staged_eval, SubmitResult::Queued { .. }));
+        let staged_draft = core
+            .cmd_enqueue_item_draft(EnqueueItemDraftArgs {
+                text: "즉시 초안 테스트".into(),
+                link: "https://shop.example/p/1".into(),
+            })
+            .await
+            .unwrap();
+        assert_eq!(staged_draft.status, "pending_draft_llm");
+
+        // UNION view includes the newly staged evaluation immediately while flush is mid-flight!
+        let cached2 = core.cmd_sync_cache(SyncArgs { since: 0 }).await.unwrap();
+        assert_eq!(cached2.len(), 2);
+
+        release.notify_one();
+        let flush_summary = flush_task.await.unwrap();
+        assert_eq!(flush_summary.sent, 1);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

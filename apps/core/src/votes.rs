@@ -504,14 +504,25 @@ impl VoteStore {
 
     /// 못 보낸 표를 오래된 순으로 보낸다. 연결이 없으면 멈추고, 그 밖의 일시 오류는 그 표만 다음으로 미룬다.
     pub async fn flush<B: EvalBackend + ?Sized>(&self, backend: &B) -> VoteFlushReport {
-        let mut report = VoteFlushReport::default();
         let queued = match self.queued().await {
             Ok(q) => q,
             Err(e) => {
+                let mut report = VoteFlushReport::default();
                 report.persist_error = Some(e.to_string());
                 return report;
             }
         };
+        let (mut report, dirty) = Self::execute_flush_network(queued, backend).await;
+        self.apply_flush_outcome(&dirty, &mut report).await;
+        report
+    }
+
+    /// 락 없이 HTTP 투표 전송을 실행해 변경된 행 목록과 보고서를 돌려준다.
+    pub async fn execute_flush_network<B: EvalBackend + ?Sized>(
+        queued: Vec<VoteRecord>,
+        backend: &B,
+    ) -> (VoteFlushReport, Vec<VoteRecord>) {
+        let mut report = VoteFlushReport::default();
         let mut dirty: Vec<VoteRecord> = Vec::new();
         for mut rec in queued {
             if report.stopped.is_some() {
@@ -573,12 +584,15 @@ impl VoteStore {
                 }
             }
         }
+        (report, dirty)
+    }
+
+    pub async fn apply_flush_outcome(&self, dirty: &[VoteRecord], report: &mut VoteFlushReport) {
         if !dirty.is_empty() {
-            if let Err(e) = self.upsert_votes(&dirty).await {
+            if let Err(e) = self.upsert_votes(dirty).await {
                 report.persist_error.get_or_insert(e.to_string());
             }
         }
-        report
     }
 
     /// 캐시에 있는 판정 (없는 id는 빠진다)

@@ -12,19 +12,29 @@ mod overview;
 mod settings;
 mod tracker;
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use premium_discount_app::{
-    platform, sync_nav_trials_store, AppCore, AppError, AppInfo, AppStatus, CommandError, DownloadArgs, EmbeddingGemma,
-    EvalBackend, Evaluator, FetchProgress, FetchState, FilterSetting, FlushSummary, HttpBackend, Installed, LoadOptions, LocalMatchDto,
-    LoginStartResult, LoginStatus, MergedSearch, ModelFetcher, ModelStatus, NavAppSnapshot, NavSyncReport, NavTrialStore,
-    Outbox, SavedSession, SearchArgs, SearchLocalArgs, SearchResponse, Session, SessionArgs, SessionInfo, SessionStore,
-    SubmitArgs, SubmitResult, SwitchFilter, SyncArgs, Variant,
+use premium_discount_app::analytic::{run_analytic_report_without_embedder, AnalyticStore};
+use premium_discount_app::api::text_hash;
+use premium_discount_app::commands::{
+    CloudSyncPolicy, EnqueueItemDraftArgs, EnqueueItemDraftResult, InteractiveHoldGuard, SupersedeArgs,
+    SupersedeResult, VerdictsArgs, VerdictsResult, VoteArgs, VoteResult,
 };
-use premium_discount_app::commands::{SupersedeArgs, SupersedeResult, VerdictsArgs, VerdictsResult, VoteArgs, VoteResult};
 use premium_discount_app::nav::{MarkType, StepKind};
+use premium_discount_app::pipeline::{check_and_filter_standalone, SubmitInput};
+use premium_discount_app::staging::{StagedJournalState, StagingJournal};
+use premium_discount_app::worker::{run_vectorizer_cycle, Gm2pVectorCache, VectorizerCycleConfig};
+use premium_discount_app::{
+    platform, sync_nav_trials_store_with_policy, AppCore, AppError, AppInfo, AppStatus, CommandError,
+    DownloadArgs, Embedder, EmbeddingGemma, EvalBackend, Evaluator, FetchProgress, FetchState,
+    FilterSetting, FlushSummary, HttpBackend, Installed, LoadOptions, LocalMatchDto, LoginStartResult,
+    LoginStatus, MergedSearch, ModelFetcher, ModelStatus, NavAppSnapshot, NavSyncPolicy, NavSyncReport,
+    NavTrialStore, Outbox, ResidencyReport, SavedSession, SearchArgs, SearchLocalArgs, SearchResponse,
+    Session, SessionArgs, SessionInfo, SessionStore, SubmitArgs, SubmitOutcome, SubmitResult, SwitchFilter,
+    SyncArgs, Variant,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use settings::Settings;
@@ -47,11 +57,42 @@ enum CoreState {
     Failed { error: String, generation: u64 },
 }
 
+struct CoreEmbedderRef(Arc<Core>);
+
+impl Embedder for CoreEmbedderRef {
+    fn embed(&self, text: &str) -> Result<Vec<f32>, AppError> {
+        self.0.evaluator().embedder().embed(text)
+    }
+
+    fn embed_batch(&self, texts: &[&str]) -> Result<Vec<Vec<f32>>, AppError> {
+        self.0.evaluator().embedder().embed_batch(texts)
+    }
+
+    fn embed_batch_watched(
+        &self,
+        texts: &[&str],
+        watch: Option<&premium_discount_app::embeddinggemma::EpochWatch<'_>>,
+    ) -> Result<Vec<Vec<f32>>, AppError> {
+        self.0.evaluator().embedder().embed_batch_watched(texts, watch)
+    }
+
+    fn token_count(&self, text: &str) -> Result<Option<usize>, AppError> {
+        self.0.evaluator().embedder().token_count(text)
+    }
+
+    fn residency(&self) -> Option<ResidencyReport> {
+        self.0.residency()
+    }
+}
+
 struct Shell {
     settings: Result<Settings, String>,
+    sync_policy: Arc<std::sync::RwLock<CloudSyncPolicy>>,
     backend: Option<HttpBackend>,
     session_store: Option<Arc<SessionStore>>,
     nav_trials: Option<Arc<Mutex<NavTrialStore>>>,
+    staging: Arc<Mutex<StagingJournal>>,
+    startup_analytic: tokio::sync::Mutex<Option<AnalyticStore>>,
     overview: Option<Arc<overview::OverviewCache>>,
     /// 모델 내려받기 (설정을 읽지 못했으면 없다)
     fetcher: Option<ModelFetcher>,
@@ -63,13 +104,16 @@ struct Shell {
     filter_checked: tokio::sync::Mutex<Option<u64>>,
     /// items 초안 모델 내려받기와 엔진 (첫 요청 때 올린다)
     draft_fetcher: Option<ModelFetcher>,
-    draft: Option<premium_discount_app::items_draft::DraftEngine>,
+    draft: Option<Arc<premium_discount_app::items_draft::DraftEngine>>,
     core: tokio::sync::Mutex<CoreState>,
     model_ready_flag: Arc<AtomicBool>,
     auto_download_blocked: Mutex<Option<String>>,
     active_cc: Arc<Mutex<Option<String>>>,
     last_context: Arc<Mutex<tracker::ActiveContextPayload>>,
     sync_notify: Arc<tokio::sync::Notify>,
+    vectorize_notify: Arc<tokio::sync::Notify>,
+    interactive_hold: Arc<AtomicUsize>,
+    privacy_epoch: Arc<AtomicU64>,
     tracker_stop: Arc<AtomicBool>,
     pending_login: tokio::sync::Mutex<Option<(Session, Instant)>>,
     account_cache: tokio::sync::Mutex<(Option<String>, Option<String>)>,
@@ -133,9 +177,19 @@ impl Shell {
             _ => {}
         }
         let built = match (&self.settings, &self.backend) {
-            (Ok(settings), Some(backend)) => build_core(settings, self.filter.clone(), backend.clone(), self.nav_trials.clone())
-                .await
-                .map_err(|e| e.to_string()),
+            (Ok(settings), Some(backend)) => build_core(
+                settings,
+                self.filter.clone(),
+                backend.clone(),
+                self.nav_trials.clone(),
+                Arc::clone(&self.staging),
+                Arc::clone(&self.sync_policy),
+                Arc::clone(&self.interactive_hold),
+                Arc::clone(&self.privacy_epoch),
+                Arc::clone(&self.vectorize_notify),
+            )
+            .await
+            .map_err(|e| e.to_string()),
             (Err(e), _) => Err(e.clone()),
             (_, None) => Err("HTTP 백엔드를 열지 못했습니다".into()),
         };
@@ -188,6 +242,11 @@ async fn build_core(
     filter: Arc<SwitchFilter>,
     backend: HttpBackend,
     nav_trials: Option<Arc<Mutex<NavTrialStore>>>,
+    staging: Arc<Mutex<StagingJournal>>,
+    sync_policy: Arc<std::sync::RwLock<CloudSyncPolicy>>,
+    interactive_hold: Arc<AtomicUsize>,
+    privacy_epoch: Arc<AtomicU64>,
+    vectorize_notify: Arc<tokio::sync::Notify>,
 ) -> Result<Core, AppError> {
     // 모델 로드는 CPU를 오래 쓰므로 비동기 작업 스레드를 막지 않게 따로 돌린다
     let model_dir = settings.model_dir.clone();
@@ -205,12 +264,14 @@ async fn build_core(
         .await
         .map_err(|e| AppError::Embed(format!("모델 로드 작업이 끝나지 않았습니다: {e}")))??;
     std::fs::create_dir_all(&settings.data_dir).map_err(|e| AppError::Storage(format!("데이터 폴더를 만들 수 없습니다 ({}): {e}", settings.data_dir.display())))?;
-    let outbox = Outbox::open(&settings.data_dir).await?;
+    let outbox = Outbox::open_with_staging(&settings.data_dir, staging).await?;
     let store = SessionStore::new(settings.data_dir.join("session.json"));
     let info = AppInfo { model_dir: settings.model_dir.display().to_string(), data_dir: settings.data_dir.display().to_string(), server_url: settings.server_url.clone() };
     // 웹 행동 분석 저장소 (사이트 주인이 받아 온 사건). 헤드리스 코어(apps/core/src/main.rs)와 같은 자리
-    let analytic = premium_discount_app::analytic::AnalyticStore::open(settings.data_dir.join("analytic")).await?;
+    let analytic = AnalyticStore::open(settings.data_dir.join("analytic")).await?;
     let mut app_core = AppCore::new(Evaluator::new(backend, embedder, filter), outbox)
+        .with_sync_policy(sync_policy)
+        .with_runtime_handles(interactive_hold, privacy_epoch, vectorize_notify)
         .with_session_store(store)
         .with_info(info)
         .with_analytic(analytic);
@@ -236,6 +297,30 @@ async fn cmd_analytic_report(
     shell: State<'_, Shell>,
     args: premium_discount_app::commands::AnalyticReportArgs,
 ) -> Result<premium_discount_app::analytic::AnalyticReport, CommandError> {
+    if let Some(core) = shell.ready_core() {
+        return core.cmd_analytic_report(args).await;
+    }
+    let mut store_guard = shell.startup_analytic.lock().await;
+    if store_guard.is_none() {
+        if let Ok(s) = &shell.settings {
+            if let Ok(opened) = AnalyticStore::open(s.data_dir.join("analytic")).await {
+                *store_guard = Some(opened);
+            }
+        }
+    }
+    if let Some(store) = store_guard.as_ref() {
+        let host = premium_discount_app::analytic::normalize_analytic_host(&args.host)?;
+        return run_analytic_report_without_embedder(
+            store,
+            &host,
+            &args.query,
+            args.lang.as_deref().unwrap_or("ko"),
+            now_epoch_ms(),
+        )
+        .await
+        .map_err(CommandError::from);
+    }
+    drop(store_guard);
     shell.core().await?.cmd_analytic_report(args).await
 }
 
@@ -320,34 +405,138 @@ async fn cmd_item_draft(
 }
 
 #[tauri::command]
+async fn cmd_enqueue_item_draft(
+    shell: State<'_, Shell>,
+    args: EnqueueItemDraftArgs,
+) -> Result<EnqueueItemDraftResult, CommandError> {
+    let trimmed = args.text.trim();
+    if trimmed.is_empty() {
+        return Err(CommandError::new("invalid_input", "페이지 글이 비었습니다"));
+    }
+    let hash = text_hash(trimmed);
+    let req_id = format!("draft-{}", &hash[..24.min(hash.len())]);
+    let result = {
+        let mut guard = shell.staging.lock().map_err(|_| CommandError::new("storage", "staging lock poisoned"))?;
+        if let Some(done) = guard.completed_draft(&req_id).cloned() {
+            EnqueueItemDraftResult {
+                request_id: done.request_id,
+                local_id: done.local_id,
+                status: "completed",
+                draft: Some(done.draft),
+            }
+        } else {
+            let entry = guard.enqueue_item_draft(req_id, trimmed.to_string(), hash, args.link, now_epoch_ms())?;
+            EnqueueItemDraftResult {
+                request_id: entry.request_id,
+                local_id: entry.local_id,
+                status: match entry.state {
+                    StagedJournalState::PendingDraftLlm => "pending_draft_llm",
+                    StagedJournalState::PendingVectorize => "pending_vectorize",
+                    _ => "queued",
+                },
+                draft: None,
+            }
+        }
+    };
+    shell.vectorize_notify.notify_one();
+    Ok(result)
+}
+
+#[tauri::command]
 async fn cmd_submit_evaluation(shell: State<'_, Shell>, args: SubmitArgs) -> Result<SubmitResult, CommandError> {
-    shell.core().await?.cmd_submit_evaluation(args).await
+    let input: SubmitInput = args.into();
+    let Some(checked) = check_and_filter_standalone(&input, shell.filter.as_ref())? else {
+        return Ok(SubmitOutcome::Blocked.into());
+    };
+    if let Some(core) = shell.ready_core() {
+        let outbox = core.outbox_lock().read().await;
+        if let Some(row) = outbox.get(&checked.request_id).await? {
+            let outcome = match row.state {
+                premium_discount_app::LocalState::Queued => SubmitOutcome::Queued { local_id: row.local_id },
+                premium_discount_app::LocalState::Pending => SubmitOutcome::Accepted(premium_discount_app::SaveResponse {
+                    id: row.id.unwrap_or_default(),
+                    root: row.root.unwrap_or_default(),
+                    ref_: row.ref_,
+                    from: row.from.unwrap_or_default(),
+                    status: Some("pending".into()),
+                }),
+                premium_discount_app::LocalState::Stored | premium_discount_app::LocalState::Missing => {
+                    SubmitOutcome::Saved(premium_discount_app::SaveResponse {
+                        id: row.id.unwrap_or_default(),
+                        root: row.root.unwrap_or_default(),
+                        ref_: row.ref_,
+                        from: row.from.unwrap_or_default(),
+                        status: Some("stored".into()),
+                    })
+                }
+                premium_discount_app::LocalState::Rejected | premium_discount_app::LocalState::Failed => {
+                    return Err(CommandError::new(
+                        "rejected",
+                        row.reason.unwrap_or_else(|| format!("server status {}", row.state.as_str())),
+                    ));
+                }
+            };
+            return Ok(outcome.into());
+        }
+    }
+    let entry = shell
+        .staging
+        .lock()
+        .map_err(|_| CommandError::new("storage", "staging lock poisoned"))?
+        .enqueue_evaluation(
+            checked.request_id,
+            checked.cc,
+            checked.text,
+            checked.text_hash,
+            checked.from,
+            checked.to,
+            checked.bcc,
+            checked.parent,
+            now_epoch_ms(),
+        )?;
+    shell.vectorize_notify.notify_one();
+    Ok(SubmitOutcome::Queued { local_id: entry.local_id }.into())
 }
 
 #[tauri::command]
 async fn cmd_sync_cache(shell: State<'_, Shell>, args: Option<SyncArgs>) -> Result<Vec<Value>, CommandError> {
-    shell.core().await?.cmd_sync_cache(args.unwrap_or(SyncArgs { since: 0 })).await
+    let args = args.unwrap_or(SyncArgs { since: 0 });
+    if let Some(core) = shell.ready_core() {
+        return core.cmd_sync_cache(args).await;
+    }
+    let rows = shell
+        .staging
+        .lock()
+        .map_err(|_| CommandError::new("storage", "staging lock poisoned"))?
+        .cache_rows_since(args.since);
+    Ok(rows)
 }
 
 #[tauri::command]
 async fn cmd_search_local(shell: State<'_, Shell>, args: SearchLocalArgs) -> Result<Vec<LocalMatchDto>, CommandError> {
+    let _hold = InteractiveHoldGuard::enter(&shell.interactive_hold);
     shell.core().await?.cmd_search_local(args).await
 }
 
 #[tauri::command]
 async fn cmd_search_remote(shell: State<'_, Shell>, args: SearchArgs) -> Result<SearchResponse, CommandError> {
+    let _hold = InteractiveHoldGuard::enter(&shell.interactive_hold);
     shell.core().await?.cmd_search_remote(args).await
 }
 
 #[tauri::command]
 async fn cmd_search_merged(shell: State<'_, Shell>, args: SearchArgs) -> Result<MergedSearch, CommandError> {
+    let _hold = InteractiveHoldGuard::enter(&shell.interactive_hold);
     shell.core().await?.cmd_search_merged(args).await
 }
 
 #[tauri::command]
 async fn cmd_flush_outbox(shell: State<'_, Shell>) -> Result<FlushSummary, CommandError> {
-    shell.sync_notify.notify_one();
-    shell.core().await?.cmd_flush_outbox().await
+    let policy = *shell.sync_policy.read().unwrap_or_else(|p| p.into_inner());
+    if policy.auto_cloud_sync {
+        shell.sync_notify.notify_one();
+    }
+    shell.core().await?.cmd_flush_outbox_with_consent(policy.auto_cloud_sync).await
 }
 
 // 추천 / 비추천과 전역 판정. 코어(apps/core/src/commands.rs)와 화면(web/desktop/commands.ts)에는 있었지만 여기에 등록되지 않아
@@ -381,7 +570,9 @@ async fn cmd_session(shell: State<'_, Shell>, args: Option<SessionArgs>) -> Resu
                     acc.0 = Some(addr);
                 }
                 acc.1 = None;
-                shell.sync_notify.notify_one();
+                if shell.sync_policy.read().map(|p| p.auto_cloud_sync).unwrap_or(false) {
+                    shell.sync_notify.notify_one();
+                }
             } else {
                 backend.set_session(Session::anonymous());
                 if let Some(store) = &shell.session_store {
@@ -443,16 +634,31 @@ async fn cmd_login_status(shell: State<'_, Shell>, app: tauri::AppHandle) -> Res
             *pending = None;
             drop(pending);
 
-            // 로그인 직후 로컬에 저장해 둔 코스들을 즉시 클라우드에 동기화한다.
+            // 동의(`auto_cloud_sync == true`)가 켜진 경우에만 로그인 직후 자동 클라우드 동기화를 수행한다.
+            let policy = *shell.sync_policy.read().unwrap_or_else(|p| p.into_inner());
             if let Some(nav_store) = &shell.nav_trials {
-                let cur_cc = shell.current_cc_or_fallback(None);
-                let _ = sync_nav_trials_store(nav_store.as_ref(), backend, Some(&cur_cc), now_epoch_ms()).await;
-                if let Ok(guard) = nav_store.lock() {
-                    let snap = guard.snapshot(&cur_cc, now_epoch_ms());
-                    let _ = app.emit("pd://nav-state", &snap);
+                if policy.auto_cloud_sync || policy.allow_public_ghost_fetch {
+                    let cur_cc = shell.current_cc_or_fallback(None);
+                    let _ = sync_nav_trials_store_with_policy(
+                        nav_store.as_ref(),
+                        backend,
+                        Some(&cur_cc),
+                        now_epoch_ms(),
+                        NavSyncPolicy {
+                            allow_cloud_upload: policy.auto_cloud_sync,
+                            allow_public_fetch: policy.allow_public_ghost_fetch,
+                        },
+                    )
+                    .await;
+                    if let Ok(guard) = nav_store.lock() {
+                        let snap = guard.snapshot(&cur_cc, now_epoch_ms());
+                        let _ = app.emit("pd://nav-state", &snap);
+                    }
                 }
             }
-            shell.sync_notify.notify_one();
+            if policy.auto_cloud_sync {
+                shell.sync_notify.notify_one();
+            }
             Ok(status("signed_in", address, None, warning))
         }
         "pending" => Ok(status("pending", None, Some(remaining), None)),
@@ -658,6 +864,63 @@ struct NavStateResponse {
     signed_in: bool,
     auto_download_enabled: bool,
     auto_download_blocked: Option<String>,
+    auto_cloud_sync: bool,
+    allow_public_ghost_fetch: bool,
+}
+
+#[derive(Deserialize)]
+struct SyncSettingsArgs {
+    auto_cloud_sync: Option<bool>,
+    allow_public_ghost_fetch: Option<bool>,
+}
+
+#[derive(Serialize)]
+struct SyncSettingsResult {
+    auto_cloud_sync: bool,
+    allow_public_ghost_fetch: bool,
+    promoted: usize,
+}
+
+#[tauri::command]
+async fn cmd_sync_settings(shell: State<'_, Shell>, args: SyncSettingsArgs, app: tauri::AppHandle) -> Result<SyncSettingsResult, CommandError> {
+    let (prev_upload, next_policy) = {
+        let mut policy = shell
+            .sync_policy
+            .write()
+            .map_err(|_| CommandError::new("storage", "sync policy lock poisoned"))?;
+        let prev = policy.auto_cloud_sync;
+        if let Some(v) = args.auto_cloud_sync {
+            policy.auto_cloud_sync = v;
+        }
+        if let Some(v) = args.allow_public_ghost_fetch {
+            policy.allow_public_ghost_fetch = v;
+        }
+        (prev, *policy)
+    };
+    if let Ok(s) = &shell.settings {
+        let mut cloned = s.clone();
+        cloned.auto_cloud_sync = next_policy.auto_cloud_sync;
+        cloned.allow_public_ghost_fetch = next_policy.allow_public_ghost_fetch;
+        cloned.persist_sync_flags().map_err(|e| CommandError::new("storage", e))?;
+    }
+    let mut promoted = 0;
+    if !prev_upload && next_policy.auto_cloud_sync {
+        if let Some(core) = shell.ready_core() {
+            promoted = core.outbox_lock().write().await.promote_local_only_to_queued().await?;
+        }
+        shell.sync_notify.notify_one();
+    }
+    let cc = shell.current_cc_or_fallback(None);
+    if let Some(ns) = &shell.nav_trials {
+        if let Ok(g) = ns.lock() {
+            let _ = app.emit("pd://nav-state", &g.snapshot(&cc, now_epoch_ms()));
+        }
+    }
+    Ok(SyncSettingsResult {
+        auto_cloud_sync: next_policy.auto_cloud_sync,
+        allow_public_ghost_fetch: next_policy.allow_public_ghost_fetch,
+        promoted,
+    })
 }
 
 #[tauri::command]
@@ -665,14 +928,18 @@ async fn cmd_nav_state(shell: State<'_, Shell>, args: Option<NavStateArgs>) -> R
     let cc = shell.current_cc_or_fallback(args.as_ref().and_then(|a| a.cc.as_deref()));
     let store = shell.nav_store()?;
     let now = now_epoch_ms();
+    let policy = *shell.sync_policy.read().unwrap_or_else(|p| p.into_inner());
+    let signed_in = shell.backend.as_ref().is_some_and(|b| !b.session().is_anonymous());
     let needs_refresh = store
         .lock()
         .ok()
         .and_then(|g| g.needs_public_refresh(&cc, now));
-    if let (Some(app_h), Some(backend)) = (needs_refresh, shell.backend.as_ref()) {
-        if let Ok(resp) = premium_discount_app::EvalBackend::nav_trials_get(backend, &app_h).await {
-            if let Ok(mut g) = store.lock() {
-                g.apply_remote_get(&app_h, resp, now);
+    if policy.allow_public_ghost_fetch || (signed_in && policy.auto_cloud_sync) {
+        if let (Some(app_h), Some(backend)) = (needs_refresh, shell.backend.as_ref()) {
+            if let Ok(resp) = premium_discount_app::EvalBackend::nav_trials_get(backend, &app_h).await {
+                if let Ok(mut g) = store.lock() {
+                    g.apply_remote_get(&app_h, resp, now);
+                }
             }
         }
     }
@@ -687,7 +954,6 @@ async fn cmd_nav_state(shell: State<'_, Shell>, args: Option<NavStateArgs>) -> R
         .unwrap_or_default();
     let m_ready = shell.model_ready_flag.load(Ordering::Acquire);
     context.model_ready = m_ready;
-    let signed_in = shell.backend.as_ref().is_some_and(|b| !b.session().is_anonymous());
     let auto_download_enabled = shell.settings.as_ref().is_ok_and(|s| s.auto_download_model);
     let auto_download_blocked = shell.auto_download_blocked.lock().ok().and_then(|g| g.clone());
     Ok(NavStateResponse {
@@ -697,6 +963,8 @@ async fn cmd_nav_state(shell: State<'_, Shell>, args: Option<NavStateArgs>) -> R
         signed_in,
         auto_download_enabled,
         auto_download_blocked,
+        auto_cloud_sync: policy.auto_cloud_sync,
+        allow_public_ghost_fetch: policy.allow_public_ghost_fetch,
     })
 }
 
@@ -757,27 +1025,15 @@ async fn cmd_nav_finish_course(shell: State<'_, Shell>, args: NavFinishCourseArg
     let now = now_epoch_ms();
     let store = shell.nav_store()?;
 
-    // 모델이 올라와 있으면 0번 체크포인트(요약 라벨)에 768차원 정규화 임베딩 벡터를 첨부한다.
-    let step_vecs: Option<Vec<(usize, Vec<f32>)>> = if let Some(core) = shell.ready_core() {
-        let label_opt = store
-            .lock()
-            .ok()
-            .and_then(|g| g.snapshot(&cc, now).active_checkpoints.first().map(|c| c.label.clone()));
-        if let Some(lbl) = label_opt {
-            core.embed_label_vector(&lbl).ok().map(|v| vec![(0usize, v)])
-        } else {
-            None
-        }
-    } else {
-        None
-    };
-
+    // 라벨 임베딩은 명령 경로에서 동기 실행하지 않고 백그라운드 벡터화 워커에 위임한다.
     let result = {
         let mut g = store.lock().map_err(|_| CommandError::new("storage", "nav store lock poisoned"))?;
-        g.finish_course(&cc, mark, now, step_vecs.as_deref())?
+        g.finish_course(&cc, mark, now, None)?
     };
 
-    if shell.backend.as_ref().is_some_and(|b| !b.session().is_anonymous()) {
+    shell.vectorize_notify.notify_one();
+    let auto_upload = shell.sync_policy.read().map(|p| p.auto_cloud_sync).unwrap_or(false);
+    if auto_upload && shell.backend.as_ref().is_some_and(|b| !b.session().is_anonymous()) {
         shell.sync_notify.notify_one();
     }
     let snapshot = store
@@ -821,7 +1077,20 @@ async fn cmd_nav_sync(shell: State<'_, Shell>, args: Option<NavStateArgs>, app: 
     let backend = shell.backend()?;
     let store = shell.nav_store()?;
     let now = now_epoch_ms();
-    let report = sync_nav_trials_store(store.as_ref(), backend, Some(&cc), now).await;
+    if let Some(core) = shell.ready_core() {
+        let _ = core.cmd_flush_outbox_with_consent(true).await;
+    }
+    let report = sync_nav_trials_store_with_policy(
+        store.as_ref(),
+        backend,
+        Some(&cc),
+        now,
+        NavSyncPolicy {
+            allow_cloud_upload: true,
+            allow_public_fetch: true,
+        },
+    )
+    .await;
     let snapshot = store
         .lock()
         .map_err(|_| CommandError::new("storage", "nav store lock poisoned"))?
@@ -955,8 +1224,23 @@ pub fn run() {
                 ModelFetcher::with_manifest(&s.draft_model_dir, s.model_base_url.clone(), premium_discount_app::model_fetch::Manifest::qwen35_08b()).ok()
             });
             let draft = settings.as_ref().ok().map(|s| {
-                premium_discount_app::items_draft::DraftEngine::new(&s.draft_model_dir, s.quant.tower_bits(platform()))
+                Arc::new(premium_discount_app::items_draft::DraftEngine::new(&s.draft_model_dir, s.quant.tower_bits(platform())))
             });
+            let staging = match &settings {
+                Ok(s) => Arc::new(Mutex::new(
+                    StagingJournal::open(&s.data_dir).unwrap_or_else(|_| StagingJournal::in_memory()),
+                )),
+                Err(_) => Arc::new(Mutex::new(StagingJournal::in_memory())),
+            };
+            let startup_analytic = tokio::sync::Mutex::new(None);
+            let sync_policy = Arc::new(std::sync::RwLock::new(CloudSyncPolicy {
+                auto_cloud_sync: settings.as_ref().is_ok_and(|s| s.auto_cloud_sync),
+                allow_public_ghost_fetch: settings.as_ref().map_or(true, |s| s.allow_public_ghost_fetch),
+                stage_before_embed: true,
+            }));
+            let vectorize_notify = Arc::new(tokio::sync::Notify::new());
+            let interactive_hold = Arc::new(AtomicUsize::new(0));
+            let privacy_epoch = Arc::new(AtomicU64::new(0));
 
             let mut initially_installed = false;
             let mut blocked_reason: Option<String> = None;
@@ -1014,6 +1298,7 @@ pub fn run() {
                             }
                             let _ = app_for_watch.emit("pd://model-ready", serde_json::json!({ "ready": true }));
                             let _ = sh.core().await;
+                            sh.vectorize_notify.notify_one();
                             if let Some(ns) = &nav_opt {
                                 let cur = cc_opt
                                     .lock()
@@ -1030,28 +1315,122 @@ pub fn run() {
                 });
             }
 
-            // 2) 백그라운드 클라우드 동기화 루프 (시작 시 로그인 복원 or 로그인/코스 완료 시)
+            // 2) 백그라운드 클라우드 동기화 루프 (동의 `auto_cloud_sync == true` 일 때만 업로드)
             {
+                async fn run_nav_sync_once(
+                    app: &tauri::AppHandle,
+                    backend_opt: &Option<HttpBackend>,
+                    nav_opt: &Option<Arc<Mutex<NavTrialStore>>>,
+                    cc_opt: &Arc<Mutex<Option<String>>>,
+                    pol: CloudSyncPolicy,
+                ) {
+                    let (Some(b), Some(ns)) = (backend_opt, nav_opt) else { return };
+                    let cur: Option<String> = cc_opt.lock().ok().and_then(|g| g.clone());
+                    let _ = sync_nav_trials_store_with_policy(
+                        ns.as_ref(),
+                        b,
+                        cur.as_deref(),
+                        now_epoch_ms(),
+                        NavSyncPolicy {
+                            allow_cloud_upload: pol.auto_cloud_sync,
+                            allow_public_fetch: pol.allow_public_ghost_fetch,
+                        },
+                    )
+                    .await;
+                    let cur_cc = cur.unwrap_or_else(|| "example.com".to_string());
+                    if let Ok(g) = ns.lock() {
+                        let _ = app.emit("pd://nav-state", &g.snapshot(&cur_cc, now_epoch_ms()));
+                    }
+                }
+
                 let app_for_sync = app.handle().clone();
                 let sync_sig = Arc::clone(&sync_notify);
+                let sync_pol = Arc::clone(&sync_policy);
                 let backend_opt = backend.clone();
                 let nav_opt = nav_trials.clone();
                 let cc_opt = Arc::clone(&active_cc);
                 tauri::async_runtime::spawn(async move {
-                    if let (Some(b), Some(ns)) = (&backend_opt, &nav_opt) {
-                        if !b.session().is_anonymous() && ns.lock().is_ok_and(|g| g.pending_count() > 0) {
-                            let cur = cc_opt.lock().ok().and_then(|g| g.clone());
-                            let _ = sync_nav_trials_store(ns.as_ref(), b, cur.as_deref(), now_epoch_ms()).await;
+                    let init_pol = *sync_pol.read().unwrap_or_else(|p| p.into_inner());
+                    if init_pol.auto_cloud_sync {
+                        if let (Some(b), Some(ns)) = (&backend_opt, &nav_opt) {
+                            if !b.session().is_anonymous() && ns.lock().is_ok_and(|g| g.pending_count() > 0) {
+                                run_nav_sync_once(&app_for_sync, &backend_opt, &nav_opt, &cc_opt, init_pol).await;
+                            }
                         }
                     }
                     loop {
                         sync_sig.notified().await;
-                        let (Some(b), Some(ns)) = (&backend_opt, &nav_opt) else { continue };
-                        let cur: Option<String> = cc_opt.lock().ok().and_then(|g| g.clone());
-                        let _ = sync_nav_trials_store(ns.as_ref(), b, cur.as_deref(), now_epoch_ms()).await;
-                        let cur_cc = cur.unwrap_or_else(|| "example.com".to_string());
-                        if let Ok(g) = ns.lock() {
-                            let _ = app_for_sync.emit("pd://nav-state", &g.snapshot(&cur_cc, now_epoch_ms()));
+                        let pol = *sync_pol.read().unwrap_or_else(|p| p.into_inner());
+                        if !pol.auto_cloud_sync && !pol.allow_public_ghost_fetch {
+                            continue;
+                        }
+                        if pol.auto_cloud_sync {
+                            if let Some(sh) = app_for_sync.try_state::<Shell>() {
+                                if let Some(core) = sh.ready_core() {
+                                    let _ = core.cmd_flush_outbox_with_consent(true).await;
+                                }
+                            }
+                        }
+                        run_nav_sync_once(&app_for_sync, &backend_opt, &nav_opt, &cc_opt, pol).await;
+                    }
+                });
+            }
+
+            // 3) 백그라운드 직렬 벡터화·초안 워커 (Phase A Qwen3.5 -> Phase B EmbeddingGemma-2 마이크로배치)
+            {
+                let app_for_vec = app.handle().clone();
+                let stop_vec = Arc::clone(&tracker_stop);
+                let vec_sig = Arc::clone(&vectorize_notify);
+                let sync_sig = Arc::clone(&sync_notify);
+                let pol_vec = Arc::clone(&sync_policy);
+                let staging_vec = Arc::clone(&staging);
+                let nav_vec = nav_trials.clone();
+                let hold_vec = Arc::clone(&interactive_hold);
+                let epoch_vec = Arc::clone(&privacy_epoch);
+                let draft_vec = draft.clone();
+                let cc_vec = Arc::clone(&active_cc);
+                tauri::async_runtime::spawn(async move {
+                    let cache = Arc::new(Mutex::new(Gm2pVectorCache::default()));
+                    loop {
+                        tokio::select! {
+                            _ = vec_sig.notified() => {},
+                            _ = tokio::time::sleep(Duration::from_secs(15)) => {},
+                        }
+                        if stop_vec.load(Ordering::Acquire) {
+                            break;
+                        }
+                        let Some(sh) = app_for_vec.try_state::<Shell>() else { break };
+                        let Some(core) = sh.ready_core() else { continue };
+                        let pol = *pol_vec.read().unwrap_or_else(|p| p.into_inner());
+                        let embedder = Arc::new(CoreEmbedderRef(Arc::clone(&core)));
+                        let report = run_vectorizer_cycle(
+                            &staging_vec,
+                            core.outbox_lock(),
+                            nav_vec.as_ref(),
+                            &embedder,
+                            draft_vec.as_ref(),
+                            &cache,
+                            &hold_vec,
+                            &epoch_vec,
+                            VectorizerCycleConfig {
+                                auto_cloud_sync: pol.auto_cloud_sync,
+                                now_ms: now_epoch_ms(),
+                                ..Default::default()
+                            },
+                        )
+                        .await;
+                        if let Ok(rep) = report {
+                            if rep.evals_queued_sync > 0 || (pol.auto_cloud_sync && rep.nav_labels_vectorized > 0) {
+                                sync_sig.notify_one();
+                            }
+                            if let Some(ns) = &nav_vec {
+                                let cur_cc = cc_vec.lock().ok().and_then(|g| g.clone()).unwrap_or_else(|| "example.com".into());
+                                if rep.nav_labels_vectorized > 0 {
+                                    if let Ok(g) = ns.lock() {
+                                        let _ = app_for_vec.emit("pd://nav-state", &g.snapshot(&cur_cc, now_epoch_ms()));
+                                    }
+                                }
+                            }
                         }
                     }
                 });
@@ -1066,16 +1445,23 @@ pub fn run() {
                     Arc::clone(&model_ready_flag),
                     auto_track,
                     Arc::clone(ns),
+                    Arc::clone(&staging),
+                    Arc::clone(&privacy_epoch),
                     Arc::clone(&active_cc),
                     Arc::clone(&last_context),
                     Arc::clone(&sync_notify),
+                    Arc::clone(&vectorize_notify),
+                    Arc::clone(&sync_policy),
                 );
             }
 
             app.manage(Shell {
+                sync_policy,
                 backend,
                 session_store,
                 nav_trials,
+                staging,
+                startup_analytic,
                 overview,
                 draft_fetcher,
                 draft,
@@ -1090,6 +1476,9 @@ pub fn run() {
                 active_cc,
                 last_context,
                 sync_notify,
+                vectorize_notify,
+                interactive_hold,
+                privacy_epoch,
                 tracker_stop,
                 pending_login: tokio::sync::Mutex::new(None),
                 account_cache: tokio::sync::Mutex::new(init_account),
@@ -1102,8 +1491,10 @@ pub fn run() {
             cmd_model_download,
             cmd_model_download_cancel,
             cmd_item_draft,
+            cmd_enqueue_item_draft,
             cmd_submit_evaluation,
             cmd_sync_cache,
+            cmd_sync_settings,
             cmd_search_local,
             cmd_search_remote,
             cmd_search_merged,
@@ -1137,6 +1528,14 @@ pub fn run() {
                 tracker_stop_exit.store(true, Ordering::Release);
                 if let Some(shell) = app_handle.try_state::<Shell>() {
                     shell.tracker_stop.store(true, Ordering::Release);
+                    if let Some(ns) = &shell.nav_trials {
+                        if let Ok(mut guard) = ns.lock() {
+                            let _ = guard.finish_all_active_on_exit(now_epoch_ms());
+                        }
+                    }
+                    if let Ok(guard) = shell.staging.lock() {
+                        let _ = guard.save();
+                    }
                     if let Ok(mut guard) = shell.core.try_lock() {
                         *guard = CoreState::Empty;
                     }

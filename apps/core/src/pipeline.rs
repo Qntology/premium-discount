@@ -13,7 +13,7 @@ use crate::error::AppError;
 use crate::filter::{ProfanityFilter, Verdict};
 use crate::local::LocalMatch;
 use crate::outbox::Outbox;
-use crate::queue::{FlushReport, OfflineQueue, ParentRef, SyncReport};
+use crate::queue::{now_ms, FlushReport, OfflineQueue, ParentRef, SyncReport};
 
 pub const TOP_K_MIN: u32 = 1;
 pub const TOP_K_MAX: u32 = 50;
@@ -60,6 +60,15 @@ fn outcome_from_response(resp: SaveResponse) -> Result<SubmitOutcome, AppError> 
 }
 
 /// 보관함에 이미 있는 같은 저장(같은 5초 멱등 키)의 결과. 임베딩 · 필터를 다시 돌리지 않고 그 행의 상태로 답한다
+pub(crate) fn outcome_from_row_pub(row: LocalRecord) -> Result<SubmitOutcome, AppError> {
+    outcome_from_row(row)
+}
+
+pub(crate) fn outcome_from_response_pub(resp: SaveResponse) -> Result<SubmitOutcome, AppError> {
+    outcome_from_response(resp)
+}
+
+/// 보관함에 이미 있는 같은 저장(같은 5초 멱등 키)의 결과. 임베딩 · 필터를 다시 돌리지 않고 그 행의 상태로 답한다
 fn outcome_from_row(row: LocalRecord) -> Result<SubmitOutcome, AppError> {
     let response = |status: &str| SaveResponse {
         id: row.id.clone().unwrap_or_default(),
@@ -80,15 +89,90 @@ fn outcome_from_row(row: LocalRecord) -> Result<SubmitOutcome, AppError> {
 }
 
 /// 입력 검사만 끝난 저장 (임베딩 전). 같은 저장이 보관함에 있는지 0ms 에 찾을 수 있게 멱등 키를 먼저 만든다
-struct Checked {
-    cc: String,
-    text: String,
-    text_hash: String,
-    from: Option<String>,
-    to: Option<String>,
-    bcc: Option<String>,
-    parent: Option<ParentRef>,
-    request_id: String,
+#[derive(Debug, Clone)]
+pub struct Checked {
+    pub cc: String,
+    pub text: String,
+    pub text_hash: String,
+    pub from: Option<String>,
+    pub to: Option<String>,
+    pub bcc: Option<String>,
+    pub parent: Option<ParentRef>,
+    pub request_id: String,
+}
+
+pub type StagedChecked = Checked;
+
+/// 코어/임베더 로드 전 0ms 단계에서 입력 검증과 멱등 키 생성을 수행한다.
+pub fn validate_submit_input(input: &SubmitInput) -> Result<Checked, AppError> {
+    let text = non_empty("text", &input.text)?;
+    if text.len() > MAX_TEXT_BYTES {
+        return Err(AppError::InvalidInput(format!(
+            "text must be at most {MAX_TEXT_BYTES} bytes"
+        )));
+    }
+    let cc = normalize_cc(&input.cc)?;
+    let from = input
+        .from
+        .as_deref()
+        .map(|a| normalize_address("from", a))
+        .transpose()?;
+    let to = input
+        .to
+        .as_deref()
+        .map(|a| normalize_address("to", a))
+        .transpose()?;
+    let bcc = input
+        .bcc
+        .as_deref()
+        .map(|a| normalize_address("bcc", a))
+        .transpose()?;
+    let parent = match (input.ref_.as_deref(), input.local_parent.as_deref()) {
+        (Some(_), Some(_)) => {
+            return Err(AppError::InvalidInput(
+                "ref and local_parent cannot both be set".into(),
+            ));
+        }
+        (Some(r), None) => Some(ParentRef::Server(validate_uuid("ref", r)?)),
+        (None, Some(local)) => Some(ParentRef::Local(non_empty("local_parent", local)?.to_string())),
+        (None, None) => None,
+    };
+    let text_hash = text_hash(text);
+    let parent_key = match &parent {
+        None => None,
+        Some(ParentRef::Server(id)) => Some(id.clone()),
+        Some(ParentRef::Local(local)) => Some(format!("local:{local}")),
+    };
+    let request_id = derive_idempotent_request_id(
+        &cc,
+        to.as_deref(),
+        bcc.as_deref(),
+        parent_key.as_deref(),
+        &text_hash,
+        now_ms(),
+    );
+    Ok(Checked {
+        cc,
+        text: text.to_string(),
+        text_hash,
+        from,
+        to,
+        bcc,
+        parent,
+        request_id,
+    })
+}
+
+/// 모델이 아직 없을 때도 입력 검증 + 로컬 욕설 사전 검사를 수행한다 (`None` 이면 욕설로 차단됨).
+pub fn check_and_filter_standalone<F: ProfanityFilter + ?Sized>(
+    input: &SubmitInput,
+    filter: &F,
+) -> Result<Option<Checked>, AppError> {
+    let checked = validate_submit_input(input)?;
+    if filter.check(&checked.text)? == Verdict::Profane {
+        return Ok(None);
+    }
+    Ok(Some(checked))
 }
 
 /// 검사와 임베딩이 끝난 저장 요청. parent는 답글일 때만 있다.
@@ -298,64 +382,41 @@ impl<B: EvalBackend, E: Embedder, F: ProfanityFilter> Evaluator<B, E, F> {
         self.embed_checked_input(checked)
     }
 
+    /// 입력 검사 + 토큰 예산 + 욕설 필터 (임베딩 없음, 락 밖 실행용).
+    pub fn check_and_filter(&self, input: &SubmitInput) -> Result<Option<Checked>, AppError> {
+        let checked = validate_submit_input(input)?;
+        let prompted = with_prompt(Role::Document, &checked.text);
+        self.check_token_budget(&prompted)?;
+        if self.filter.check(&checked.text)? == Verdict::Profane {
+            return Ok(None);
+        }
+        Ok(Some(checked))
+    }
+
+    /// 검사가 끝난 항목을 락 밖에서 임베딩해 `(SaveRequest, Option<ParentRef>)` 로 만든다.
+    pub fn embed_checked_standalone(&self, c: Checked) -> Result<(SaveRequest, Option<ParentRef>), AppError> {
+        let prompted = with_prompt(Role::Document, &c.text);
+        self.check_token_budget(&prompted)?;
+        let vector = self.embed_normalized(&prompted)?;
+        Ok((
+            SaveRequest {
+                request_id: c.request_id,
+                from: c.from,
+                to: c.to,
+                bcc: c.bcc,
+                cc: c.cc,
+                text: c.text,
+                text_hash: c.text_hash,
+                vector,
+                ref_: None,
+            },
+            c.parent,
+        ))
+    }
+
     /// 입력 검사와 멱등 키 (모델을 쓰지 않는다)
     fn check(&self, input: &SubmitInput) -> Result<Checked, AppError> {
-        let text = non_empty("text", &input.text)?;
-        if text.len() > MAX_TEXT_BYTES {
-            return Err(AppError::InvalidInput(format!(
-                "text must be at most {MAX_TEXT_BYTES} bytes"
-            )));
-        }
-        let cc = normalize_cc(&input.cc)?;
-        let from = input
-            .from
-            .as_deref()
-            .map(|a| normalize_address("from", a))
-            .transpose()?;
-        let to = input
-            .to
-            .as_deref()
-            .map(|a| normalize_address("to", a))
-            .transpose()?;
-        let bcc = input
-            .bcc
-            .as_deref()
-            .map(|a| normalize_address("bcc", a))
-            .transpose()?;
-        let parent = match (input.ref_.as_deref(), input.local_parent.as_deref()) {
-            (Some(_), Some(_)) => {
-                return Err(AppError::InvalidInput(
-                    "ref and local_parent cannot both be set".into(),
-                ));
-            }
-            (Some(r), None) => Some(ParentRef::Server(validate_uuid("ref", r)?)),
-            (None, Some(local)) => Some(ParentRef::Local(non_empty("local_parent", local)?.to_string())),
-            (None, None) => None,
-        };
-        let text_hash = text_hash(text);
-        let parent_key = match &parent {
-            None => None,
-            Some(ParentRef::Server(id)) => Some(id.clone()),
-            Some(ParentRef::Local(local)) => Some(format!("local:{local}")),
-        };
-        let request_id = derive_idempotent_request_id(
-            &cc,
-            to.as_deref(),
-            bcc.as_deref(),
-            parent_key.as_deref(),
-            &text_hash,
-            crate::queue::now_ms(),
-        );
-        Ok(Checked {
-            cc,
-            text: text.to_string(),
-            text_hash,
-            from,
-            to,
-            bcc,
-            parent,
-            request_id,
-        })
+        validate_submit_input(input)
     }
 
     /// 검사가 끝난 입력: 토큰 예산 -> 욕설 필터 -> 임베딩

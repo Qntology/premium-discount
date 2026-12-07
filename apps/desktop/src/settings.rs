@@ -40,6 +40,10 @@ pub struct Settings {
     pub auto_track: bool,
     /// 동일 기기의 raon-zena / louis-vision 컴패니언 창이 보이면 양보 연동할지 (기본 true)
     pub auto_link_companion: bool,
+    /// 로그인 후 평가·네비 코스를 자동으로 클라우드 업로드할지 (기본 false, Explicit Opt-In 또는 PD_AUTO_CLOUD_SYNC=1)
+    pub auto_cloud_sync: bool,
+    /// 로그인/익명 상태에서 공개 고스트 코스 조회(GET /nav/trials)를 허용할지 (기본 true)
+    pub allow_public_ghost_fetch: bool,
     /// 사용자가 env/config.json 으로 model_dir 을 직접 지정했는지 (false 면 공용 모델 폴더를 자동 탐색)
     pub model_dir_explicit: bool,
 }
@@ -58,6 +62,8 @@ struct FileConfig {
     auto_download_model: Option<bool>,
     auto_track: Option<bool>,
     auto_link_companion: Option<bool>,
+    auto_cloud_sync: Option<bool>,
+    allow_public_ghost_fetch: Option<bool>,
 }
 
 /// 빈 문자열은 지정하지 않은 것으로 본다
@@ -150,6 +156,8 @@ pub fn resolve(env: &dyn Fn(&str) -> Option<String>, config_dir: &Path, default_
         .unwrap_or_else(|| !parse_bool(non_empty(env("TAURI_WEBVIEW_AUTOMATION"))).unwrap_or(false));
     let auto_track = parse_bool(non_empty(env("PD_AUTO_TRACK"))).or(file.auto_track).unwrap_or(true);
     let auto_link_companion = parse_bool(non_empty(env("PD_AUTO_LINK_COMPANION"))).or(file.auto_link_companion).unwrap_or(true);
+    let auto_cloud_sync = parse_bool(non_empty(env("PD_AUTO_CLOUD_SYNC"))).or(file.auto_cloud_sync).unwrap_or(false);
+    let allow_public_ghost_fetch = parse_bool(non_empty(env("PD_ALLOW_PUBLIC_GHOST_FETCH"))).or(file.allow_public_ghost_fetch).unwrap_or(true);
     Ok(Settings {
         model_dir,
         data_dir,
@@ -164,8 +172,35 @@ pub fn resolve(env: &dyn Fn(&str) -> Option<String>, config_dir: &Path, default_
         auto_download_model,
         auto_track,
         auto_link_companion,
+        auto_cloud_sync,
+        allow_public_ghost_fetch,
         model_dir_explicit,
     })
+}
+
+impl Settings {
+    /// `auto_cloud_sync` 및 `allow_public_ghost_fetch` 를 `config.json` 에 기존 필드와 병합해 원자적으로 저장한다.
+    pub fn persist_sync_flags(&self) -> Result<(), String> {
+        if let Some(parent) = self.config_path.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| format!("설정 폴더를 만들지 못했습니다 ({}): {e}", parent.display()))?;
+        }
+        let mut root = match std::fs::read_to_string(&self.config_path) {
+            Ok(raw) => serde_json::from_str::<serde_json::Value>(&raw)
+                .ok()
+                .and_then(|v| v.as_object().cloned())
+                .unwrap_or_default(),
+            Err(_) => serde_json::Map::new(),
+        };
+        root.insert("auto_cloud_sync".into(), serde_json::Value::Bool(self.auto_cloud_sync));
+        root.insert(
+            "allow_public_ghost_fetch".into(),
+            serde_json::Value::Bool(self.allow_public_ghost_fetch),
+        );
+        let bytes = serde_json::to_vec_pretty(&serde_json::Value::Object(root))
+            .map_err(|e| format!("설정을 직렬화하지 못했습니다: {e}"))?;
+        premium_discount_app::utils::write_file_atomic(&self.config_path, &bytes)
+            .map_err(|e| format!("설정을 저장하지 못했습니다 ({}): {e}", self.config_path.display()))
+    }
 }
 
 #[cfg(test)]
@@ -285,5 +320,20 @@ mod tests {
         let s2 = resolve(&env, &cfg, &data).unwrap();
         assert!(!s2.auto_download_model);
         assert!(!s2.auto_track);
+    }
+
+    #[test]
+    fn cloud_sync_defaults_false_and_persists_flags() {
+        let (cfg, data) = (temp("cloud-sync-cfg"), temp("cloud-sync-data"));
+        let mut s = resolve(&no_env, &cfg, &data).unwrap();
+        assert!(!s.auto_cloud_sync, "desktop default must require explicit consent");
+        assert!(s.allow_public_ghost_fetch);
+        s.auto_cloud_sync = true;
+        s.allow_public_ghost_fetch = false;
+        s.persist_sync_flags().unwrap();
+
+        let reloaded = resolve(&no_env, &cfg, &data).unwrap();
+        assert!(reloaded.auto_cloud_sync);
+        assert!(!reloaded.allow_public_ghost_fetch);
     }
 }

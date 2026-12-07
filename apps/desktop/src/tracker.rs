@@ -11,15 +11,17 @@
 //! 6. Records focused program/tab action logs as checkpoints & courses into `NavTrialStore` (100% login-free)
 //!    and purges the last 5 seconds on privacy lockdown.
 
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use premium_discount_app::commands::CloudSyncPolicy;
 use premium_discount_app::nav::{
     payment_route, receipt_finish_page, scrub_name, structure_template, url_template, PrivacyStateMachine,
     PrivacyTrigger, StepKind, SurfaceSignature, ZeroPixelProbe,
 };
 use premium_discount_app::nav_trials::NavTrialStore;
+use premium_discount_app::staging::StagingJournal;
 use premium_discount_app::schema::{canonical_app_cc, normalize_cc};
 use premium_discount_app::window::{
     assess_surfaces, foreground_window, is_os_secure_input_active, platform_window_probe_supported,
@@ -293,15 +295,25 @@ fn eval_tick(
     )
 }
 
+/// 모델 준비(`m_ready`) 여부와 무관하게 로컬 네비게이션 기록 활성 여부를 결정한다.
+pub fn compute_tracking_active(auto_track: bool, locked: bool, incognito: bool, cc: &str) -> bool {
+    auto_track && !locked && !incognito && !cc.is_empty()
+}
+
+#[allow(clippy::too_many_arguments)]
 pub fn spawn_tracker(
     app: AppHandle,
     stop: Arc<AtomicBool>,
     model_ready: Arc<AtomicBool>,
     auto_track: bool,
     nav_store: Arc<Mutex<NavTrialStore>>,
+    staging: Arc<Mutex<StagingJournal>>,
+    privacy_epoch: Arc<AtomicU64>,
     active_cc_slot: Arc<Mutex<Option<String>>>,
     last_context_slot: Arc<Mutex<ActiveContextPayload>>,
     sync_notify: Arc<tokio::sync::Notify>,
+    vectorize_notify: Arc<tokio::sync::Notify>,
+    sync_policy: Arc<RwLock<CloudSyncPolicy>>,
 ) {
     std::thread::Builder::new()
         .name("pd-standalone-tracker".into())
@@ -344,7 +356,8 @@ pub fn spawn_tracker(
 
                 let m_ready = model_ready.load(Ordering::Acquire);
                 payload.model_ready = m_ready;
-                payload.tracking_active = auto_track && m_ready && !payload.locked && !payload.incognito && !payload.cc.is_empty();
+                payload.tracking_active =
+                    compute_tracking_active(auto_track, payload.locked, payload.incognito, &payload.cc);
 
                 if !payload.cc.is_empty() && !payload.incognito && !payload.locked {
                     if let Ok(mut slot) = active_cc_slot.lock() {
@@ -357,8 +370,13 @@ pub fn spawn_tracker(
 
                 let mut nav_changed = false;
                 if should_purge {
+                    // Bump privacy_epoch FIRST so any in-flight vectorization pass aborts before commit.
+                    privacy_epoch.fetch_add(1, Ordering::Release);
                     if let Ok(mut store) = nav_store.lock() {
                         store.purge_recent_on_privacy_lock(t_ms, 5_000);
+                    }
+                    if let Ok(mut st) = staging.lock() {
+                        let _ = st.purge_recent_on_privacy_lock(t_ms, 5_000);
                     }
                     recorder.last_surface_key = None;
                     recorder.last_control_key = None;
@@ -372,7 +390,14 @@ pub fn spawn_tracker(
                             if let Ok(mut store) = nav_store.lock() {
                                 if store.auto_finish_on_app_switch(prev, t_ms).is_some() {
                                     nav_changed = true;
-                                    sync_notify.notify_one();
+                                    vectorize_notify.notify_one();
+                                    let allow_sync = sync_policy
+                                        .read()
+                                        .map(|p| p.auto_cloud_sync)
+                                        .unwrap_or(false);
+                                    if allow_sync {
+                                        sync_notify.notify_one();
+                                    }
                                 }
                             }
                             recorder.last_surface_key = None;
@@ -559,5 +584,14 @@ mod tests {
         );
         assert!(p_way.locked && purge_way);
         assert_eq!(p_way.lock_reason.as_deref(), Some("wayland_isolation"));
+    }
+
+    #[test]
+    fn model_free_tracking_active_independent_of_model_ready() {
+        assert!(compute_tracking_active(true, false, false, "shop.example"));
+        assert!(!compute_tracking_active(false, false, false, "shop.example"));
+        assert!(!compute_tracking_active(true, true, false, "shop.example"));
+        assert!(!compute_tracking_active(true, false, true, "shop.example"));
+        assert!(!compute_tracking_active(true, false, false, ""));
     }
 }

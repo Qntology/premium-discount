@@ -12,16 +12,21 @@
 //! - flush와 sync_status: 서버가 받았는데 행을 갱신하기 전에 죽으면, 다시 열 때 그 행은 `queued`로 남아 있다.
 //!   같은 request_id로 다시 보내면 서버가 중복 저장하지 않고 처음 결과를 돌려준다 (멱등).
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
+use std::sync::{Arc, Mutex};
 
 use serde_json::Value;
 
 use crate::api::{EvalBackend, SaveRequest};
 use crate::error::AppError;
-use crate::local::{local_seq, LocalDb, LocalMatch, LocalRecord, LocalState, SqlValue};
+use crate::local::{local_seq, LocalDb, LocalMatch, LocalRecord, LocalState, SqlValue, FRAGMENT_COMPACT_THRESHOLD};
 use crate::queue::{
-    now_ms, FlushReport, OfflineQueue, ParentRef, PendingSave, Resolution, SyncReport, Tracked,
+    now_ms, run_flush_snapshot, run_sync_snapshot, FlushNetworkOutcome, FlushReport, FlushSnapshot,
+    OfflineQueue, ParentRef, PendingSave, Resolution, SyncNetworkOutcome, SyncReport, SyncSnapshot,
+    Tracked,
 };
+use crate::staging::{StagedEntry, StagingJournal};
 use crate::votes::VoteStore;
 
 /// 이전 JSON 큐를 옮긴 결과
@@ -40,7 +45,9 @@ pub struct Outbox {
     queue: OfflineQueue,
     /// 추천/비추천 투표와 판정 캐시 (같은 폴더의 다른 표, votes.rs)
     votes: VoteStore,
-    /// 마지막으로 작은 파일을 합친 시각 (밀리초). [`Outbox::maintain_if_due`] 가 본다
+    /// 백그라운드 벡터화·로컬 전용 보관 저널 (0 ms 스테이징과 공유)
+    staging: Arc<Mutex<StagingJournal>>,
+    /// 마지막으로 작은 파일을 합친 시각 (밀리초). [`Outbox::maintain_if_needed`] 가 본다
     last_maintained_ms: i64,
 }
 
@@ -51,12 +58,32 @@ impl Outbox {
     /// 폴더를 열고, `queued`와 `pending` 행에서 큐를 되살린다.
     pub async fn open(dir: impl AsRef<Path>) -> Result<Self, AppError> {
         let dir = dir.as_ref();
+        let staging = Arc::new(Mutex::new(StagingJournal::open(dir)?));
+        Self::open_with_staging(dir, staging).await
+    }
+
+    /// 사전 생성된 `StagingJournal` 핸들을 공유해 보관함을 연다 (`CoreState::Empty` -> `Ready` 연속성 보장).
+    pub async fn open_with_staging(
+        dir: impl AsRef<Path>,
+        staging: Arc<Mutex<StagingJournal>>,
+    ) -> Result<Self, AppError> {
+        let dir = dir.as_ref();
         let db = LocalDb::open(dir).await?;
         // 정리는 실패해도 데이터는 그대로이므로 열기를 막지 않는다 (다음에 다시 시도한다)
         let _ = db.optimize().await;
-        let queue = Self::rebuild(&db).await?;
+        let queue = Self::rebuild(&db, &staging).await?;
         let votes = VoteStore::open(dir).await?;
-        Ok(Self { db, queue, votes, last_maintained_ms: now_ms() })
+        Ok(Self {
+            db,
+            queue,
+            votes,
+            staging,
+            last_maintained_ms: now_ms(),
+        })
+    }
+
+    pub fn staging(&self) -> &Arc<Mutex<StagingJournal>> {
+        &self.staging
     }
 
     /// 투표 보관함과 판정 캐시
@@ -71,7 +98,19 @@ impl Outbox {
 
     /// 마지막 정리에서 `every_ms` 가 지났으면 정리한다 (보낼 것이 없을 때 부른다: cmd_flush_outbox). 정리했으면 Some
     pub async fn maintain_if_due(&mut self, now: i64, every_ms: i64) -> Option<Result<(), AppError>> {
-        if now - self.last_maintained_ms < every_ms {
+        self.maintain_if_needed(now, every_ms, true).await
+    }
+
+    /// fragment 누적 임계치(`FRAGMENT_COMPACT_THRESHOLD`) 도달 또는 워커 유휴 주기 경과 시 LanceDB 를 압축한다.
+    pub async fn maintain_if_needed(
+        &mut self,
+        now: i64,
+        every_ms: i64,
+        worker_idle: bool,
+    ) -> Option<Result<(), AppError>> {
+        let fragment_pressure = self.db.writes_since_optimize() >= FRAGMENT_COMPACT_THRESHOLD;
+        let idle_due = worker_idle && now - self.last_maintained_ms >= every_ms;
+        if !fragment_pressure && !idle_due {
             return None;
         }
         self.last_maintained_ms = now;
@@ -92,12 +131,23 @@ impl Outbox {
         self.queue.awaiting_result()
     }
 
-    async fn rebuild(db: &LocalDb) -> Result<OfflineQueue, AppError> {
-        // 1. 아직 못 보낸 항목 (벡터가 있어야 다시 보낼 수 있다). 만든 순서, 같으면 번호 순서
+    async fn rebuild(db: &LocalDb, staging: &Arc<Mutex<StagingJournal>>) -> Result<OfflineQueue, AppError> {
+        let local_only: BTreeSet<String> = staging
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .local_only_ids()
+            .into_iter()
+            .collect();
+        // 1. 아직 못 보낸 항목 (벡터가 있어야 다시 보낼 수 있다). 로컬 전용 보관 항목은 전송 큐에서 뺀다.
         let mut queued_rows = db.by_state(LocalState::Queued, true).await?;
         queued_rows.sort_by_key(|r| (r.created_at, local_seq(&r.local_id).unwrap_or(0)));
         let mut pending = Vec::with_capacity(queued_rows.len());
+        let mut in_queue: BTreeSet<String> = BTreeSet::new();
         for r in &queued_rows {
+            if local_only.contains(&r.local_id) {
+                continue;
+            }
+            in_queue.insert(r.local_id.clone());
             pending.push(pending_from_row(r)?);
         }
 
@@ -117,11 +167,11 @@ impl Outbox {
         }
 
         // 3. 못 보낸 항목이 가리키는 로컬 부모 중, 큐 밖에서 이미 처리된 것의 결과
-        let in_queue: std::collections::BTreeSet<&str> = queued_rows.iter().map(|r| r.local_id.as_str()).collect();
         let mut wanted: Vec<&str> = queued_rows
             .iter()
+            .filter(|r| !local_only.contains(&r.local_id))
             .filter_map(|r| r.parent_local.as_deref())
-            .filter(|p| !in_queue.contains(p))
+            .filter(|p| !in_queue.contains(*p))
             .collect();
         wanted.sort_unstable();
         wanted.dedup();
@@ -169,11 +219,157 @@ impl Outbox {
         Ok(local_id)
     }
 
-    /// 큐 앞에서부터 서버로 보내고, 결과를 해당 행에 반영한다.
-    pub async fn flush<B: EvalBackend + ?Sized>(&mut self, backend: &B) -> FlushReport {
-        let mut report = self.queue.flush(backend).await;
+    /// 백그라운드 워커가 벡터화를 끝낸 스테이징 항목들을 단일 LanceDB 배치로 기록한다.
+    /// `auto_cloud_sync == true` 면 `OfflineQueue` 에도 넣고, `false` 면 `local_only_ids` 에만 남긴다.
+    pub async fn commit_vectorized_batch(
+        &mut self,
+        items: Vec<(StagedEntry, Vec<f32>)>,
+        auto_cloud_sync: bool,
+        now_ms: i64,
+    ) -> Result<(usize, usize), AppError> {
+        if items.is_empty() {
+            return Ok((0, 0));
+        }
+        let mut records = Vec::with_capacity(items.len());
+        let mut to_queue = Vec::new();
+        let mut committed_req_ids = Vec::with_capacity(items.len());
+        let mut committed_local_only_ids = Vec::new();
+
+        for (entry, vector) in items {
+            committed_req_ids.push(entry.request_id.clone());
+            if self.db.get(&entry.request_id, false).await?.is_some() {
+                continue;
+            }
+            let (ref_, parent_local) = match &entry.parent {
+                Some(ParentRef::Server(id)) => (Some(id.clone()), None),
+                Some(ParentRef::Local(local)) => (None, Some(local.clone())),
+                None => (None, None),
+            };
+            let local_id = if entry.local_id.trim().is_empty() {
+                format!("local-{}", self.queue.allocate_local_seq())
+            } else {
+                if let Some(seq) = local_seq(&entry.local_id) {
+                    self.queue.ensure_min_seq(seq);
+                }
+                entry.local_id.clone()
+            };
+            let record = LocalRecord {
+                request_id: entry.request_id.clone(),
+                local_id: local_id.clone(),
+                id: None,
+                root: None,
+                ref_,
+                parent_local,
+                cc: entry.cc.clone(),
+                from: entry.from.clone(),
+                to: entry.to.clone(),
+                bcc: entry.bcc.clone(),
+                text: entry.text.clone(),
+                text_hash: entry.text_hash.clone(),
+                vector: Some(vector.clone()),
+                state: LocalState::Queued,
+                attempts: 0,
+                reason: None,
+                created_at: entry.created_at,
+                updated_at: now_ms.max(entry.created_at),
+            };
+            if auto_cloud_sync {
+                to_queue.push(PendingSave {
+                    local_id: local_id.clone(),
+                    request_id: entry.request_id.clone(),
+                    cc: entry.cc,
+                    text: entry.text,
+                    text_hash: entry.text_hash,
+                    vector,
+                    from: entry.from,
+                    to: entry.to,
+                    bcc: entry.bcc,
+                    parent: entry.parent,
+                    attempts: 0,
+                    created_at: entry.created_at,
+                });
+            } else {
+                committed_local_only_ids.push(local_id);
+            }
+            records.push(record);
+        }
+
+        let indexed = records.len();
+        if !records.is_empty() {
+            self.db.upsert_batch(&records).await?;
+        }
+        let mut queued_sync = 0;
+        for pending in to_queue {
+            if let Some(ParentRef::Local(local)) = &pending.parent {
+                if self.queue.pending_item(local).is_none() {
+                    if let Some(row) = self.db.get_by_local_id(local, false).await? {
+                        if let Some(res) = resolution_of(&row) {
+                            self.queue.learn_resolution(local, res);
+                        }
+                    }
+                }
+            }
+            if self.queue.enqueue_existing(pending)? {
+                queued_sync += 1;
+            }
+        }
+        self.staging
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .mark_vectorized_committed(&committed_req_ids, &committed_local_only_ids)?;
+        Ok((indexed, queued_sync))
+    }
+
+    /// 사용자가 자동 클라우드 동기화를 켜거나 수동 전송을 요청할 때 `local_only_ids` 를 전송 큐로 승격한다.
+    pub async fn promote_local_only_to_queued(&mut self) -> Result<usize, AppError> {
+        let local_ids = self
+            .staging
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .take_local_only_ids()?;
+        if local_ids.is_empty() {
+            return Ok(0);
+        }
+        let mut rows = Vec::new();
+        for lid in &local_ids {
+            if let Some(r) = self.db.get_by_local_id(lid, true).await? {
+                if r.state == LocalState::Queued && r.vector.is_some() {
+                    rows.push(r);
+                }
+            }
+        }
+        rows.sort_by_key(|r| (r.created_at, local_seq(&r.local_id).unwrap_or(0)));
+        let mut promoted = 0;
+        for r in rows {
+            if let Some(local_parent) = &r.parent_local {
+                if self.queue.pending_item(local_parent).is_none() {
+                    if let Some(parent_row) = self.db.get_by_local_id(local_parent, false).await? {
+                        if let Some(res) = resolution_of(&parent_row) {
+                            self.queue.learn_resolution(local_parent, res);
+                        }
+                    }
+                }
+            }
+            let item = pending_from_row(&r)?;
+            if self.queue.enqueue_existing(item)? {
+                promoted += 1;
+            }
+        }
+        Ok(promoted)
+    }
+
+    pub(crate) fn flush_snapshot(&self) -> FlushSnapshot {
+        self.queue.flush_snapshot()
+    }
+
+    pub(crate) fn sync_snapshot(&self) -> SyncSnapshot {
+        self.queue.sync_snapshot()
+    }
+
+    pub(crate) async fn apply_flush_outcome(&mut self, net: FlushNetworkOutcome) -> FlushReport {
+        let report = self.queue.apply_flush_outcome(net);
         let now = now_ms();
-        let mut first_error: Option<String> = None;
+        let mut first_error: Option<String> = report.persist_error.clone();
         let mut note = |r: Result<(), AppError>| {
             if let Err(e) = r {
                 first_error.get_or_insert(e.to_string());
@@ -216,7 +412,6 @@ impl Outbox {
                     .await,
             );
         }
-        // 재시도 중인 항목의 시도 횟수
         let retrying: Vec<(String, u32)> = self
             .queue
             .pending_items()
@@ -233,16 +428,15 @@ impl Outbox {
                     .await,
             );
         }
-
+        let mut report = report;
         report.persist_error = first_error;
         report
     }
 
-    /// 서버가 접수만 한 항목의 최종 결과를 물어보고 행에 반영한다.
-    pub async fn sync_status<B: EvalBackend + ?Sized>(&mut self, backend: &B) -> SyncReport {
-        let mut report = self.queue.sync_status(backend).await;
+    pub(crate) async fn apply_sync_outcome(&mut self, net: SyncNetworkOutcome) -> SyncReport {
+        let mut report = self.queue.apply_sync_outcome(net);
         let now = now_ms();
-        let mut first_error: Option<String> = None;
+        let mut first_error: Option<String> = report.persist_error.clone();
         let mut note = |r: Result<(), AppError>| {
             if let Err(e) = r {
                 first_error.get_or_insert(e.to_string());
@@ -295,6 +489,20 @@ impl Outbox {
         report
     }
 
+    /// 큐 앞에서부터 서버로 보내고, 결과를 해당 행에 반영한다.
+    pub async fn flush<B: EvalBackend + ?Sized>(&mut self, backend: &B) -> FlushReport {
+        let snapshot = self.flush_snapshot();
+        let net = run_flush_snapshot(snapshot, backend).await;
+        self.apply_flush_outcome(net).await
+    }
+
+    /// 서버가 접수만 한 항목의 최종 결과를 물어보고 행에 반영한다.
+    pub async fn sync_status<B: EvalBackend + ?Sized>(&mut self, backend: &B) -> SyncReport {
+        let snapshot = self.sync_snapshot();
+        let net = run_sync_snapshot(snapshot, backend).await;
+        self.apply_sync_outcome(net).await
+    }
+
     /// 내 글 검색 (로컬 벡터 검색). 질의 벡터는 서버 검색과 같은 방식으로 만들어 넘긴다.
     pub async fn search(&self, vector: &[f32], top_k: usize, cc: Option<&str>) -> Result<Vec<LocalMatch>, AppError> {
         self.db.search(vector, top_k, cc).await
@@ -304,11 +512,35 @@ impl Outbox {
         self.db.get(request_id, false).await
     }
 
-    /// since_ms 이후에 바뀐 행을 화면 캐시(Dexie) 형태로 돌려준다. 화면은 이 행을 그대로 `bulkPut`하면 된다.
+    /// since_ms 이후에 바뀐 행을 화면 캐시(Dexie) 형태로 돌려준다 (LanceDB UNION 스테이징 저널).
     pub async fn cache_rows_since(&self, since_ms: i64) -> Result<Vec<Value>, AppError> {
-        let mut rows = self.db.changed_since(since_ms).await?;
-        rows.sort_by_key(|r| (r.updated_at, local_seq(&r.local_id).unwrap_or(0)));
-        Ok(rows.iter().map(LocalRecord::to_cache_row).collect())
+        let rows = self.db.changed_since(since_ms).await?;
+        let mut by_req: BTreeMap<String, Value> = BTreeMap::new();
+        for r in &rows {
+            by_req.insert(r.request_id.clone(), r.to_cache_row());
+        }
+        let staged_rows = self
+            .staging
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .cache_rows_since(since_ms);
+        for row in staged_rows {
+            if let Some(req_id) = row.get("request_id").and_then(Value::as_str) {
+                by_req.entry(req_id.to_string()).or_insert(row);
+            }
+        }
+        let mut out: Vec<Value> = by_req.into_values().collect();
+        out.sort_by_key(|v| {
+            let updated = v.get("updated_at").and_then(Value::as_i64).unwrap_or(0);
+            let lid = v
+                .get("data")
+                .and_then(|d| d.get("local_id"))
+                .and_then(Value::as_str)
+                .and_then(local_seq)
+                .unwrap_or(0);
+            (updated, lid)
+        });
+        Ok(out)
     }
 
     /// 이전 버전의 JSON 큐 파일을 로컬 저장소로 옮긴다. 같은 request_id가 이미 있으면 건너뛰므로 다시 실행해도 안전하다.
@@ -371,7 +603,7 @@ impl Outbox {
             report.tracked += 1;
         }
 
-        self.queue = Self::rebuild(&self.db).await?;
+        self.queue = Self::rebuild(&self.db, &self.staging).await?;
         Ok(report)
     }
 }
@@ -878,6 +1110,85 @@ mod tests {
         let mut ob = Outbox::open(&dir).await.unwrap();
         let none = std::env::temp_dir().join("pd-no-such-queue-file.json");
         assert_eq!(ob.import_json_queue(&none).await.unwrap(), ImportReport::default());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn local_only_vectorized_batch_stays_searchable_but_skips_cloud_queue_until_promoted() {
+        let dir = temp_dir("ob-local-only");
+        let staging = Arc::new(Mutex::new(StagingJournal::open(&dir).unwrap()));
+        let entry = staging
+            .lock()
+            .unwrap()
+            .enqueue_evaluation(
+                "req-local-1".into(),
+                "example.com".into(),
+                "로컬 전용 평가 메모".into(),
+                crate::api::text_hash("로컬 전용 평가 메모"),
+                None,
+                None,
+                None,
+                None,
+                1_000,
+            )
+            .unwrap();
+
+        let mut ob = Outbox::open_with_staging(&dir, staging.clone()).await.unwrap();
+        // Before vectorization finishes, cache_rows_since already exposes the staged item.
+        let staged_rows = ob.cache_rows_since(0).await.unwrap();
+        assert_eq!(staged_rows.len(), 1);
+        assert_eq!(staged_rows[0]["data"]["local_id"], entry.local_id);
+
+        // Commit vectorized batch with auto_cloud_sync = false.
+        let (indexed, queued_sync) = ob
+            .commit_vectorized_batch(vec![(entry.clone(), axis(3))], false, 2_000)
+            .await
+            .unwrap();
+        assert_eq!((indexed, queued_sync), (1, 0));
+        assert_eq!(ob.queued(), 0, "local-only entry must not enter cloud OfflineQueue");
+        assert!(!ob.search(&axis(3), 5, Some("example.com")).await.unwrap().is_empty());
+
+        // Reopen Outbox with shared StagingJournal -> local-only item still excluded from cloud queue.
+        drop(ob);
+        let staging_reopened = Arc::new(Mutex::new(StagingJournal::open(&dir).unwrap()));
+        let mut ob2 = Outbox::open_with_staging(&dir, staging_reopened).await.unwrap();
+        assert_eq!(ob2.queued(), 0);
+
+        // Explicitly opt into cloud sync -> promotes local-only entry into OfflineQueue.
+        let promoted = ob2.promote_local_only_to_queued().await.unwrap();
+        assert_eq!(promoted, 1);
+        assert_eq!(ob2.queued(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn fragment_threshold_triggers_compaction_even_while_queued() {
+        let dir = temp_dir("ob-compact");
+        let mut ob = Outbox::open(&dir).await.unwrap();
+        for i in 0..FRAGMENT_COMPACT_THRESHOLD {
+            let r = req(100 + i);
+            ob.db().upsert(&record_from_pending(&PendingSave {
+                local_id: format!("local-{}", i + 1),
+                request_id: r.request_id,
+                cc: r.cc,
+                text: r.text,
+                text_hash: r.text_hash,
+                vector: r.vector,
+                from: None,
+                to: None,
+                bcc: None,
+                parent: None,
+                attempts: 0,
+                created_at: 1_000,
+            }))
+            .await
+            .unwrap();
+        }
+        assert!(ob.db().writes_since_optimize() >= FRAGMENT_COMPACT_THRESHOLD);
+        let res = ob.maintain_if_needed(2_000, MAINTAIN_EVERY_MS, false).await;
+        assert!(res.is_some());
+        assert!(res.unwrap().is_ok());
+        assert_eq!(ob.db().writes_since_optimize(), 0);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

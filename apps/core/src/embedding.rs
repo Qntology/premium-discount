@@ -9,6 +9,30 @@ pub const EMBEDDING_DIM: usize = 768;
 pub trait Embedder: Send + Sync {
     fn embed(&self, text: &str) -> Result<Vec<f32>, AppError>;
 
+    /// 여러 텍스트를 한 번에 임베딩한다 (기본 구현은 순차 `embed`).
+    fn embed_batch(&self, texts: &[&str]) -> Result<Vec<Vec<f32>>, AppError> {
+        texts.iter().map(|t| self.embed(t)).collect()
+    }
+
+    /// `EpochWatch` 경계마다 개인 화면 세대를 확인하며 배치 임베딩을 수행한다.
+    fn embed_batch_watched(
+        &self,
+        texts: &[&str],
+        watch: Option<&lv_core::watch::EpochWatch<'_>>,
+    ) -> Result<Vec<Vec<f32>>, AppError> {
+        if let Some(w) = watch {
+            w.check().map_err(|e| AppError::Embed(e.to_string()))?;
+        }
+        let mut out = Vec::with_capacity(texts.len());
+        for t in texts {
+            if let Some(w) = watch {
+                w.check().map_err(|e| AppError::Embed(e.to_string()))?;
+            }
+            out.push(self.embed(t)?);
+        }
+        Ok(out)
+    }
+
     /// `embed`가 이 문자열에 쓸 토큰 수 (특수 토큰 포함). 모델을 돌리기 전에 입력이 예산을 넘는지 확인하는 데 쓴다.
     /// 토큰을 셀 수 없는 임베더(테스트용 가짜 등)는 None을 돌려주고, 그러면 사전 검사를 건너뛴다.
     fn token_count(&self, _text: &str) -> Result<Option<usize>, AppError> {
@@ -24,6 +48,18 @@ pub trait Embedder: Send + Sync {
 impl<T: Embedder + ?Sized> Embedder for Arc<T> {
     fn embed(&self, text: &str) -> Result<Vec<f32>, AppError> {
         (**self).embed(text)
+    }
+
+    fn embed_batch(&self, texts: &[&str]) -> Result<Vec<Vec<f32>>, AppError> {
+        (**self).embed_batch(texts)
+    }
+
+    fn embed_batch_watched(
+        &self,
+        texts: &[&str],
+        watch: Option<&lv_core::watch::EpochWatch<'_>>,
+    ) -> Result<Vec<Vec<f32>>, AppError> {
+        (**self).embed_batch_watched(texts, watch)
     }
 
     fn residency(&self) -> Option<crate::residency::ResidencyReport> {

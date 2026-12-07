@@ -17,6 +17,7 @@ use lv_core::gemma_embed::{
 use lv_core::gemma_vision::{RgbImage, VisionTower};
 use lv_core::qcache::{cache_path, Fingerprint, QCache};
 use lv_core::quant::{Bits, Kernel, QuantEncoder, QuantRecipe, TowerQuant, TowerQuantPlan};
+pub use lv_core::watch::{EpochWatch, VisionAbort};
 // 긴 글 천공의 문단 고르기: 낱말 단위 조건 · 금액과 nms 부정 절 (lv-core 의 부분 문자열 고르기는 "회원" · "원하는" 도 금액으로 남긴다)
 use premium_discount_relay::select_perforated_paragraphs;
 use tokenizers::Tokenizer;
@@ -128,6 +129,7 @@ impl EmbeddingGemma {
     }
 
     pub fn load_with_on(dir: &Path, options: LoadOptions, device: Device) -> Result<Self, AppError> {
+        validate_compute_dtype(DType::F32)?;
         let tokenizer = Tokenizer::from_file(dir.join(TOKENIZER_FILE))
             .map_err(|e| AppError::Embed(format!("토크나이저 로드 실패: {e}")))?;
         let weights = weights_file(dir).ok_or_else(|| {
@@ -293,6 +295,49 @@ impl EmbeddingGemma {
     /// 정준 전체 경로(`EmbedMode::CanonicalFull`) 임베딩 (서버 색인·검색 대칭 기본값).
     pub fn embed_parts(&self, parts: &[Part]) -> Result<Vec<f32>, AppError> {
         self.embed_parts_with_mode(parts, EmbedMode::CanonicalFull)
+    }
+
+    /// Slot T 마이크로배치(16개 단위) 텍스트 임베딩 + 개인 화면 세대(`EpochWatch`) 확인.
+    pub fn embed_texts_batch(
+        &self,
+        texts: &[&str],
+        watch: Option<&EpochWatch<'_>>,
+    ) -> Result<Vec<Vec<f32>>, AppError> {
+        const SLOT_T_MICRO_BATCH: usize = 16;
+        if texts.is_empty() {
+            return Ok(Vec::new());
+        }
+        let bos = self.special(BOS_ID)?;
+        let eos = self.special(EOS_ID)?;
+        let mut out = Vec::with_capacity(texts.len());
+        for chunk in texts.chunks(SLOT_T_MICRO_BATCH) {
+            if let Some(w) = watch {
+                w.check()
+                    .map_err(|_| AppError::Embed("privacy epoch changed before batch".into()))?;
+            }
+            let mut seqs = Vec::with_capacity(chunk.len());
+            for &text in chunk {
+                let encoding = self
+                    .tokenizer
+                    .encode(text, false)
+                    .map_err(|e| AppError::Embed(format!("토큰화 실패: {e}")))?;
+                let tok = self
+                    .model
+                    .token_embeddings(encoding.get_ids())
+                    .map_err(embed_error("텍스트 임베딩 실패"))?;
+                let seq = Tensor::cat(&[bos.clone(), tok, eos.clone()], 0)
+                    .map_err(embed_error("입력 조립 실패"))?;
+                let total = seq.dim(0).map_err(embed_error("길이 계산 실패"))?;
+                check_total(total)?;
+                seqs.push(seq);
+            }
+            let vecs = self
+                .model
+                .embed_embeds_batch(&seqs, watch)
+                .map_err(|e| AppError::Embed(format!("배치 임베딩 실패: {e}")))?;
+            out.extend(vecs);
+        }
+        Ok(out)
     }
 
     /// 지정한 [`EmbedMode`]로 텍스트·이미지·비디오·오디오 조각 목록을 768차원 정규 벡터로 임베딩한다.
@@ -513,6 +558,34 @@ impl Embedder for SymmetricGemmaEmbedder {
         self.embed_canonical(&[Part::Text(text)])
     }
 
+    fn embed_batch(&self, texts: &[&str]) -> Result<Vec<Vec<f32>>, AppError> {
+        self.embed_batch_watched(texts, None)
+    }
+
+    fn embed_batch_watched(
+        &self,
+        texts: &[&str],
+        watch: Option<&EpochWatch<'_>>,
+    ) -> Result<Vec<Vec<f32>>, AppError> {
+        match &self.backend {
+            SymmetricBackend::Live(g) => g.embed_texts_batch(texts, watch),
+            SymmetricBackend::Deterministic(g) => {
+                let mut out = Vec::with_capacity(texts.len());
+                for t in texts {
+                    if let Some(w) = watch {
+                        w.check()
+                            .map_err(|_| AppError::Embed("privacy epoch changed during batch".into()))?;
+                    }
+                    out.push(
+                        g.embed_parts_with_mode(&[GemmaPart::Text(t)], EmbedMode::CanonicalFull)
+                            .map_err(|e| AppError::Embed(e.to_string()))?,
+                    );
+                }
+                Ok(out)
+            }
+        }
+    }
+
     fn token_count(&self, text: &str) -> Result<Option<usize>, AppError> {
         match &self.backend {
             SymmetricBackend::Live(g) => g.token_count(text),
@@ -572,9 +645,27 @@ fn tower_inventory(weights: &Path) -> candle_core::Result<([bool; 2], [u64; 2])>
     Ok((installed, bytes))
 }
 
+/// `DType::F16` 활성 오버플로를 막기 위한 연산 정밀도 검증 (`BF16`/`F32`만 허용).
+pub fn validate_compute_dtype(dtype: DType) -> Result<(), AppError> {
+    lv_core::gemma_embed::validate_embedding_compute_dtype(dtype)
+        .map_err(|e| AppError::Embed(format!("임베딩 연산 정밀도 검증 실패: {e}")))
+}
+
 impl Embedder for EmbeddingGemma {
     fn embed(&self, text: &str) -> Result<Vec<f32>, AppError> {
         self.embed_parts(&[Part::Text(text)])
+    }
+
+    fn embed_batch(&self, texts: &[&str]) -> Result<Vec<Vec<f32>>, AppError> {
+        self.embed_texts_batch(texts, None)
+    }
+
+    fn embed_batch_watched(
+        &self,
+        texts: &[&str],
+        watch: Option<&EpochWatch<'_>>,
+    ) -> Result<Vec<Vec<f32>>, AppError> {
+        self.embed_texts_batch(texts, watch)
     }
 
     fn token_count(&self, text: &str) -> Result<Option<usize>, AppError> {
@@ -718,5 +809,12 @@ mod spec_tests {
             with_prompt(Role::Similarity, "비교"),
             "task: sentence similarity | query: 비교"
         );
+    }
+
+    #[test]
+    fn rejects_f16_compute_dtype_for_embedding() {
+        assert!(validate_compute_dtype(DType::F16).is_err());
+        assert!(validate_compute_dtype(DType::BF16).is_ok());
+        assert!(validate_compute_dtype(DType::F32).is_ok());
     }
 }

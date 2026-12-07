@@ -54,12 +54,31 @@ export function dualStrokeColors(isDark: boolean, kind: RingToneKind): { outerSt
 	}
 }
 
-export function formatSyncStatusBadge(signedIn: boolean, pendingCount: number, syncedCount: number): { tone: 'ok' | 'wait' | 'busy' | 'muted'; text: string } {
+export function formatSyncStatusBadge(
+	signedIn: boolean,
+	pendingCount: number,
+	syncedCount: number,
+	autoCloudSync = true,
+): { tone: 'ok' | 'wait' | 'busy' | 'muted'; text: string } {
 	if (!signedIn) {
 		if (pendingCount > 0) {
-			return { tone: 'wait', text: `로컬 저장됨 · 로그인 시 동기화 대기 ${pendingCount}건` }
+			return {
+				tone: 'wait',
+				text: autoCloudSync
+					? `로컬 저장됨 · 로그인 시 동기화 대기 ${pendingCount}건`
+					: `로컬 전용 보관 (${pendingCount}건 · 자동 동기화 꺼짐)`,
+			}
 		}
 		return { tone: 'muted', text: '로그인 없이 로컬 저장 중 · 공개 코스 조회' }
+	}
+	if (!autoCloudSync) {
+		if (pendingCount > 0) {
+			return { tone: 'wait', text: `로컬 전용 보관 ${pendingCount}건 (자동 업로드 꺼짐)` }
+		}
+		return {
+			tone: 'muted',
+			text: syncedCount > 0 ? `로컬 우선 보관 중 · 이전 동기화 ${syncedCount}건` : '로컬 전용 보관 (수동 동기화만 사용)',
+		}
 	}
 	if (pendingCount > 0) {
 		return { tone: 'busy', text: `클라우드 동기화 대기 ${pendingCount}건` }
