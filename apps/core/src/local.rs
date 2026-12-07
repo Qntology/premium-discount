@@ -10,7 +10,10 @@
 
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
+
+pub const FRAGMENT_COMPACT_THRESHOLD: usize = 20;
 
 use futures::TryStreamExt;
 use lancedb::arrow::arrow_array::types::Float32Type;
@@ -392,14 +395,19 @@ fn read_records(batches: &[RecordBatch]) -> Result<Vec<LocalRecord>, AppError> {
     Ok(out)
 }
 
-/// `local-N` 형태의 번호에서 N. 형식이 다르면 None
+/// `local-N` 또는 `stage-N` 형태의 번호에서 N. 형식이 다르면 None
 pub(crate) fn local_seq(local_id: &str) -> Option<u64> {
-    local_id.strip_prefix("local-")?.parse().ok()
+    local_id
+        .strip_prefix("local-")
+        .or_else(|| local_id.strip_prefix("stage-"))?
+        .parse()
+        .ok()
 }
 
 /// 로컬 원본 저장소 (LanceDB 테이블 하나)
 pub struct LocalDb {
     table: Table,
+    writes_since_optimize: AtomicUsize,
 }
 
 impl LocalDb {
@@ -427,7 +435,11 @@ impl LocalDb {
         } else {
             conn.create_empty_table(TABLE, schema()).execute().await.map_err(storage)?
         };
-        Ok(Self { table })
+        Ok(Self { table, writes_since_optimize: AtomicUsize::new(0) })
+    }
+
+    pub fn writes_since_optimize(&self) -> usize {
+        self.writes_since_optimize.load(Ordering::Acquire)
     }
 
     pub async fn count(&self) -> Result<usize, AppError> {
@@ -438,16 +450,26 @@ impl LocalDb {
     /// 앱을 열 때 한 번씩 부르는 것으로 충분하다 (LanceDB 문서: 수정 작업이 20번쯤 쌓이면 실행을 권장).
     pub async fn optimize(&self) -> Result<(), AppError> {
         self.table.optimize(OptimizeAction::All).await.map_err(storage)?;
+        self.writes_since_optimize.store(0, Ordering::Release);
         Ok(())
     }
 
     /// request_id가 같은 행이 있으면 전체를 덮어쓰고, 없으면 넣는다 (멱등)
     pub async fn upsert(&self, rec: &LocalRecord) -> Result<(), AppError> {
-        let batch = to_batch(std::slice::from_ref(rec))?;
+        self.upsert_batch(std::slice::from_ref(rec)).await
+    }
+
+    /// 여러 행을 하나의 LanceDB fragment로 일괄 병합 삽입한다.
+    pub async fn upsert_batch(&self, records: &[LocalRecord]) -> Result<(), AppError> {
+        if records.is_empty() {
+            return Ok(());
+        }
+        let batch = to_batch(records)?;
         let reader = RecordBatchIterator::new(vec![Ok::<_, ArrowError>(batch)], schema());
         let mut merge = self.table.merge_insert(&["request_id"]);
         merge.when_matched_update_all(None).when_not_matched_insert_all();
         merge.execute(Box::new(reader)).await.map_err(storage)?;
+        self.writes_since_optimize.fetch_add(1, Ordering::AcqRel);
         Ok(())
     }
 
@@ -458,6 +480,17 @@ impl LocalDb {
             update = update.column(*column, value.to_sql());
         }
         update.execute().await.map_err(storage)?;
+        self.writes_since_optimize.fetch_add(1, Ordering::AcqRel);
+        Ok(())
+    }
+
+    pub async fn delete_by_request_ids(&self, request_ids: &[String]) -> Result<(), AppError> {
+        let ids: Vec<String> = request_ids.iter().filter(|s| !s.trim().is_empty()).map(|s| sql_str(s)).collect();
+        if ids.is_empty() {
+            return Ok(());
+        }
+        self.table.delete(&format!("request_id IN ({})", ids.join(", "))).await.map_err(storage)?;
+        self.writes_since_optimize.fetch_add(1, Ordering::AcqRel);
         Ok(())
     }
 

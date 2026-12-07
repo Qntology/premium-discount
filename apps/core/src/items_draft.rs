@@ -23,7 +23,7 @@ type is 1 if the page sells premium goods (luxury, high quality, limited, handma
 2 if it is mainly a discount (sale, coupon, low price). \
 head is a short title in the page's language. body is a one or two sentence summary in the page's language.";
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, serde::Deserialize)]
 pub struct ItemDraft {
     /// 1: premium, 2: discount
     #[serde(rename = "type")]
@@ -175,6 +175,58 @@ pub struct DraftArgs {
     pub text: String,
     #[serde(default)]
     pub link: String,
+}
+
+#[derive(Debug, Clone, serde::Deserialize, serde::Serialize)]
+pub struct EnqueueItemDraftArgs {
+    pub text: String,
+    #[serde(default)]
+    pub link: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct EnqueueItemDraftResult {
+    pub request_id: String,
+    pub local_id: String,
+    pub status: &'static str,
+    pub draft: Option<ItemDraft>,
+}
+
+pub fn format_draft_for_embedding(draft: &ItemDraft) -> String {
+    format!("{}\n{}", draft.head.trim(), draft.body.trim())
+        .trim()
+        .to_string()
+}
+
+#[async_trait::async_trait]
+pub trait DraftRunner: Send + Sync {
+    async fn run_draft(&self, args: DraftArgs) -> Result<ItemDraft, crate::commands::CommandError>;
+
+    fn try_unload(&self) -> bool {
+        false
+    }
+}
+
+#[async_trait::async_trait]
+impl DraftRunner for DraftEngine {
+    async fn run_draft(&self, args: DraftArgs) -> Result<ItemDraft, crate::commands::CommandError> {
+        self.run(args).await
+    }
+
+    fn try_unload(&self) -> bool {
+        self.try_release()
+    }
+}
+
+#[async_trait::async_trait]
+impl<T: DraftRunner + ?Sized> DraftRunner for std::sync::Arc<T> {
+    async fn run_draft(&self, args: DraftArgs) -> Result<ItemDraft, crate::commands::CommandError> {
+        (**self).run_draft(args).await
+    }
+
+    fn try_unload(&self) -> bool {
+        (**self).try_unload()
+    }
 }
 
 impl DraftEngine {

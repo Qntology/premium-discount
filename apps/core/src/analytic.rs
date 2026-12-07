@@ -667,6 +667,29 @@ pub struct AnalyticReport {
     pub confidence: premium_discount_analytic::report::ReportConfidence,
 }
 
+/// 사이트 도메인 이름을 정규화·검증한다 (`shop.example.com`).
+pub fn normalize_analytic_host(raw: &str) -> Result<String, AppError> {
+    let raw = raw.trim();
+    let host = premium_discount_analytic::event::host_of(raw)
+        .or_else(|| premium_discount_analytic::event::host_of(&format!("https://{raw}")))
+        .filter(|h| h.contains('.') && h.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-'));
+    host.ok_or_else(|| AppError::InvalidInput("host must be a domain name (shop.example.com)".into()))
+}
+
+/// 임베더(768d)가 없거나 로드 전일 때 Track 1 지표(기간 · 퍼널 · 병목 · 선택 대조)만으로 리포트를 만든다 (WA-11).
+pub async fn run_analytic_report_without_embedder(
+    store: &AnalyticStore,
+    host: &str,
+    query_text: &str,
+    lang: &str,
+    now_ms: i64,
+) -> Result<AnalyticReport, AppError> {
+    let query = parse_query(query_text, lang, now_ms);
+    let range = query.range.as_ref().map(|r| (r.start_ms, r.end_ms));
+    let events = store.events(host, range).await?;
+    Ok(build_report(host, query, &events, Vec::new()))
+}
+
 /// 해석한 질의와 그 기간의 사건으로 리포트를 만든다 (모델 없음). `matches` 는 부르는 쪽이 벡터 검색한 결과
 pub fn build_report(host: &str, query: AnalyticQuery, events: &[WebEvent], matches: Vec<AnalyticMatch>) -> AnalyticReport {
     let dict = AnalyticDictionary::builtin();

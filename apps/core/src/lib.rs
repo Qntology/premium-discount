@@ -38,8 +38,10 @@ pub mod qwen35;
 pub mod queue;
 pub mod residency;
 pub mod session;
+pub mod staging;
 pub mod utils;
 pub mod votes;
+pub mod worker;
 
 pub use api::{
     EvalBackend, HttpBackend, Match, MatchVerdict, SaveRequest, SaveResponse, SearchRequest, SearchResponse, Session,
@@ -66,11 +68,17 @@ pub use pipeline::{
 };
 pub use local::{LocalDb, LocalMatch, LocalRecord, LocalState};
 pub use nav_trials::{
-    sync_nav_trials_store, FinishCourseResult, NavActionOutcome, NavAppSnapshot, NavCheckpointView,
-    NavCourseView, NavLiveGuideView, NavPublicCourseView, NavSyncReport, NavTrialStore, PendingTrialRun,
+    sync_nav_trials_store, sync_nav_trials_store_with_policy, FinishCourseResult, NavActionOutcome,
+    NavAppSnapshot, NavCheckpointView, NavCourseView, NavLiveGuideView, NavPublicCourseView,
+    NavSyncPolicy, NavSyncReport, NavTrialStore, PendingTrialRun, LABEL_MATURE_MS,
 };
 pub use outbox::{ImportReport, Outbox};
 pub use session::{SavedSession, SessionStore};
+pub use staging::{RecordPipelineState, StagedEntry, StagedJournalState, StagedKind, StagingJournal};
+pub use worker::{
+    decide_residency_mode, fold_unique_phrases, run_vectorizer_cycle, CrossoverResidencyMode,
+    Gm2pVectorCache, VectorizerCycleConfig, VectorizerCycleReport,
+};
 pub use queue::{FlushReport, OfflineQueue, ParentRef, SyncReport, SyncedItem};
 pub use votes::{VoteFlushReport, VoteKind, VoteRecord, VoteState, VoteStore, VERDICT_TTL_MS};
 pub use premium_discount_nav as nav;

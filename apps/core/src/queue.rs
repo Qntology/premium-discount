@@ -54,7 +54,7 @@ pub enum ParentRef {
 }
 
 /// 현재 시각 (밀리초, UTC epoch). 로컬 레코드의 created_at·updated_at에 쓴다.
-pub(crate) fn now_ms() -> i64 {
+pub fn now_ms() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as i64)
@@ -284,6 +284,32 @@ impl OfflineQueue {
     }
 
     /// 큐가 모르는 부모의 결과를 알려 준다 (재시작 뒤 이미 처리된 부모에 답글을 다 때 로컬 저장소에서 찾아 넓는다)
+    pub(crate) fn allocate_local_seq(&mut self) -> u64 {
+        self.next_seq += 1;
+        self.next_seq
+    }
+
+    pub(crate) fn ensure_min_seq(&mut self, seq: u64) {
+        if self.next_seq < seq {
+            self.next_seq = seq;
+        }
+    }
+
+    pub(crate) fn enqueue_existing(&mut self, item: PendingSave) -> Result<bool, AppError> {
+        if self.pending.iter().any(|p| p.request_id == item.request_id) {
+            return Ok(false);
+        }
+        if let Some(seq) = item.local_id.strip_prefix("local-").and_then(|s| s.parse::<u64>().ok()) {
+            self.ensure_min_seq(seq);
+        }
+        self.pending.push_back(item);
+        if let Err(err) = self.persist() {
+            self.pending.pop_back();
+            return Err(err);
+        }
+        Ok(true)
+    }
+
     pub(crate) fn learn_resolution(&mut self, local_id: &str, resolution: Resolution) {
         self.resolved.entry(local_id.to_string()).or_insert(resolution);
     }
@@ -354,176 +380,95 @@ impl OfflineQueue {
     }
 
     /// 큐 앞에서부터 보낸다. 연결이 없거나 일시 오류가 나면 거기서 멈추고 나머지는 그대로 둔다.
-        pub async fn flush<B: EvalBackend + ?Sized>(&mut self, backend: &B) -> FlushReport {
-        let mut report = FlushReport::default();
-        let mut changed = false;
-        loop {
-            let Some(front) = self.pending.front().cloned() else {
-                break;
-            };
+    pub async fn flush<B: EvalBackend + ?Sized>(&mut self, backend: &B) -> FlushReport {
+        let snapshot = self.flush_snapshot();
+        let outcome = run_flush_snapshot(snapshot, backend).await;
+        self.apply_flush_outcome(outcome)
+    }
 
-            let ref_ = match self.resolve_parent(&front) {
-                Ok(ref_) => ref_,
-                Err(reason) => {
-                    self.reject_front(reason, &mut report);
-                    continue;
-                }
-            };
+    pub(crate) fn flush_snapshot(&self) -> FlushSnapshot {
+        FlushSnapshot {
+            pending: self.pending.clone(),
+            resolved: self.resolved.clone(),
+        }
+    }
 
-            let req = SaveRequest {
-                request_id: front.request_id.clone(),
-                from: front.from.clone(),
-                to: front.to.clone(),
-                bcc: front.bcc.clone(),
-                cc: front.cc.clone(),
-                text: front.text.clone(),
-                text_hash: front.text_hash.clone(),
-                vector: front.vector.clone(),
-                ref_,
-            };
-            match backend.save(&req).await {
-                                // 서버가 거부했거나 실패로 기록한 항목은 더 보내지 않고 버린다 (원문은 서버에서 이미 지워졌다)
-                Ok(response) if is_refused(response.status.as_deref()) => {
-                    changed = true;
-                    let reason = format!("server status {}", response.status.as_deref().unwrap_or(""));
-                    self.reject_front(reason, &mut report);
-                }
-                Ok(response) => {
-                    changed = true;
-                    self.pending.pop_front();
-                    self.resolved.insert(
-                        front.local_id.clone(),
-                        Resolution::Sent { id: response.id.clone() },
-                    );
-                    // 접수(pending, processing)만 된 항목은 최종 결과를 나중에 물어봐야 한다
-                    if is_in_progress(response.status.as_deref()) {
-                        self.tracking.insert(
-                            front.request_id.clone(),
-                            Tracked {
-                                local_id: front.local_id.clone(),
-                                id: response.id.clone(),
-                                since_ms: now_ms(),
-                            },
-                        );
-                    }
-                    report.sent.push(SentItem {
-                        local_id: front.local_id,
-                        response,
-                    });
-                }
-                Err(err) => match classify_failure(&err) {
-                    SyncFailure::Offline => {
-                        report.stopped = Some(err.to_string());
-                                                break;
-                    }
-                    // 인증 만료 · 속도 제한은 항목 탓이 아니다. 시도 횟수를 세지 않고 멈춘다 (예전에는 50초 만에 버렸다)
-                    SyncFailure::AuthHold { .. } => {
-                        report.auth_required = true;
-                        report.stopped = Some(format!("auth_required: {err}"));
-                        break;
-                    }
-                    SyncFailure::RateLimited { retry_after_ms } => {
-                        report.retry_after_ms = Some(retry_after_ms);
-                        report.stopped = Some(format!("rate_limited: {err}"));
-                        break;
-                    }
-                    SyncFailure::Transient => {
-                        changed = true;
-                        if let Some(item) = self.pending.front_mut() {
-                            item.attempts += 1;
-                            if item.attempts < MAX_SERVER_ATTEMPTS {
-                                report.stopped = Some(err.to_string());
-                                break;
-                            }
-                        }
-                        self.reject_front(err.to_string(), &mut report);
-                    }
-                    SyncFailure::Permanent => {
-                        changed = true;
-                        self.reject_front(err.to_string(), &mut report);
-                    }
-                },
+    pub(crate) fn apply_flush_outcome(&mut self, mut out: FlushNetworkOutcome) -> FlushReport {
+        for sent in &out.sent {
+            if let Some(pos) = self.pending.iter().position(|p| p.local_id == sent.local_id) {
+                self.pending.remove(pos);
+            }
+            self.resolved.insert(
+                sent.local_id.clone(),
+                Resolution::Sent { id: sent.response.id.clone() },
+            );
+            if let Some(tracked) = out.tracked.remove(&sent.request_id) {
+                self.tracking.insert(sent.request_id.clone(), tracked);
+            }
+            out.report.sent.push(SentItem {
+                local_id: sent.local_id.clone(),
+                response: sent.response.clone(),
+            });
+        }
+        for rejected in &out.rejected {
+            if let Some(pos) = self.pending.iter().position(|p| p.local_id == rejected.local_id) {
+                self.pending.remove(pos);
+            }
+            self.resolved.insert(rejected.local_id.clone(), Resolution::Rejected);
+            out.report.rejected.push(rejected.clone());
+        }
+        for (local_id, attempts) in &out.attempt_bumps {
+            if let Some(item) = self.pending.iter_mut().find(|p| &p.local_id == local_id) {
+                item.attempts = *attempts;
             }
         }
-        report.remaining = self.pending.len();
-        // 항목마다 저장하면 벡터가 든 파일을 매번 다시 쓰게 된다. 보내기가 끝날 때 한 번만 쓴다.
-        // 저장 전에 앱이 죽어도 같은 request_id로 다시 보내므로 서버가 중복 저장하지 않는다.
-        if changed {
-            report.persist_error = self.persist().err().map(|e| e.to_string());
+        out.report.remaining = self.pending.len();
+        if out.changed {
+            out.report.persist_error = self.persist().err().map(|e| e.to_string());
         }
-        report
+        out.report
+    }
+
+    pub(crate) fn sync_snapshot(&self) -> SyncSnapshot {
+        SyncSnapshot { tracking: self.tracking.clone() }
+    }
+
+    pub(crate) fn apply_sync_outcome(&mut self, mut out: SyncNetworkOutcome) -> SyncReport {
+        let mut changed = !out.expired_request_ids.is_empty();
+        for request_id in out.expired_request_ids {
+            if let Some(t) = self.tracking.remove(&request_id) {
+                self.resolved.insert(t.local_id.clone(), Resolution::Rejected);
+                out.report.missing.push(t.local_id);
+            }
+        }
+        for (request_id, item) in out.stored {
+            changed = true;
+            self.tracking.remove(&request_id);
+            out.report.stored.push(item);
+        }
+        for (request_id, item) in out.rejected {
+            changed = true;
+            self.tracking.remove(&request_id);
+            self.resolved.insert(item.local_id.clone(), Resolution::Rejected);
+            out.report.rejected.push(item);
+        }
+        for (request_id, local_id) in out.missing {
+            changed = true;
+            self.tracking.remove(&request_id);
+            out.report.missing.push(local_id);
+        }
+        out.report.still_pending = self.tracking.len();
+        if changed {
+            out.report.persist_error = self.persist().err().map(|e| e.to_string());
+        }
+        out.report
     }
 
     /// 서버가 접수만 한 항목의 최종 결과를 물어본다. 앱을 시작할 때와 주기적으로(예: flush 뒤) 호출한다.
-    /// - stored: 확인 완료. 더 이상 추적하지 않는다.
-    /// - rejected, failed: 거부로 기록한다. 이 항목을 부모로 하는 답글은 이후 enqueue에서 막힌다.
-    /// - pending, processing: 계속 추적한다.
-    /// - 404: 서버가 기록을 지웠다. 더 물어볼 수 없으므로 추적을 끝내고 missing으로 알린다.
-    /// - 연결 실패, 일시 오류: 거기서 멈추고 나머지는 다음에 확인한다.
     pub async fn sync_status<B: EvalBackend + ?Sized>(&mut self, backend: &B) -> SyncReport {
-        let mut report = SyncReport::default();
-        // 너무 오래 기다렸거나 상한을 넘긴 항목은 묻지 않고 missing 으로 끝낸다 (원문은 로컬 행에 남는다)
-        let mut changed = self.expire_tracking(now_ms(), &mut report.missing);
-        let request_ids: Vec<String> = self.tracking.keys().cloned().collect();
-
-        for request_id in request_ids {
-            let Some(tracked) = self.tracking.get(&request_id).cloned() else {
-                continue;
-            };
-            match backend.status(&request_id).await {
-                Ok(st) => match st.status.as_str() {
-                    "stored" => {
-                        changed = true;
-                        self.tracking.remove(&request_id);
-                        report.stored.push(SyncedItem {
-                            local_id: tracked.local_id,
-                            id: tracked.id,
-                        });
-                    }
-                    "rejected" | "failed" => {
-                        changed = true;
-                        self.tracking.remove(&request_id);
-                        self.resolved.insert(tracked.local_id.clone(), Resolution::Rejected);
-                        let reason = match st.reason {
-                            Some(r) => format!("server status {}: {r}", st.status),
-                            None => format!("server status {}", st.status),
-                        };
-                        report.rejected.push(RejectedItem {
-                            local_id: tracked.local_id,
-                            reason,
-                        });
-                    }
-                    // pending, processing, 알 수 없는 값은 계속 추적한다
-                    _ => {}
-                },
-                Err(AppError::Server { status: 404, .. }) => {
-                    changed = true;
-                    self.tracking.remove(&request_id);
-                    report.missing.push(tracked.local_id);
-                }
-                Err(err) => {
-                    // 연결 실패, 5xx, 401 등은 데이터를 잃지 않게 추적을 유지하고 멈춘다
-                    match classify_failure(&err) {
-                        SyncFailure::AuthHold { .. } => {
-                            report.auth_required = true;
-                            report.stopped = Some(format!("auth_required: {err}"));
-                        }
-                        SyncFailure::RateLimited { retry_after_ms } => {
-                            report.retry_after_ms = Some(retry_after_ms);
-                            report.stopped = Some(format!("rate_limited: {err}"));
-                        }
-                        _ => report.stopped = Some(err.to_string()),
-                    }
-                    break;
-                }
-            }
-        }
-
-        report.still_pending = self.tracking.len();
-        if changed {
-            report.persist_error = self.persist().err().map(|e| e.to_string());
-        }
-        report
+        let snapshot = self.sync_snapshot();
+        let outcome = run_sync_snapshot(snapshot, backend).await;
+        self.apply_sync_outcome(outcome)
     }
 
     /// JSON 문자열로 직렬화한다. 대기 항목과 id 매핑이 모두 들어간다.
@@ -551,22 +496,10 @@ impl OfflineQueue {
         }
     }
 
-    /// 항목의 부모를 서버 id로 바꾼다. 부모가 거부됐으면 Err.
-    fn resolve_parent(&self, item: &PendingSave) -> Result<Option<String>, String> {
-        match &item.parent {
-            None => Ok(None),
-            Some(ParentRef::Server(id)) => Ok(Some(id.clone())),
-            Some(ParentRef::Local(local)) => match self.resolved.get(local) {
-                Some(Resolution::Sent { id }) => Ok(Some(id.clone())),
-                Some(Resolution::Rejected) => Err(format!("parent {local} was rejected")),
-                None => Err(format!("parent {local} is not resolved")),
-            },
-        }
-    }
-
     /// 결과를 [`RETAIN_MS`] 넘게 못 받은 항목과, 추적이 [`MAX_TRACKING_ITEMS`] 를 넘을 때 가장 오래 기다린 항목의 추적을
     /// 끝낸다. 끝낸 항목의 로컬 id 를 `missing` 에 넣는다. 서버에 다시 묻지 않으므로 결과는 모르지만, 로컬 행(원문 · 벡터)은
     /// 지우지 않는다(내 메모로 남는다). 부모로는 쓸 수 없다(outbox 의 resolution_of 가 missing 을 거부로 본다)
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn expire_tracking(&mut self, now: i64, missing: &mut Vec<String>) -> bool {
         let mut expired: Vec<String> = self
             .tracking
@@ -588,16 +521,224 @@ impl OfflineQueue {
         }
         !expired.is_empty()
     }
+}
 
-    fn reject_front(&mut self, reason: String, report: &mut FlushReport) {
-        if let Some(item) = self.pending.pop_front() {
-            self.resolved.insert(item.local_id.clone(), Resolution::Rejected);
-            report.rejected.push(RejectedItem {
-                local_id: item.local_id,
-                reason,
-            });
+pub(crate) struct FlushSnapshot {
+    pending: VecDeque<PendingSave>,
+    resolved: BTreeMap<String, Resolution>,
+}
+
+pub(crate) struct FlushSentOutcome {
+    pub(crate) request_id: String,
+    pub(crate) local_id: String,
+    pub(crate) response: SaveResponse,
+}
+
+pub(crate) struct FlushNetworkOutcome {
+    pub(crate) report: FlushReport,
+    pub(crate) sent: Vec<FlushSentOutcome>,
+    pub(crate) rejected: Vec<RejectedItem>,
+    pub(crate) attempt_bumps: Vec<(String, u32)>,
+    pub(crate) tracked: BTreeMap<String, Tracked>,
+    pub(crate) changed: bool,
+}
+
+pub(crate) struct SyncSnapshot {
+    tracking: BTreeMap<String, Tracked>,
+}
+
+pub(crate) struct SyncNetworkOutcome {
+    pub(crate) report: SyncReport,
+    pub(crate) expired_request_ids: Vec<String>,
+    pub(crate) stored: Vec<(String, SyncedItem)>,
+    pub(crate) rejected: Vec<(String, RejectedItem)>,
+    pub(crate) missing: Vec<(String, String)>,
+}
+
+fn resolve_parent_from_map(resolved: &BTreeMap<String, Resolution>, item: &PendingSave) -> Result<Option<String>, String> {
+    match &item.parent {
+        None => Ok(None),
+        Some(ParentRef::Server(id)) => Ok(Some(id.clone())),
+        Some(ParentRef::Local(local)) => match resolved.get(local) {
+            Some(Resolution::Sent { id }) => Ok(Some(id.clone())),
+            Some(Resolution::Rejected) => Err(format!("parent {local} was rejected")),
+            None => Err(format!("parent {local} is not resolved")),
+        },
+    }
+}
+
+pub(crate) async fn run_flush_snapshot<B: EvalBackend + ?Sized>(
+    mut snap: FlushSnapshot,
+    backend: &B,
+) -> FlushNetworkOutcome {
+    let mut out = FlushNetworkOutcome {
+        report: FlushReport::default(),
+        sent: Vec::new(),
+        rejected: Vec::new(),
+        attempt_bumps: Vec::new(),
+        tracked: BTreeMap::new(),
+        changed: false,
+    };
+    loop {
+        let Some(front) = snap.pending.front().cloned() else {
+            break;
+        };
+        let ref_ = match resolve_parent_from_map(&snap.resolved, &front) {
+            Ok(ref_) => ref_,
+            Err(reason) => {
+                out.changed = true;
+                snap.pending.pop_front();
+                snap.resolved.insert(front.local_id.clone(), Resolution::Rejected);
+                out.rejected.push(RejectedItem { local_id: front.local_id, reason });
+                continue;
+            }
+        };
+        let req = SaveRequest {
+            request_id: front.request_id.clone(),
+            from: front.from.clone(),
+            to: front.to.clone(),
+            bcc: front.bcc.clone(),
+            cc: front.cc.clone(),
+            text: front.text.clone(),
+            text_hash: front.text_hash.clone(),
+            vector: front.vector.clone(),
+            ref_,
+        };
+        match backend.save(&req).await {
+            Ok(response) if is_refused(response.status.as_deref()) => {
+                out.changed = true;
+                let reason = format!("server status {}", response.status.as_deref().unwrap_or(""));
+                snap.pending.pop_front();
+                snap.resolved.insert(front.local_id.clone(), Resolution::Rejected);
+                out.rejected.push(RejectedItem { local_id: front.local_id, reason });
+            }
+            Ok(response) => {
+                out.changed = true;
+                snap.pending.pop_front();
+                snap.resolved.insert(front.local_id.clone(), Resolution::Sent { id: response.id.clone() });
+                if is_in_progress(response.status.as_deref()) {
+                    out.tracked.insert(
+                        front.request_id.clone(),
+                        Tracked {
+                            local_id: front.local_id.clone(),
+                            id: response.id.clone(),
+                            since_ms: now_ms(),
+                        },
+                    );
+                }
+                out.sent.push(FlushSentOutcome {
+                    request_id: front.request_id,
+                    local_id: front.local_id,
+                    response,
+                });
+            }
+            Err(err) => match classify_failure(&err) {
+                SyncFailure::Offline => {
+                    out.report.stopped = Some(err.to_string());
+                    break;
+                }
+                SyncFailure::AuthHold { .. } => {
+                    out.report.auth_required = true;
+                    out.report.stopped = Some(format!("auth_required: {err}"));
+                    break;
+                }
+                SyncFailure::RateLimited { retry_after_ms } => {
+                    out.report.retry_after_ms = Some(retry_after_ms);
+                    out.report.stopped = Some(format!("rate_limited: {err}"));
+                    break;
+                }
+                SyncFailure::Transient => {
+                    out.changed = true;
+                    let next_attempts = front.attempts + 1;
+                    if next_attempts < MAX_SERVER_ATTEMPTS {
+                        out.attempt_bumps.push((front.local_id.clone(), next_attempts));
+                        out.report.stopped = Some(err.to_string());
+                        break;
+                    }
+                    snap.pending.pop_front();
+                    snap.resolved.insert(front.local_id.clone(), Resolution::Rejected);
+                    out.rejected.push(RejectedItem { local_id: front.local_id, reason: err.to_string() });
+                }
+                SyncFailure::Permanent => {
+                    out.changed = true;
+                    snap.pending.pop_front();
+                    snap.resolved.insert(front.local_id.clone(), Resolution::Rejected);
+                    out.rejected.push(RejectedItem { local_id: front.local_id, reason: err.to_string() });
+                }
+            },
         }
     }
+    out
+}
+
+pub(crate) async fn run_sync_snapshot<B: EvalBackend + ?Sized>(
+    mut snap: SyncSnapshot,
+    backend: &B,
+) -> SyncNetworkOutcome {
+    let mut out = SyncNetworkOutcome {
+        report: SyncReport::default(),
+        expired_request_ids: Vec::new(),
+        stored: Vec::new(),
+        rejected: Vec::new(),
+        missing: Vec::new(),
+    };
+    let now = now_ms();
+    let mut expired: Vec<String> = snap
+        .tracking
+        .iter()
+        .filter(|(_, t)| t.since_ms > 0 && now - t.since_ms > RETAIN_MS)
+        .map(|(request_id, _)| request_id.clone())
+        .collect();
+    let over = (snap.tracking.len() - expired.len()).saturating_sub(MAX_TRACKING_ITEMS);
+    if over > 0 {
+        let mut rest: Vec<(&String, &Tracked)> = snap.tracking.iter().filter(|(r, _)| !expired.contains(r)).collect();
+        rest.sort_by_key(|(r, t)| (t.since_ms, (*r).clone()));
+        expired.extend(rest.into_iter().take(over).map(|(r, _)| r.clone()));
+    }
+    for req_id in &expired {
+        snap.tracking.remove(req_id);
+    }
+    out.expired_request_ids = expired;
+
+    let request_ids: Vec<String> = snap.tracking.keys().cloned().collect();
+    for request_id in request_ids {
+        let Some(tracked) = snap.tracking.get(&request_id).cloned() else {
+            continue;
+        };
+        match backend.status(&request_id).await {
+            Ok(st) => match st.status.as_str() {
+                "stored" => {
+                    out.stored.push((request_id, SyncedItem { local_id: tracked.local_id, id: tracked.id }));
+                }
+                "rejected" | "failed" => {
+                    let reason = match st.reason {
+                        Some(r) => format!("server status {}: {r}", st.status),
+                        None => format!("server status {}", st.status),
+                    };
+                    out.rejected.push((request_id, RejectedItem { local_id: tracked.local_id, reason }));
+                }
+                _ => {}
+            },
+            Err(AppError::Server { status: 404, .. }) => {
+                out.missing.push((request_id, tracked.local_id));
+            }
+            Err(err) => {
+                match classify_failure(&err) {
+                    SyncFailure::AuthHold { .. } => {
+                        out.report.auth_required = true;
+                        out.report.stopped = Some(format!("auth_required: {err}"));
+                    }
+                    SyncFailure::RateLimited { retry_after_ms } => {
+                        out.report.retry_after_ms = Some(retry_after_ms);
+                        out.report.stopped = Some(format!("rate_limited: {err}"));
+                    }
+                    _ => out.report.stopped = Some(err.to_string()),
+                }
+                break;
+            }
+        }
+    }
+    out
 }
 
 /// 테스트용 가짜 백엔드. 호출 한 번마다 시나리오에서 하나씩 소비하고, 시나리오가 비면 저장을 받아들인다.

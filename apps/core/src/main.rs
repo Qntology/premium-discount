@@ -21,13 +21,22 @@
 //!   PD_OAUTH_TOKEN     개발용: 로그인 세션의 token (선택)
 //! QR 로그인으로 받은 세션은 PD_DATA_DIR/session.json에 저장되고(소유자만 읽을 수 있음), 다음에 켤 때 복원된다.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
-use premium_discount_app::commands::{model_command, serve_lines, Fetchers, SHUTDOWN_COMMAND};
+use premium_discount_app::analytic::{normalize_analytic_host, run_analytic_report_without_embedder, AnalyticStore};
+use premium_discount_app::api::text_hash;
+use premium_discount_app::commands::{
+    model_command, serve_lines, AnalyticReportArgs, CloudSyncPolicy, EnqueueItemDraftArgs,
+    EnqueueItemDraftResult, Fetchers, SHUTDOWN_COMMAND,
+};
 use premium_discount_app::model_fetch::{Manifest, DEFAULT_BASE_URL};
+use premium_discount_app::pipeline::check_and_filter_standalone;
+use premium_discount_app::queue::now_ms;
+use premium_discount_app::staging::{StagedJournalState, StagingJournal};
 use premium_discount_app::{
-    platform, AppCore, AppError, AppInfo, AppStatus, CommandError, EmbeddingGemma, Evaluator, FilterSetting, HttpBackend, LoadOptions,
-    Modalities, ModelFetcher, Outbox, QuantSetting, SessionStore, SwitchFilter,
+    platform, AppCore, AppError, AppInfo, AppStatus, CommandError, EmbeddingGemma, Evaluator,
+    FilterSetting, HttpBackend, LoadOptions, Modalities, ModelFetcher, Outbox, QuantSetting,
+    SessionStore, SubmitArgs, SubmitInput, SubmitOutcome, SubmitResult, SwitchFilter, SyncArgs,
 };
 use serde_json::Value;
 
@@ -62,6 +71,7 @@ struct Config {
     filter: FilterSetting,
     filter_dir: std::path::PathBuf,
     draft_dir: std::path::PathBuf,
+    auto_cloud_sync: bool,
     session: Option<(String, String)>,
 }
 
@@ -93,6 +103,9 @@ impl Config {
                     model.parent().unwrap_or(std::path::Path::new(".")).join("laya-multilingual")
                 }
             },
+            auto_cloud_sync: std::env::var("PD_AUTO_CLOUD_SYNC")
+                .map(|v| !matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "false" | "no" | "off"))
+                .unwrap_or(true),
             session,
         })
     }
@@ -102,7 +115,12 @@ impl Config {
     }
 }
 
-async fn build_core(config: &Config, filter: Arc<SwitchFilter>) -> Result<Core, AppError> {
+async fn build_core(
+    config: &Config,
+    filter: Arc<SwitchFilter>,
+    staging: Arc<Mutex<StagingJournal>>,
+    sync_policy: Arc<std::sync::RwLock<CloudSyncPolicy>>,
+) -> Result<Core, AppError> {
     let mut backend = HttpBackend::new(config.server.clone())?;
     if let Some((hash, token)) = &config.session {
         backend = backend.with_session(hash.clone(), token.clone());
@@ -123,11 +141,12 @@ async fn build_core(config: &Config, filter: Arc<SwitchFilter>) -> Result<Core, 
         .await
         .map_err(|e| AppError::Embed(format!("모델 로드 작업이 끝나지 않았습니다: {e}")))??;
     std::fs::create_dir_all(&config.data_dir).map_err(|e| AppError::Storage(format!("cannot create {}: {e}", config.data_dir)))?;
-    let outbox = Outbox::open(&config.data_dir).await?;
+    let outbox = Outbox::open_with_staging(&config.data_dir, staging).await?;
     let store = SessionStore::new(std::path::Path::new(&config.data_dir).join("session.json"));
     // 웹 행동 분석 (사이트 주인이 받아 온 사건, 기기에서 구조화). 평가 보관함과 따로 둔다
-    let analytic = premium_discount_app::analytic::AnalyticStore::open(std::path::Path::new(&config.data_dir).join("analytic")).await?;
+    let analytic = AnalyticStore::open(std::path::Path::new(&config.data_dir).join("analytic")).await?;
     Ok(AppCore::new(Evaluator::new(backend, embedder, filter), outbox)
+        .with_sync_policy(sync_policy)
         .with_session_store(store)
         .with_info(config.info())
         .with_analytic(analytic))
@@ -152,6 +171,9 @@ struct Shell {
     /// items 초안 모델 내려받기와 엔진 (첫 요청 때 올린다)
     draft_fetcher: ModelFetcher,
     draft: premium_discount_app::items_draft::DraftEngine,
+    staging: Arc<Mutex<StagingJournal>>,
+    sync_policy: Arc<std::sync::RwLock<CloudSyncPolicy>>,
+    analytic: Option<AnalyticStore>,
     core: tokio::sync::Mutex<CoreState>,
 }
 
@@ -178,7 +200,7 @@ impl Shell {
             CoreState::Failed { error, generation } if *generation == self.fetcher.generation() => return Err(error.clone()),
             _ => {}
         }
-        match build_core(&self.config, self.filter.clone()).await {
+        match build_core(&self.config, self.filter.clone(), self.staging.clone(), self.sync_policy.clone()).await {
             Ok(core) => {
                 let core = Arc::new(core);
                 *state = CoreState::Ready(core.clone());
@@ -252,6 +274,83 @@ impl Shell {
         }
         match self.core().await {
             Ok(core) => core.dispatch(&cmd, args).await,
+            Err(_error) if cmd == "cmd_submit_evaluation" => {
+                let parsed: SubmitArgs = serde_json::from_value(if args.is_null() { Value::Object(Default::default()) } else { args })
+                    .map_err(|e| CommandError::new("invalid_input", format!("bad arguments: {e}")))?;
+                let input: SubmitInput = parsed.into();
+                let Some(checked) = check_and_filter_standalone(&input, self.filter.as_ref())? else {
+                    return serde_json::to_value(SubmitResult::from(SubmitOutcome::Blocked))
+                        .map_err(|e| CommandError::new("internal", e.to_string()));
+                };
+                let entry = {
+                    let mut guard = self.staging.lock().unwrap_or_else(|p| p.into_inner());
+                    guard.enqueue_evaluation(
+                        checked.request_id,
+                        checked.cc,
+                        checked.text,
+                        checked.text_hash,
+                        checked.from,
+                        checked.to,
+                        checked.bcc,
+                        checked.parent,
+                        now_ms(),
+                    )?
+                };
+                serde_json::to_value(SubmitResult::from(SubmitOutcome::Queued { local_id: entry.local_id }))
+                    .map_err(|e| CommandError::new("internal", e.to_string()))
+            }
+            Err(_) if cmd == "cmd_sync_cache" => {
+                let parsed: SyncArgs = serde_json::from_value(if args.is_null() { Value::Object(Default::default()) } else { args })
+                    .map_err(|e| CommandError::new("invalid_input", format!("bad arguments: {e}")))?;
+                let rows = self
+                    .staging
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .cache_rows_since(parsed.since);
+                serde_json::to_value(rows).map_err(|e| CommandError::new("internal", e.to_string()))
+            }
+            Err(_) if cmd == "cmd_enqueue_item_draft" => {
+                let parsed: EnqueueItemDraftArgs = serde_json::from_value(if args.is_null() { Value::Object(Default::default()) } else { args })
+                    .map_err(|e| CommandError::new("invalid_input", format!("bad arguments: {e}")))?;
+                let trimmed = parsed.text.trim();
+                if trimmed.is_empty() {
+                    return Err(CommandError::new("invalid_input", "페이지 글이 비었습니다"));
+                }
+                let hash = text_hash(trimmed);
+                let req_id = format!("draft-{}", &hash[..24.min(hash.len())]);
+                let entry = self
+                    .staging
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .enqueue_item_draft(req_id, trimmed.to_string(), hash, parsed.link, now_ms())?;
+                serde_json::to_value(EnqueueItemDraftResult {
+                    request_id: entry.request_id,
+                    local_id: entry.local_id,
+                    status: match entry.state {
+                        StagedJournalState::PendingDraftLlm => "pending_draft_llm",
+                        _ => "pending_vectorize",
+                    },
+                    draft: None,
+                })
+                .map_err(|e| CommandError::new("internal", e.to_string()))
+            }
+            Err(error) if cmd == "cmd_analytic_report" => {
+                let Some(store) = &self.analytic else {
+                    return Err(CommandError::new("not_ready", error));
+                };
+                let parsed: AnalyticReportArgs = serde_json::from_value(if args.is_null() { Value::Object(Default::default()) } else { args })
+                    .map_err(|e| CommandError::new("invalid_input", format!("bad arguments: {e}")))?;
+                let host = normalize_analytic_host(&parsed.host)?;
+                let report = run_analytic_report_without_embedder(
+                    store,
+                    &host,
+                    &parsed.query,
+                    parsed.lang.as_deref().unwrap_or("ko"),
+                    now_ms(),
+                )
+                .await?;
+                serde_json::to_value(report).map_err(|e| CommandError::new("internal", e.to_string()))
+            }
             Err(error) if cmd == "cmd_app_status" => {
                 serde_json::to_value(AppStatus::not_ready(error, self.config.info())).map_err(|e| CommandError::new("internal", e.to_string()))
             }
@@ -296,9 +395,24 @@ async fn main() {
         }
     };
     let draft = premium_discount_app::items_draft::DraftEngine::new(&config.draft_dir, config.quant.tower_bits(platform()));
+    let _ = std::fs::create_dir_all(&config.data_dir);
+    let staging = Arc::new(Mutex::new(
+        StagingJournal::open(&config.data_dir).unwrap_or_else(|_| StagingJournal::in_memory()),
+    ));
+    let sync_policy = Arc::new(std::sync::RwLock::new(CloudSyncPolicy {
+        auto_cloud_sync: config.auto_cloud_sync,
+        allow_public_ghost_fetch: true,
+        stage_before_embed: false,
+    }));
+    let analytic = AnalyticStore::open(std::path::Path::new(&config.data_dir).join("analytic"))
+        .await
+        .ok();
     let shell = Shell {
         draft_fetcher,
         draft,
+        staging,
+        sync_policy,
+        analytic,
         config,
         fetcher,
         filter_fetcher,
