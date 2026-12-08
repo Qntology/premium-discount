@@ -476,6 +476,20 @@ impl Default for RelayConfig {
 }
 
 impl RelayConfig {
+    /// Unified `google/embeddinggemma-2` (768d isotropic / MRL 256d) calibrated relay baseline preset.
+    pub fn for_embedding_gemma2() -> Self {
+        RelayConfig {
+            key_cos_floor: 0.78,
+            key_margin: 0.03,
+            align_cos_floor: 0.74,
+            hash_align_cos_floor: 0.50,
+            band_z: 2.0,
+            band_min_samples: 6,
+            align_margin: 0.0,
+            containment: 0.5,
+        }
+    }
+
     /// 임베더 공간에 맞춘 문장 맞추기 바닥: 해시 공간이면 `min(align_cos_floor, hash_align_cos_floor)`, 아니면 `align_cos_floor`
     pub fn effective_align_floor(&self, space: &str) -> f32 {
         if space == HASH_SPACE {
@@ -484,6 +498,51 @@ impl RelayConfig {
             self.align_cos_floor
         }
     }
+}
+
+/// Canonical 25-quantile probabilities for monotone piecewise-linear cosine calibration tables.
+pub const CALIBRATION_PROBS: [f64; 25] = [
+    0.0, 1e-5, 1e-4, 1e-3, 0.005, 0.01, 0.02, 0.05,
+    0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9,
+    0.95, 0.98, 0.99, 0.995, 0.999, 0.9999, 0.99999, 1.0,
+];
+
+/// Linearly interpolated quantile on a sorted finite slice (returns `NaN` when empty).
+pub fn quantile_sorted(sorted: &[f32], p: f64) -> f32 {
+    if sorted.is_empty() {
+        return f32::NAN;
+    }
+    let h = (sorted.len() - 1) as f64 * p.clamp(0.0, 1.0);
+    let (lo, hi) = (h.floor() as usize, h.ceil() as usize);
+    sorted[lo] + (sorted[hi] - sorted[lo]) * (h - lo as f64) as f32
+}
+
+/// Fits a strictly monotone `(-1, -1)..(1, 1)` piecewise-linear quantile map from `source` cosines
+/// onto `target` cosines for use with [`premium_discount_sds::knots::calibrate_knots`].
+pub fn refit_cos_piecewise(mut source: Vec<f32>, mut target: Vec<f32>, probs: &[f64]) -> Vec<(f32, f32)> {
+    source.retain(|v| v.is_finite());
+    target.retain(|v| v.is_finite());
+    let mut knots = vec![(-1.0f32, -1.0f32)];
+    if !source.is_empty() && !target.is_empty() {
+        source.sort_by(f32::total_cmp);
+        target.sort_by(f32::total_cmp);
+        for &p in probs {
+            let x = quantile_sorted(&source, p).clamp(-1.0, 1.0);
+            let y = quantile_sorted(&target, p).clamp(-1.0, 1.0);
+            let (last_x, last_y) = knots[knots.len() - 1];
+            if x <= last_x {
+                continue;
+            }
+            knots.push((x, y.max(last_y)));
+        }
+    }
+    let last = knots.len() - 1;
+    if knots[last].0 >= 1.0 {
+        knots[last].1 = 1.0;
+    } else {
+        knots.push((1.0, 1.0));
+    }
+    knots
 }
 
 /// 값들의 SDS 상한 띠 (표본이 모자라면 `floor`)
@@ -3418,5 +3477,21 @@ mod tests {
         assert_eq!(rev.anchors, vec![3]);
         assert!(rev.kept.contains(&2) && rev.kept.contains(&3) && rev.kept.contains(&4));
         assert!(rev.perforated() && rev.text.contains("dry cloth"));
+    }
+
+    #[test]
+    fn embedding_gemma2_preset_and_piecewise_calibration_are_monotone() {
+        let cfg = RelayConfig::for_embedding_gemma2();
+        assert!((cfg.effective_align_floor("embeddinggemma-2-text-v1") - 0.74).abs() < 1e-6);
+        assert!((cfg.effective_align_floor(HASH_SPACE) - 0.50).abs() < 1e-6);
+
+        let src: Vec<f32> = (0..100).map(|i| -0.5 + (i as f32) * 0.015).collect();
+        let tgt: Vec<f32> = (0..100).map(|i| -0.8 + (i as f32) * 0.018).collect();
+        let knots = refit_cos_piecewise(src, tgt, &CALIBRATION_PROBS);
+        assert_eq!(knots.first().copied(), Some((-1.0, -1.0)));
+        assert_eq!(knots.last().copied(), Some((1.0, 1.0)));
+        assert!(knots.windows(2).all(|w| w[1].0 > w[0].0 && w[1].1 >= w[0].1));
+        let mid = premium_discount_sds::knots::calibrate_knots(0.25, &knots);
+        assert!(mid.is_finite() && (-1.0..=1.0).contains(&mid));
     }
 }

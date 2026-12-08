@@ -62,7 +62,7 @@ pub use logscan::{first_error, log_errors, LogHit};
 pub use hash::{app_hash, element_hash, hash_id, hash_message, page_hash, region_hash, screen_hash, structure_template, url_template};
 pub use mark::{
     canonical_space_dims, canonical_vision_space, dequantize_unit_i8, is_uploadable_space, quantize_unit_i8, region_label, screen_label, CanonicalSpace, MarkError, MarkType, MarkVector, NavMark,
-    CANONICAL_SPACES, HASH_NGRAM_SPACE, LABEL_SPACE, MARK_SCHEMA, VISION_SPACE_RAON_VE, VISION_SPACE_SIGLIP2_HF,
+    CANONICAL_SPACES, HASH_NGRAM_SPACE, LABEL_SPACE, LABEL_SPACE_GEMMA2, MARK_SCHEMA, VISION_SPACE_RAON_VE, VISION_SPACE_SIGLIP2_HF,
 };
 pub use navmap::{MapRegion, NavMap, NAVMAP_SCHEMA};
 pub use order::{

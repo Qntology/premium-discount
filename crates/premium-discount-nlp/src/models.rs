@@ -6,7 +6,12 @@
 
 use std::path::{Path, PathBuf};
 
-/// granite 임베딩 모델 폴더 이름 (Hugging Face 저장소 이름)
+/// Unified `google/embeddinggemma-2` output dimension (replaces legacy 384d Granite CLS baseline).
+pub const EMBEDDING_GEMMA2_DIM: usize = 768;
+/// Unified `google/embeddinggemma-2` canonical space tag.
+pub const EMBEDDING_GEMMA2_SPACE_TAG: &str = "embeddinggemma-2-text-v1";
+
+/// Legacy granite 384d embedding model folder name (deprecated for new indexes; prefer `EMBEDDING_GEMMA2_SPACE_TAG`).
 pub const GRANITE_DIR: &str = "granite-embedding-97m-multilingual-r2";
 
 /// 모델 폴더를 둘 수 있는 앱 이름 (`%LOCALAPPDATA%\<앱>\models`), 먼저 볼 것부터

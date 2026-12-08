@@ -15,3 +15,5 @@ pub mod morphology;
 pub mod phonetic;
 #[cfg(feature = "stanza")]
 pub mod stanza;
+
+pub use models::{EMBEDDING_GEMMA2_DIM, EMBEDDING_GEMMA2_SPACE_TAG};
