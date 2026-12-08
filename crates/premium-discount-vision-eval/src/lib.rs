@@ -12,4 +12,5 @@ pub mod release_seal;
 pub mod screen_eval;
 pub mod spatial_doc_eval;
 pub mod spatial_eval;
+pub mod synth_6axes_gate;
 pub mod vision_sim_v2;

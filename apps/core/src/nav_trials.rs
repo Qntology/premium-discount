@@ -823,6 +823,20 @@ impl NavTrialStore {
         stale.then_some(app)
     }
 
+    /// Returns the strictly local course summary sidecar path (never included in cloud sync payloads).
+    pub fn sidecar_summary_path(&self) -> PathBuf {
+        self.path.with_file_name(crate::course_summary::COURSE_SUMMARY_SIDECAR_FILE)
+    }
+
+    /// Persists a generated course summary strictly to the local sidecar JSON (`I-3`).
+    pub fn record_local_course_summary(
+        &self,
+        rec: crate::course_summary::LocalCourseSummaryRecord,
+    ) -> Result<(), AppError> {
+        let mut sidecar = crate::course_summary::CourseSummarySidecar::open(self.sidecar_summary_path());
+        sidecar.upsert(rec)
+    }
+
     /// Produces a snapshot of checkpoints, active live ghost guide, local courses, public courses, and sync state for UI.
     pub fn snapshot(&self, cc_raw: &str, now_ms: i64) -> NavAppSnapshot {
         let cc = canonical_cc_key(cc_raw).unwrap_or_else(|| "example.com".to_string());

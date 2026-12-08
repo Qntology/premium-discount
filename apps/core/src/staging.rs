@@ -22,6 +22,23 @@ pub const STAGING_JOURNAL_FILE: &str = "staging_journal_v1.json";
 pub const DEFAULT_PRIVACY_WINDOW_MS: i64 = 5_000;
 const MAX_COMPLETED_DRAFTS: usize = 64;
 
+/// Restart recovery action when unmerged staged ledger entries remain from an unclean exit (`PD-LV-02`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CrashRecoveryChoice {
+    /// Option #1: Resume pending staged records/outbox work.
+    Resume,
+    /// Option #2: Discard and wipe unmerged staged records cleanly.
+    Discard,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CrashRecoveryPrompt {
+    pub pending_count: usize,
+    pub option_1_resume: String,
+    pub option_2_discard: String,
+}
+
 /// Unified 10-state pipeline DAG covering pre-core ingestion through final outcome.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -641,6 +658,45 @@ impl StagingJournal {
         }
         Ok(report)
     }
+
+    /// Returns `#1 Resume / #2 Discard` prompt metadata when unmerged staged entries survive restart (`PD-LV-02`).
+    pub fn crash_recovery_prompt(&self) -> Option<CrashRecoveryPrompt> {
+        let pending_count = self.data.entries.len();
+        if pending_count == 0 {
+            return None;
+        }
+        Some(CrashRecoveryPrompt {
+            pending_count,
+            option_1_resume: format!("#1 중단된 작업 재개 ({pending_count}건 이어서 처리)"),
+            option_2_discard: format!("#2 중단된 작업 버리기 ({pending_count}건 안전 폐기)"),
+        })
+    }
+
+    /// Applies the user's restart recovery choice (`#1 Resume` or `#2 Discard`).
+    pub fn apply_crash_recovery(&mut self, choice: CrashRecoveryChoice) -> Result<usize, AppError> {
+        match choice {
+            CrashRecoveryChoice::Resume => Ok(self.data.entries.len()),
+            CrashRecoveryChoice::Discard => {
+                let mut count = 0usize;
+                for mut entry in self.data.entries.drain(..) {
+                    entry.wipe();
+                    count += 1;
+                }
+                let keys: Vec<String> = self.data.completed_drafts.keys().cloned().collect();
+                for k in keys {
+                    if let Some(mut d) = self.data.completed_drafts.remove(&k) {
+                        wipe_string(&mut d.draft.head);
+                        wipe_string(&mut d.draft.body);
+                        wipe_string(&mut d.draft.link);
+                    }
+                }
+                if count > 0 {
+                    self.save()?;
+                }
+                Ok(count)
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -745,5 +801,40 @@ mod tests {
             )
             .unwrap_err();
         assert!(matches!(err, AppError::Rejected(_)));
+    }
+
+    #[test]
+    fn crash_recovery_prompt_supports_resume_and_discard() {
+        let dir = temp_dir("staging_crash_recovery");
+        {
+            let mut j = StagingJournal::open(&dir).unwrap();
+            assert!(j.crash_recovery_prompt().is_none());
+            j.enqueue_evaluation(
+                "req-crash-1".into(),
+                "shop.example".into(),
+                "미병합 초안 1".into(),
+                "hc1".into(),
+                None,
+                None,
+                None,
+                None,
+                5_000,
+            )
+            .unwrap();
+        }
+
+        let mut reopened = StagingJournal::open(&dir).unwrap();
+        let prompt = reopened.crash_recovery_prompt().unwrap();
+        assert_eq!(prompt.pending_count, 1);
+        assert!(prompt.option_1_resume.contains("#1"));
+        assert!(prompt.option_2_discard.contains("#2"));
+        assert_eq!(reopened.apply_crash_recovery(CrashRecoveryChoice::Resume).unwrap(), 1);
+        assert_eq!(reopened.crash_recovery_prompt().unwrap().pending_count, 1);
+
+        assert_eq!(reopened.apply_crash_recovery(CrashRecoveryChoice::Discard).unwrap(), 1);
+        assert!(reopened.crash_recovery_prompt().is_none());
+        let after_discard = StagingJournal::open(&dir).unwrap();
+        assert!(after_discard.crash_recovery_prompt().is_none());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

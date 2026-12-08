@@ -475,6 +475,8 @@ impl LocalDb {
 
     /// 필터에 맞는 행의 일부 컬럼만 바꾼다. 벡터가 든 행 전체를 다시 쓰지 않는다.
     pub async fn update_where(&self, filter: &str, sets: &[(&str, SqlValue)]) -> Result<(), AppError> {
+        lv_agent::sql_guard::validate_sql_predicate(filter)
+            .map_err(|e| AppError::InvalidInput(e.to_string()))?;
         let mut update = self.table.update().only_if(filter);
         for (column, value) in sets {
             update = update.column(*column, value.to_sql());
@@ -507,6 +509,8 @@ impl LocalDb {
     ) -> Result<Vec<LocalRecord>, AppError> {
         let mut query = self.table.query();
         if let Some(f) = filter {
+            lv_agent::sql_guard::validate_sql_predicate(&f)
+                .map_err(|e| AppError::InvalidInput(e.to_string()))?;
             query = query.only_if(f);
         }
         if !with_vector {
@@ -632,6 +636,8 @@ impl LocalDb {
         if let Some(cc) = cc {
             filter.push_str(&format!(" AND cc = {}", sql_str(cc)));
         }
+        lv_agent::sql_guard::validate_sql_predicate(&filter)
+            .map_err(|e| AppError::InvalidInput(e.to_string()))?;
         let eligible = self.table.count_rows(Some(filter.clone())).await.map_err(storage)?;
         if eligible == 0 {
             return Ok(vec![]);
@@ -1134,5 +1140,43 @@ mod tests {
         assert_eq!(row["data"]["text"], "text of req-cache-000000000");
         assert_eq!(row["data"]["reason"], "");
         assert!(row.get("vector").is_none() && row["data"].get("vector").is_none());
+    }
+
+    #[tokio::test]
+    async fn sql_predicate_guard_blocks_injection_and_allows_valid_filters() {
+        let dir = test_support::temp_dir("local-sql-guard");
+        let db = LocalDb::open(&dir).await.unwrap();
+
+        let err_drop = db
+            .fetch(Some("1=1; DROP TABLE evaluations_local".into()), false, None)
+            .await
+            .unwrap_err();
+        assert!(matches!(err_drop, AppError::InvalidInput(_)));
+
+        let err_union = db
+            .update_where(
+                "cc = 'x' UNION SELECT * FROM evaluations_local",
+                &[("state", SqlValue::Str("stored".into()))],
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(err_union, AppError::InvalidInput(_)));
+
+        let err_rrn = db
+            .fetch(Some("text = '900101-1234567'".into()), false, None)
+            .await
+            .unwrap_err();
+        assert!(matches!(err_rrn, AppError::InvalidInput(_)));
+
+        let valid = db
+            .fetch(
+                Some("state IN ('queued', 'pending') AND created_at > 0".into()),
+                false,
+                None,
+            )
+            .await;
+        assert!(valid.is_ok());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

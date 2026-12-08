@@ -46,6 +46,118 @@ pub fn decide_residency_mode(
     }
 }
 
+/// 3D game & XR coexist lease controller bridging `lv_router::cross_app_coord::CrossAppCoordinator`
+/// so heavy 3D games (`CoexistSim`) never suffer GPU memory starvation from background overlay models.
+#[derive(Debug, Clone, Default)]
+pub struct GameCoexistLeaseController {
+    coord: lv_router::cross_app_coord::CrossAppCoordinator,
+}
+
+impl GameCoexistLeaseController {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn coordinator(&self) -> &lv_router::cross_app_coord::CrossAppCoordinator {
+        &self.coord
+    }
+
+    pub fn lease(&self) -> lv_router::cross_app_coord::GpuLeaseState {
+        self.coord.gpu_lease
+    }
+
+    pub fn is_3d_game_target(target: &str) -> bool {
+        let t = target.trim().to_ascii_lowercase();
+        if t.is_empty() {
+            return false;
+        }
+        if t.contains("store.steampowered.com")
+            || t.contains("epicgames.com")
+            || t.starts_with("steam://")
+            || t.starts_with("app://eldenring")
+        {
+            return true;
+        }
+        let exe = t.rsplit(['/', '\\']).next().unwrap_or(&t);
+        if exe.ends_with(".exe") {
+            let known_2d = [
+                "chrome.exe",
+                "msedge.exe",
+                "firefox.exe",
+                "brave.exe",
+                "code.exe",
+                "explorer.exe",
+                "notepad.exe",
+                "powershell.exe",
+                "cmd.exe",
+                "louis.exe",
+                "raon-zena.exe",
+                "premium-discount.exe",
+            ];
+            if known_2d.contains(&exe) {
+                return false;
+            }
+            return exe.contains("eldenring")
+                || exe.contains("cyberpunk")
+                || exe.contains("valorant")
+                || exe.contains("genshin")
+                || exe.contains("starfield")
+                || exe.contains("game")
+                || exe.contains("unreal")
+                || exe.contains("unity")
+                || exe.contains("godot");
+        }
+        false
+    }
+
+    /// Updates GPU lease state based on active window/domain target: enters `CoexistSim` for 3D games
+    /// and restores `LouisExclusive` when returning to standard desktop workflows.
+    pub fn observe_foreground(
+        &mut self,
+        target: &str,
+        is_3d_game: bool,
+    ) -> lv_router::cross_app_coord::GpuLeaseState {
+        if is_3d_game || Self::is_3d_game_target(target) {
+            self.coord.enter_coexist_sim();
+        } else {
+            self.coord.release_stage_pinned_lock();
+        }
+        self.coord.gpu_lease
+    }
+
+    pub fn tick_speculative_idle(&mut self, idle_ms: u64) -> bool {
+        self.coord.tick_speculative_reclaim(idle_ms)
+    }
+
+    /// Enforces a 512 MiB coexist safety margin during `CoexistSim` / `StagePinnedLock`.
+    pub fn recommended_residency(
+        &self,
+        available_mb: Option<u64>,
+        need_both_mb: u64,
+    ) -> CrossoverResidencyMode {
+        match self.coord.gpu_lease {
+            lv_router::cross_app_coord::GpuLeaseState::CoexistSim
+            | lv_router::cross_app_coord::GpuLeaseState::StagePinnedLock { .. } => {
+                let need_with_coexist = need_both_mb.saturating_add(512);
+                decide_residency_mode(available_mb, need_with_coexist)
+            }
+            lv_router::cross_app_coord::GpuLeaseState::LouisExclusive => {
+                decide_residency_mode(available_mb, need_both_mb)
+            }
+        }
+    }
+}
+
+/// Runs a lock-free `Prepare -> Infer -> Commit` worker pass via `lv_agent::staged` (`< 2 ms` lock hold).
+pub fn run_staged_worker_step<S, I, O, T>(
+    engine: &Mutex<lv_agent::staged::StagedEngine<S>>,
+    prepare: impl FnMut(&mut lv_agent::staged::StagedEngine<S>) -> anyhow::Result<lv_agent::staged::StagedSnapshot<I>>,
+    infer_fn: impl FnMut(&I) -> anyhow::Result<O>,
+    commit_fn: impl FnMut(&mut lv_agent::staged::StagedEngine<S>, u64, O) -> anyhow::Result<lv_agent::staged::Commit<T>>,
+) -> anyhow::Result<T> {
+    lv_agent::staged::run_staged(engine, prepare, infer_fn, commit_fn)
+}
+
 fn role_discriminant(role: Role) -> u8 {
     match role {
         Role::Query => 0,
@@ -739,5 +851,58 @@ mod tests {
         assert!(outbox.read().await.db().get("req-eval-fenced", false).await.unwrap().is_none());
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn coexist_sim_lease_handoff_and_staged_engine_lock_free_commit() {
+        use lv_agent::staged::{Commit, StagedEngine, StagedSnapshot};
+        use lv_router::cross_app_coord::{GpuLeaseState, SPECULATIVE_TTL_MS, STAGE_PINNED_LOUIS_CAP_MB};
+
+        let mut ctl = GameCoexistLeaseController::new();
+        assert_eq!(ctl.lease(), GpuLeaseState::LouisExclusive);
+        assert_eq!(
+            ctl.observe_foreground("https://store.steampowered.com/app/1245620", false),
+            GpuLeaseState::CoexistSim
+        );
+        assert!(GameCoexistLeaseController::is_3d_game_target("eldenring.exe"));
+        assert!(!GameCoexistLeaseController::is_3d_game_target("chrome.exe"));
+        // 3,200 MiB is enough for LouisExclusive (1,600 + 1,536 = 3,136) but forces Swap during CoexistSim (+512 = 3,648).
+        assert_eq!(
+            ctl.recommended_residency(Some(3_200), 1_600),
+            CrossoverResidencyMode::Swap
+        );
+        assert!(!ctl.tick_speculative_idle(SPECULATIVE_TTL_MS - 1));
+        assert!(ctl.tick_speculative_idle(SPECULATIVE_TTL_MS));
+        assert!(ctl.coordinator().louis_resident_vram_mb <= STAGE_PINNED_LOUIS_CAP_MB);
+
+        assert_eq!(
+            ctl.observe_foreground("chrome.exe", false),
+            GpuLeaseState::LouisExclusive
+        );
+        assert_eq!(
+            ctl.recommended_residency(Some(3_200), 1_600),
+            CrossoverResidencyMode::Coexist
+        );
+
+        let engine = Mutex::new(StagedEngine::new(vec!["init".to_string()]));
+        let committed = run_staged_worker_step(
+            &engine,
+            |e| {
+                Ok(StagedSnapshot {
+                    rev: e.rev,
+                    input: e.state.len(),
+                })
+            },
+            |&len| Ok(format!("entry-{len}")),
+            |e, _rev, out| {
+                e.state.push(out.clone());
+                Ok(Commit::Done(out))
+            },
+        )
+        .unwrap();
+        assert_eq!(committed, "entry-1");
+        let guard = engine.lock().unwrap();
+        assert_eq!(guard.rev, 1);
+        assert_eq!(guard.state, vec!["init".to_string(), "entry-1".to_string()]);
     }
 }
