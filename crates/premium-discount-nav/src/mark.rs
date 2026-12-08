@@ -17,9 +17,11 @@ use crate::region::Region;
 
 pub const MARK_SCHEMA: &str = "navmark/1";
 
-/// 라벨 글 벡터의 공간: granite-embedding-97m-multilingual-r2 의 CLS (raon-zena `zena-nlp` 의 SPACE_TAG 와 같다).
-/// 두 앱이 같은 모델이라 서버가 한 색인으로 함께 찾는다
+/// 라벨 글 벡터의 레거시 공간: granite-embedding-97m-multilingual-r2 의 CLS (구형 384차원 호환용).
+/// 신규 통합 색인은 [`LABEL_SPACE_GEMMA2`] (768차원)를 사용한다.
 pub const LABEL_SPACE: &str = "granite-97m-r2-cls-v1";
+/// 라벨 글 벡터의 통합 정규 공간: google/embeddinggemma-2 768차원 (`pd-verdict` · LanceDB 단일 공간).
+pub const LABEL_SPACE_GEMMA2: &str = "embeddinggemma-2-text-v1";
 /// Raon-VisionEncoder (Layout::RaonVe) 정규 비전 공간. 파일 크기·콜론을 떼어 F32/F16/피라미드 GGUF 를 하나로 수렴한다.
 pub const VISION_SPACE_RAON_VE: &str = "raon-ve-so400m-v1";
 /// google/siglip2-so400m-patch16-naflex (Layout::Siglip2Hf) 정규 비전 공간. Raon-VE 와 1152차원이 같으나 분포가 달라 분리한다.
@@ -34,8 +36,9 @@ pub struct CanonicalSpace {
 }
 
 /// Phase 5 Part 3 표준 임베딩 공간 레지스트리 (`SPACE_RE` 호환, 콜론 없음).
-pub const CANONICAL_SPACES: [CanonicalSpace; 3] = [
+pub const CANONICAL_SPACES: [CanonicalSpace; 4] = [
     CanonicalSpace { name: LABEL_SPACE, dims: 384 },
+    CanonicalSpace { name: LABEL_SPACE_GEMMA2, dims: 768 },
     CanonicalSpace { name: VISION_SPACE_RAON_VE, dims: 1152 },
     CanonicalSpace { name: VISION_SPACE_SIGLIP2_HF, dims: 1152 },
 ];
@@ -346,6 +349,8 @@ mod tests {
         assert!(!is_uploadable_space("raon-ve:335544320"), "colon must be rejected");
         assert!(!is_uploadable_space(HASH_NGRAM_SPACE), "hash fallback must not upload");
         assert_eq!(canonical_space_dims(LABEL_SPACE), Some(384));
+        assert!(is_uploadable_space(LABEL_SPACE_GEMMA2));
+        assert_eq!(canonical_space_dims(LABEL_SPACE_GEMMA2), Some(768));
         assert_eq!(canonical_space_dims(VISION_SPACE_RAON_VE), Some(1152));
         // Int8 round-trip preserves cosine similarity within < 0.001.
         let v: Vec<f32> = (0..384).map(|i| (i as f32 * 0.13).sin()).collect();

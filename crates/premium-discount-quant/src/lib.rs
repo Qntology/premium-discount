@@ -33,3 +33,5 @@ pub mod safetensors;
 pub mod trim;
 pub mod vocab;
 pub mod vocab_plan;
+
+pub use trim::NetGainGate;

@@ -14,6 +14,11 @@ use crate::korean::{is_hangul, jamo};
 use crate::normalize::normalize;
 use std::sync::Arc;
 
+/// Unified `google/embeddinggemma-2` output dimension (768d isotropic / MRL 256d).
+pub const EMBEDDING_GEMMA2_DIM: usize = 768;
+/// Unified `google/embeddinggemma-2` canonical space tag.
+pub const EMBEDDING_GEMMA2_SPACE_TAG: &str = "embeddinggemma-2-text-v1";
+
 pub trait TextEmbedder: Send + Sync {
     fn dim(&self) -> usize;
     fn embed(&self, text: &str) -> Vec<f32>;
@@ -59,7 +64,8 @@ impl TextEmbedder for SharedEmbedder {
     }
 }
 
-/// granite-embedding-97m-multilingual-r2 (ModernBERT, 384-d, CLS) with a text → vector cache.
+/// Legacy granite-embedding-97m-multilingual-r2 (ModernBERT, 384-d, CLS) with a text → vector cache.
+/// Deprecated for new unified indexes; prefer `google/embeddinggemma-2` (`EMBEDDING_GEMMA2_DIM`).
 #[cfg(feature = "neural")]
 pub struct GraniteEmbedder {
     model: premium_discount_nlp::granite::Granite,

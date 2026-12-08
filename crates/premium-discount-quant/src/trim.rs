@@ -1027,6 +1027,45 @@ pub fn tok_fingerprint(pieces: &[Vec<u8>]) -> u64 {
     h
 }
 
+/// Evaluates whether runtime vocabulary trimming + rescue guard remains strictly profitable.
+/// Requires rescue penalty <= 20% of projection savings AND total projection time <= 95% of full.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct NetGainGate {
+    pub proj_full_ms: f64,
+    pub proj_kept_ms: f64,
+    pub rescue_rate: f64,
+    pub rescue_host_ms: f64,
+}
+
+impl NetGainGate {
+    /// Returns true iff rescue overhead stays <= 20% of saved time and total stays <= 95% of full projection.
+    pub fn is_profitable(&self) -> bool {
+        if !self.proj_full_ms.is_finite()
+            || !self.proj_kept_ms.is_finite()
+            || !self.rescue_rate.is_finite()
+            || !self.rescue_host_ms.is_finite()
+            || self.proj_full_ms <= 0.0
+            || self.proj_kept_ms < 0.0
+            || self.rescue_rate < 0.0
+            || self.rescue_host_ms < 0.0
+        {
+            return false;
+        }
+        let saved = (self.proj_full_ms - self.proj_kept_ms).max(0.0);
+        let pen = self.rescue_rate * self.rescue_host_ms;
+        pen <= 0.20 * saved && (self.proj_kept_ms + pen) <= 0.95 * self.proj_full_ms
+    }
+
+    /// Percentage of full projection time saved after paying expected rescue host overhead.
+    pub fn net_savings_pct(&self) -> f64 {
+        if !self.proj_full_ms.is_finite() || self.proj_full_ms <= 0.0 {
+            return 0.0;
+        }
+        let eff = self.proj_kept_ms + self.rescue_rate * self.rescue_host_ms;
+        (1.0 - eff / self.proj_full_ms) * 100.0
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1225,5 +1264,42 @@ mod tests {
             .count();
         assert!(ko_kept > 5000, "target_k=12288 truncated Hangul too aggressively: {ko_kept}");
         assert!(TrimRule::parse("compact").is_err());
+    }
+
+    #[test]
+    fn net_gain_gate_enforces_rescue_and_savings_thresholds() {
+        let good = NetGainGate {
+            proj_full_ms: 100.0,
+            proj_kept_ms: 30.0,
+            rescue_rate: 0.05,
+            rescue_host_ms: 100.0, // pen = 5.0 <= 14.0 (20% of 70), total = 35.0 <= 95.0
+        };
+        assert!(good.is_profitable());
+        assert!((good.net_savings_pct() - 65.0).abs() < 1e-9);
+
+        let too_much_rescue = NetGainGate {
+            proj_full_ms: 100.0,
+            proj_kept_ms: 30.0,
+            rescue_rate: 0.25,
+            rescue_host_ms: 100.0, // pen = 25.0 > 14.0
+        };
+        assert!(!too_much_rescue.is_profitable());
+
+        let insufficient_savings = NetGainGate {
+            proj_full_ms: 100.0,
+            proj_kept_ms: 92.0,
+            rescue_rate: 0.10,
+            rescue_host_ms: 40.0, // total = 96.0 > 95.0
+        };
+        assert!(!insufficient_savings.is_profitable());
+
+        let invalid = NetGainGate {
+            proj_full_ms: 0.0,
+            proj_kept_ms: 10.0,
+            rescue_rate: 0.0,
+            rescue_host_ms: 0.0,
+        };
+        assert!(!invalid.is_profitable());
+        assert_eq!(invalid.net_savings_pct(), 0.0);
     }
 }
