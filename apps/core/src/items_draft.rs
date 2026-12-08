@@ -151,6 +151,135 @@ fn draft_preprocessed(model: &Qwen35, head: &Head, page: &str, link: &str) -> Re
     Ok(ItemDraft { kind, digest: digest(title.trim()), head: title.trim().to_string(), body: body.trim().to_string(), link: link.to_string() })
 }
 
+fn strip_markdown_json_fence(raw: &str) -> &str {
+    let trimmed = raw.trim();
+    if let Some(rest) = trimmed.strip_prefix("```") {
+        let after_lang = rest
+            .strip_prefix("json")
+            .or_else(|| rest.strip_prefix("JSON"))
+            .unwrap_or(rest)
+            .trim_start_matches(['\r', '\n']);
+        if let Some(end_idx) = after_lang.rfind("```") {
+            return after_lang[..end_idx].trim();
+        }
+        return after_lang.trim();
+    }
+    trimmed
+}
+
+fn extract_balanced_braces(raw: &str) -> Option<&str> {
+    let start = raw.find('{')?;
+    let mut depth = 0usize;
+    let mut in_string = false;
+    let mut escaped = false;
+    for (rel_idx, ch) in raw[start..].char_indices() {
+        if in_string {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                in_string = false;
+            }
+            continue;
+        }
+        match ch {
+            '"' => in_string = true,
+            '{' => depth += 1,
+            '}' => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    return Some(&raw[start..start + rel_idx + ch.len_utf8()]);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn strip_trailing_commas(json_like: &str) -> String {
+    let chars: Vec<char> = json_like.chars().collect();
+    let mut out = String::with_capacity(json_like.len());
+    let mut in_string = false;
+    let mut escaped = false;
+    let mut i = 0usize;
+    while i < chars.len() {
+        let ch = chars[i];
+        if in_string {
+            out.push(ch);
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                in_string = false;
+            }
+            i += 1;
+            continue;
+        }
+        if ch == '"' {
+            in_string = true;
+            out.push(ch);
+            i += 1;
+            continue;
+        }
+        if ch == ',' {
+            let mut j = i + 1;
+            while j < chars.len() && chars[j].is_whitespace() {
+                j += 1;
+            }
+            if j < chars.len() && matches!(chars[j], '}' | ']') {
+                i += 1;
+                continue;
+            }
+        }
+        out.push(ch);
+        i += 1;
+    }
+    out
+}
+
+/// 3-stage dirty JSON salvage (`PD-LC-03`): raw parse -> markdown fence strip -> balanced `{...}` + trailing-comma repair.
+pub fn parse_dirty_json_salvage(raw: &str) -> Option<serde_json::Value> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Ok(v) = serde_json::from_str::<serde_json::Value>(trimmed) {
+        return Some(v);
+    }
+    let defenced = strip_markdown_json_fence(trimmed);
+    if let Ok(v) = serde_json::from_str::<serde_json::Value>(defenced) {
+        return Some(v);
+    }
+    let obj = extract_balanced_braces(defenced).or_else(|| extract_balanced_braces(trimmed))?;
+    let repaired = strip_trailing_commas(obj);
+    serde_json::from_str::<serde_json::Value>(&repaired).ok()
+}
+
+/// Parses a structured `ItemDraft` from noisy local LLM text using 3-stage dirty JSON salvage (`PD-LC-03`).
+pub fn parse_item_draft_salvage(raw: &str, link: &str) -> Option<ItemDraft> {
+    let v = parse_dirty_json_salvage(raw)?;
+    let obj = v.as_object()?;
+    let kind_u64 = obj.get("type")?.as_u64()?;
+    if kind_u64 != 1 && kind_u64 != 2 {
+        return None;
+    }
+    let head = obj.get("head")?.as_str()?.trim().to_string();
+    let body = obj.get("body")?.as_str()?.trim().to_string();
+    if head.is_empty() || body.is_empty() {
+        return None;
+    }
+    Some(ItemDraft {
+        kind: kind_u64 as u8,
+        digest: digest(&head),
+        head,
+        body,
+        link: link.to_string(),
+    })
+}
+
 /// 출력 어휘를 고를 때 넣는 JSON 틀과 도메인 문장
 pub fn corpus() -> Vec<&'static str> {
     vec![
@@ -295,5 +424,26 @@ mod tests {
         assert_eq!(remaining(", \"body\": \"", ","), " \"body\": \"");
         assert_eq!(remaining(", \"body\": \"", ""), ", \"body\": \"");
         assert_eq!(remaining(", \"body\": \"", "}"), ", \"body\": \"", "틀과 다르면 틀 전체를 넣는다");
+    }
+
+    #[test]
+    fn three_stage_dirty_json_salvage_parses_fenced_and_trailing_comma_drafts() {
+        let clean = r#"{"type": 1, "head": "수제 가죽 서류가방", "body": "장인 수제 풀그레인 가죽 제품"}"#;
+        let d1 = parse_item_draft_salvage(clean, "https://shop.example/1").unwrap();
+        assert_eq!(d1.kind, 1);
+        assert_eq!(d1.head, "수제 가죽 서류가방");
+
+        let fenced = "```json\n{\"type\": 2, \"head\": \"특가 세일\", \"body\": \"최대 50% 쿠폰 할인\"}\n```";
+        let d2 = parse_item_draft_salvage(fenced, "https://shop.example/2").unwrap();
+        assert_eq!(d2.kind, 2);
+        assert_eq!(d2.body, "최대 50% 쿠폰 할인");
+
+        let prose_and_trailing = "Here is the result:\n{\"type\": 2, \"head\": \"겨울 패딩, 30% 세일\", \"body\": \"쿠폰 적용 시 무료 배송\", }\nDone.";
+        let d3 = parse_item_draft_salvage(prose_and_trailing, "https://shop.example/3").unwrap();
+        assert_eq!(d3.kind, 2);
+        assert_eq!(d3.head, "겨울 패딩, 30% 세일");
+
+        let bad_type = r#"{"type": 9, "head": "invalid", "body": "invalid"}"#;
+        assert!(parse_item_draft_salvage(bad_type, "https://shop.example/4").is_none());
     }
 }

@@ -7,6 +7,7 @@
 pub mod analytic;
 pub mod api;
 pub mod commands;
+pub mod course_summary;
 pub mod embedding;
 pub mod embeddinggemma;
 pub use lv_core::gemma_audio as embeddinggemma_audio;

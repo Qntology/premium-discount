@@ -6,10 +6,12 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 use lv_core::siglip2::EpochWatch;
+use lv_planar::screen_bridge::zeroize_perspective_quad_rgb;
 use lv_screen::naflex::{image_size_for_max_patches, redact_rgb_for_naflex, Preprocess};
 use lv_screen::{PerforationPolicy, ScreenConfig};
 use lv_screen::sensor::{extract_rois, LogLumSensor, PurgableSensor};
 use lv_screen::ScreenGeometry;
+use lv_spatial::frame::Rgb;
 use premium_discount_nav::{
     evaluate_privacy, listening_adjusted_ms_with_pace, merge, DigitalOverloadTracker, FrameContext, Numbered,
     PrivacyProbeInput, PrivacyShield, Rect, Region, Role, Source, SpeechPaceProfile, StickyConfig, StickyNumberer, MERGE_IOU,
@@ -32,6 +34,36 @@ pub struct NavFrameOutcome {
     pub suppressed_spinner_rois: usize,
     /// Action plan for opaque local scrim + urgent `FactsOnly` warning when a foreign sensitive window triggers lockdown.
     pub foreign_scrim: Option<ForeignSensitiveScrimPlan>,
+}
+
+/// Emitted when keyboard caret focus moves outside the active magnifier viewport (`PD-LV-03`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct MagnifierCaretNotice {
+    pub caret_x: f32,
+    pub caret_y: f32,
+    pub message: String,
+}
+
+/// Checks whether normalized `(caret_x, caret_y)` lies outside `viewport` (`[x, x+w] x [y, y+h]`).
+pub fn check_magnifier_caret_viewport(
+    viewport: Rect,
+    caret_x: f32,
+    caret_y: f32,
+) -> Option<MagnifierCaretNotice> {
+    if !caret_x.is_finite() || !caret_y.is_finite() {
+        return None;
+    }
+    let in_x = caret_x >= viewport.x && caret_x <= viewport.x + viewport.w;
+    let in_y = caret_y >= viewport.y && caret_y <= viewport.y + viewport.h;
+    if in_x && in_y {
+        None
+    } else {
+        Some(MagnifierCaretNotice {
+            caret_x,
+            caret_y,
+            message: format!("확대기 보기 영역 밖으로 캐럿이 이동했습니다 ({caret_x:.2}, {caret_y:.2})"),
+        })
+    }
 }
 
 /// How the vision pass reads a screen: the first frame of a screen runs the full pass (the NavMap's labels and anchors
@@ -146,6 +178,30 @@ impl LiveNavFrameRouter {
 
     pub fn is_sensor_primed(&self) -> bool {
         self.sensor.is_primed()
+    }
+
+    /// Zeroizes a tilted 3D perspective display quadrilateral inside `rgb_mut` via `lv_planar::screen_bridge`,
+    /// increments `privacy_epoch`, and purges sensor residue (`PD-LV-03`).
+    pub fn redact_tilted_3d_quad(
+        &mut self,
+        rgb_mut: &mut [u8],
+        corners_px: &[[f32; 2]; 4],
+        margin_px: f32,
+    ) -> usize {
+        let needed = self.width * self.height * 3;
+        if rgb_mut.len() < needed || needed == 0 {
+            return 0;
+        }
+        let mut frame = Rgb::new(self.width as u32, self.height as u32, rgb_mut[..needed].to_vec());
+        let zeroed = zeroize_perspective_quad_rgb(&mut frame, corners_px, margin_px);
+        rgb_mut[..needed].copy_from_slice(&frame.data);
+        if zeroed > 0 {
+            self.privacy_epoch.fetch_add(1, Ordering::Release);
+            self.sensor.purge_privacy_residue();
+            self.spinner_slots.clear();
+            self.numberer.reset();
+        }
+        zeroed
     }
 
     /// Processes a capture frame with OS window signals and tree/vision candidates:
@@ -613,5 +669,40 @@ mod tests {
         assert!(!router.record_cancel_loop_step(true));
         assert!(!router.record_cancel_loop_step(true));
         assert!(router.record_cancel_loop_step(true));
+    }
+
+    #[test]
+    fn tilted_3d_quad_redaction_zeroizes_interior_and_caret_viewport_notice_fires_outside() {
+        let (w, h) = (128usize, 96usize);
+        let mut router = LiveNavFrameRouter::new(w, h, 0.15, 64);
+        let bgra = vec![150u8; w * h * 4];
+        let mut rgb = vec![200u8; w * h * 3];
+        let cap = PxRect::new(0, 0, w as i32, h as i32);
+        let ctx = FrameContext {
+            screen_key: Some("vr/deck".into()),
+            now_ms: 100,
+            scrolled: false,
+            locked_numbers: 0,
+            priority_anchor: None,
+        };
+        let _ = router.process_frame(&bgra, &mut rgb, &[], cap, vec![], vec![], false, &HashMap::new(), &ctx);
+        assert!(router.is_sensor_primed());
+        let epoch_before = router.privacy_epoch().load(Ordering::Acquire);
+
+        let quad = [[32.0, 20.0], [96.0, 24.0], [90.0, 74.0], [28.0, 68.0]];
+        let zeroed = router.redact_tilted_3d_quad(&mut rgb, &quad, 4.0);
+        assert!(zeroed > 1_000, "expected full tilted quad interior zeroized");
+        assert!(router.privacy_epoch().load(Ordering::Acquire) > epoch_before);
+        assert!(!router.is_sensor_primed());
+        // Interior center pixel (60, 46) must be strictly [0, 0, 0]; far corner (2, 2) stays [200, 200, 200].
+        let center_idx = (46 * w + 60) * 3;
+        assert_eq!(&rgb[center_idx..center_idx + 3], &[0, 0, 0]);
+        let corner_idx = (2 * w + 2) * 3;
+        assert_eq!(&rgb[corner_idx..corner_idx + 3], &[200, 200, 200]);
+
+        let viewport = Rect::new(0.2, 0.2, 0.4, 0.4).unwrap();
+        assert!(check_magnifier_caret_viewport(viewport, 0.35, 0.35).is_none());
+        let notice = check_magnifier_caret_viewport(viewport, 0.80, 0.35).unwrap();
+        assert!(notice.message.contains("0.80"));
     }
 }
