@@ -13,7 +13,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 pub mod attn;
 pub mod bonsai;
+pub mod dot_lvq4;
 pub mod image;
+pub mod integral_gram;
 pub mod packed_quant;
 pub mod q8;
 pub use attn::{

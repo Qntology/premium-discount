@@ -13,11 +13,14 @@
 //! `clamp(μ + 3σ, base_tau, 0.995)` over (up to 4000 sampled) pairwise cosines, so only pairs
 //! that are unusually similar *for this pool* count as duplicates.
 
-use crate::embed::cosine;
+use crate::embed::{cosine, fnv1a_64};
 use crate::normalize::normalize;
+use premium_discount_cpu_kernels::dot_f32_simd;
+use premium_discount_quant::mrl_funnel::PrefixCsBound;
+use premium_discount_sds::geometry::{angle_delta_deg, Polar};
+use premium_discount_sds::ring_moments::RingMomentTracker;
 use serde::Serialize;
 use std::collections::VecDeque;
-use premium_discount_sds::geometry::{angle_delta_deg, Polar};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub enum Source {
@@ -56,6 +59,7 @@ pub struct SemanticNms {
     /// Polar distance (normalised r units, θ scaled by r) under which same-label alerts merge.
     pub polar_eps: f32,
     history: VecDeque<Item>,
+    moments: RingMomentTracker,
 }
 
 impl Default for SemanticNms {
@@ -65,39 +69,20 @@ impl Default for SemanticNms {
             memory_ms: 4000,
             polar_eps: 0.12,
             history: VecDeque::new(),
+            moments: RingMomentTracker::new(),
         }
     }
 }
 
-/// logis-center's adaptive duplicate floor.
+/// logis-center's adaptive duplicate floor (`clamp(mu + 3*sigma, base, 0.995)`), computed
+/// deterministically without random pair sampling via exact dual covariance / pairwise moments.
 pub fn adaptive_tau(vecs: &[&[f32]], base: f32) -> f32 {
     if vecs.len() < 8 {
         return base;
     }
-    let total = vecs.len() * (vecs.len() - 1) / 2;
-    let step = (total / 4000).max(1);
-    let (mut sum, mut sq, mut cnt, mut k) = (0f64, 0f64, 0usize, 0usize);
-    'outer: for a in 0..vecs.len() {
-        for b in a + 1..vecs.len() {
-            k += 1;
-            if k % step != 0 {
-                continue;
-            }
-            let s = cosine(vecs[a], vecs[b]) as f64;
-            sum += s;
-            sq += s * s;
-            cnt += 1;
-            if cnt >= 4000 {
-                break 'outer;
-            }
-        }
-    }
-    if cnt < 8 {
-        return base;
-    }
-    let mu = sum / cnt as f64;
-    let sd = (sq / cnt as f64 - mu * mu).max(0.0).sqrt();
-    ((mu + 3.0 * sd) as f32).clamp(base, 0.995)
+    let mut tracker = RingMomentTracker::new();
+    tracker.exact_resync_from_vectors(vecs);
+    tracker.adaptive_tau(base)
 }
 
 fn polar_dist(a: Polar, b: Polar) -> f32 {
@@ -106,11 +91,29 @@ fn polar_dist(a: Polar, b: Polar) -> f32 {
     (dr * dr + arc * arc).sqrt()
 }
 
-/// Fraction of `inner`'s word lemmas that also occur in `outer`.
+#[inline]
+fn word_bloom_u128(words: &[crate::normalize::Word]) -> u128 {
+    let mut mask = 0u128;
+    for w in words {
+        mask |= 1u128 << (fnv1a_64(&w.lemma) & 127);
+        mask |= 1u128 << (fnv1a_64(&w.stem) & 127);
+    }
+    mask
+}
+
+/// Fraction of `inner`'s word lemmas that also occur in `outer`, accelerated with a `u128` Bloom prefilter.
 pub fn containment(inner: &str, outer: &str) -> f32 {
     let a = normalize(inner);
-    let b = normalize(outer);
     if a.words.is_empty() {
+        return 0.0;
+    }
+    let b = normalize(outer);
+    if b.words.is_empty() {
+        return 0.0;
+    }
+    let bloom_a = word_bloom_u128(&a.words);
+    let bloom_b = word_bloom_u128(&b.words);
+    if (bloom_a & bloom_b) == 0 {
         return 0.0;
     }
     let hit = a
@@ -122,8 +125,9 @@ pub fn containment(inner: &str, outer: &str) -> f32 {
 }
 
 impl SemanticNms {
-    pub fn overlap(&self, a: &Item, b: &Item) -> f32 {
-        let mut s = cosine(&a.vec, &b.vec);
+    #[inline]
+    fn overlap_with_cosine(&self, a: &Item, b: &Item, cos_ab: f32) -> f32 {
+        let mut s = cos_ab;
         if a.source == Source::Game && b.source == Source::User {
             s = s.max(containment(&a.text, &b.text));
         }
@@ -138,48 +142,107 @@ impl SemanticNms {
         s
     }
 
+    pub fn overlap(&self, a: &Item, b: &Item) -> f32 {
+        self.overlap_with_cosine(a, b, cosine(&a.vec, &b.vec))
+    }
+
     pub fn process(&mut self, mut batch: Vec<Item>, now_ms: u64) -> Vec<Decision> {
-        while self.history.front().is_some_and(|h| now_ms.saturating_sub(h.t_ms) > self.memory_ms) {
-            self.history.pop_front();
-        }
-        let tau = {
-            let pool: Vec<&[f32]> = batch
+        while let Some(front) = self.history.front() {
+            if now_ms.saturating_sub(front.t_ms) <= self.memory_ms {
+                break;
+            }
+            let evicted = self.history.pop_front().unwrap();
+            let rem_dots: Vec<f32> = self
+                .history
                 .iter()
-                .map(|i| i.vec.as_slice())
-                .chain(self.history.iter().map(|i| i.vec.as_slice()))
+                .map(|h| cosine(&evicted.vec, &h.vec))
                 .collect();
-            adaptive_tau(&pool, self.base_tau)
-        };
+            self.moments.remove_with_remaining_dots(&rem_dots);
+        }
+
+        if self.moments.needs_resync() {
+            let refs: Vec<&[f32]> = self.history.iter().map(|i| i.vec.as_slice()).collect();
+            self.moments.exact_resync_from_vectors(&refs);
+        }
+
         batch.sort_by(|a, b| {
             (b.source == Source::User)
                 .cmp(&(a.source == Source::User))
                 .then(b.score.total_cmp(&a.score))
         });
-        let mut kept: Vec<Item> = Vec::new();
-        let mut out = Vec::with_capacity(batch.len());
-        for item in batch {
+
+        let b_len = batch.len();
+        let h_len = self.history.len();
+
+        // Precompute batch x history and batch x batch cosines once, reusing them both for
+        // zero-extra-dot adaptive_tau calculation AND greedy suppression + incremental moment push.
+        let mut batch_hist_cos = vec![0.0f32; b_len * h_len];
+        for (bi, item) in batch.iter().enumerate() {
+            let row = &mut batch_hist_cos[bi * h_len..(bi + 1) * h_len];
+            for (hi, h) in self.history.iter().enumerate() {
+                row[hi] = cosine(&item.vec, &h.vec);
+            }
+        }
+        let mut batch_pair_cos = vec![0.0f32; b_len * b_len];
+        for i in 0..b_len {
+            for j in (i + 1)..b_len {
+                let c = cosine(&batch[i].vec, &batch[j].vec);
+                batch_pair_cos[i * b_len + j] = c;
+                batch_pair_cos[j * b_len + i] = c;
+            }
+        }
+
+        let tau = if h_len + b_len < 8 {
+            self.base_tau
+        } else {
+            let mut tmp = self.moments.clone();
+            let mut scratch = Vec::with_capacity(h_len + b_len);
+            for bi in 0..b_len {
+                scratch.clear();
+                scratch.extend_from_slice(&batch_hist_cos[bi * h_len..(bi + 1) * h_len]);
+                for prev in 0..bi {
+                    scratch.push(batch_pair_cos[bi * b_len + prev]);
+                }
+                tmp.push_with_existing_dots(&scratch);
+            }
+            tmp.adaptive_tau(self.base_tau)
+        };
+
+        let mut kept_indices: Vec<usize> = Vec::new();
+        let mut out = Vec::with_capacity(b_len);
+        for (bi, item) in batch.iter().enumerate() {
             let mut by: Option<(u64, f32)> = None;
-            for other in kept.iter().chain(self.history.iter()) {
+            for &ki in &kept_indices {
+                let other = &batch[ki];
                 if item.source == Source::User && other.source == Source::Game {
                     continue;
                 }
-                let ov = self.overlap(&item, other);
+                let ov = self.overlap_with_cosine(item, other, batch_pair_cos[bi * b_len + ki]);
+                if ov >= tau && by.is_none_or(|b| ov > b.1) {
+                    by = Some((other.id, ov));
+                }
+            }
+            for (hi, other) in self.history.iter().enumerate() {
+                if item.source == Source::User && other.source == Source::Game {
+                    continue;
+                }
+                let ov = self.overlap_with_cosine(item, other, batch_hist_cos[bi * h_len + hi]);
                 if ov >= tau && by.is_none_or(|b| ov > b.1) {
                     by = Some((other.id, ov));
                 }
             }
             match by {
                 Some((id, ov)) => out.push(Decision {
-                    item,
+                    item: item.clone(),
                     kept: false,
                     suppressed_by: Some(id),
                     overlap: ov,
                     tau,
                 }),
                 None => {
-                    kept.push(item.clone());
+                    kept_indices.push(bi);
                     out.push(Decision {
-                        item,
+                        item: item.clone(),
                         kept: true,
                         suppressed_by: None,
                         overlap: 0.0,
@@ -188,9 +251,81 @@ impl SemanticNms {
                 }
             }
         }
-        self.history.extend(kept);
+
+        // Admit kept items into history and update incremental moments with zero new dot products.
+        let mut admitted_indices: Vec<usize> = Vec::with_capacity(kept_indices.len());
+        let mut dot_scratch = Vec::with_capacity(h_len + kept_indices.len());
+        for ki in kept_indices {
+            dot_scratch.clear();
+            dot_scratch.extend_from_slice(&batch_hist_cos[ki * h_len..(ki + 1) * h_len]);
+            for &prev_ki in &admitted_indices {
+                dot_scratch.push(batch_pair_cos[ki * b_len + prev_ki]);
+            }
+            self.moments.push_with_existing_dots(&dot_scratch);
+            self.history.push_back(batch[ki].clone());
+            admitted_indices.push(ki);
+        }
+
         out
     }
+}
+
+/// 100%-exact Lazy Sparse-DAG Cosine NMS for large chunk corpora (`N x D` where `D = 256` or `768`).
+///
+/// Prunes impossible candidate pairs using `64d Q8` [`PrefixCsBound`] Cauchy-Schwarz upper bounds
+/// and skips full-dimension inner products for already-suppressed candidates, guaranteeing bit-exact
+/// survivor parity with sequential greedy cosine NMS.
+pub fn lazy_sparse_dag_cosine_nms(vecs: &[&[f32]], scores: &[f32], tau: f32) -> Vec<usize> {
+    let n = vecs.len().min(scores.len());
+    if n == 0 {
+        return Vec::new();
+    }
+    if n == 1 {
+        return vec![0];
+    }
+
+    let mut units: Vec<Vec<f32>> = Vec::with_capacity(n);
+    let mut bounds: Vec<PrefixCsBound> = Vec::with_capacity(n);
+    for v in &vecs[..n] {
+        let nsq: f64 = v.iter().map(|&x| (x as f64) * (x as f64)).sum();
+        let mut u = Vec::with_capacity(v.len());
+        if nsq > 1e-24 {
+            let inv = 1.0 / nsq.sqrt();
+            for &x in *v {
+                u.push(((x as f64) * inv) as f32);
+            }
+        } else {
+            u.resize(v.len(), 0.0);
+        }
+        let p_dim = u.len().min(64);
+        bounds.push(PrefixCsBound::from_unit_vec(&u, p_dim));
+        units.push(u);
+    }
+
+    let mut order: Vec<usize> = (0..n).collect();
+    order.sort_by(|&a, &b| scores[b].total_cmp(&scores[a]).then_with(|| a.cmp(&b)));
+
+    let mut kept: Vec<usize> = Vec::new();
+    for i in order {
+        let mut suppressed = false;
+        let bi = &bounds[i];
+        let ui = &units[i];
+        for &k in &kept {
+            let ub = PrefixCsBound::cauchy_schwarz_upper_bound(bi, &bounds[k]);
+            if ub < tau {
+                continue;
+            }
+            let cos = dot_f32_simd(ui, &units[k]);
+            if cos >= tau {
+                suppressed = true;
+                break;
+            }
+        }
+        if !suppressed {
+            kept.push(i);
+        }
+    }
+    kept
 }
 
 #[cfg(test)]
@@ -305,5 +440,87 @@ mod tests {
         let t = adaptive_tau(&refs, 0.6);
         assert!((0.6..=0.995).contains(&t));
         assert_eq!(adaptive_tau(&refs[..3], 0.6), 0.6);
+    }
+
+    #[test]
+    fn g5_lazy_sparse_dag_cosine_nms_is_bit_exact_with_greedy_over_drifting_chunks() {
+        // AR(1) drifting non-transitive chunk chain (60 chunks x 768 dims)
+        let d = 768usize;
+        let n = 60usize;
+        let mut state = 20260501u64;
+        let mut next_gauss = || -> f32 {
+            state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            let u1 = (((state >> 11) as f64 + 0.5) / ((1u64 << 53) as f64)).max(1e-12);
+            state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            let u2 = ((state >> 11) as f64 + 0.5) / ((1u64 << 53) as f64);
+            ((-2.0 * u1.ln()).sqrt() * (2.0 * std::f64::consts::PI * u2).cos()) as f32
+        };
+
+        let mut chunks: Vec<Vec<f32>> = Vec::with_capacity(n);
+        let mut cur: Vec<f32> = (0..d).map(|_| next_gauss()).collect();
+        for _ in 0..n {
+            let mut nsq = 0.0f64;
+            for x in &cur {
+                nsq += (*x as f64) * (*x as f64);
+            }
+            let inv = (1.0 / nsq.sqrt()) as f32;
+            chunks.push(cur.iter().map(|&x| x * inv).collect());
+            for j in 0..d {
+                cur[j] = 0.84 * cur[j] + 0.5426 * next_gauss();
+            }
+        }
+        let scores: Vec<f32> = (0..n).map(|i| 1.0 - (i as f32) * 0.005).collect();
+        let refs: Vec<&[f32]> = chunks.iter().map(|c| c.as_slice()).collect();
+        let tau = 0.78f32;
+
+        let dag_kept = lazy_sparse_dag_cosine_nms(&refs, &scores, tau);
+
+        // Reference brute-force sequential greedy cosine NMS
+        let mut order: Vec<usize> = (0..n).collect();
+        order.sort_by(|&a, &b| scores[b].total_cmp(&scores[a]).then_with(|| a.cmp(&b)));
+        let mut ref_kept = Vec::new();
+        for i in order {
+            if !ref_kept.iter().any(|&k| cosine(refs[i], refs[k]) >= tau) {
+                ref_kept.push(i);
+            }
+        }
+        assert_eq!(dag_kept, ref_kept);
+        // Non-transitive chain must preserve ~half of chunks (~30) rather than collapsing to 1!
+        assert!(dag_kept.len() >= 10, "kept={}", dag_kept.len());
+    }
+
+    #[test]
+    fn g6_semantic_nms_incremental_moments_match_exact_pool_tau_after_evictions() {
+        let mut nms = SemanticNms {
+            base_tau: 0.5,
+            memory_ms: 50,
+            ..Default::default()
+        };
+        let e = HashedNgramEmbedder::default();
+        for tick in 0..40u64 {
+            let text = format!("unique alert message variant {} alpha {}", tick * 7, tick % 5);
+            let it = Item {
+                id: tick + 1,
+                source: Source::Game,
+                key: format!("k{tick}"),
+                is_command: false,
+                text: text.clone(),
+                vec: e.embed(&text),
+                score: 0.9 - (tick as f32) * 0.001,
+                t_ms: tick * 10,
+                polar: None,
+            };
+            let res = nms.process(vec![it], tick * 10);
+            if nms.history.len() >= 8 {
+                let refs: Vec<&[f32]> = nms.history.iter().map(|i| i.vec.as_slice()).collect();
+                let exact_tau = adaptive_tau(&refs, nms.base_tau);
+                let inc_tau = nms.moments.adaptive_tau(nms.base_tau);
+                assert!(
+                    (exact_tau - inc_tau).abs() < 1e-6,
+                    "tick={tick} exact={exact_tau} inc={inc_tau} last_res={:?}",
+                    res[0].tau
+                );
+            }
+        }
     }
 }

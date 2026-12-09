@@ -144,6 +144,159 @@ impl QbNormStats {
     }
 }
 
+/// Offline multi-phrase Max-Pool QB-Affine statistics for correlated domain banks (`bias` + `prejudice`).
+///
+/// Replaces runtime row-mean estimation on small queries (`n <= 2`) without Gumbel over-penalization.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct QbBankAffineStats {
+    pub mu_bias: Vec<f32>,
+    pub sd_bias: Vec<f32>,
+    pub mu_prej: Vec<f32>,
+    pub sd_prej: Vec<f32>,
+    pub has_prej: Vec<bool>,
+    pub mu0: f32,
+    pub sigma_bias: f32,
+    pub sigma_prej: f32,
+}
+
+impl QbBankAffineStats {
+    const MIN_SD: f64 = 1e-4;
+
+    pub fn fit_banks(
+        bias_banks: &[&[&[f32]]],
+        bias_weights: Option<&[&[f32]]>,
+        prej_banks: &[&[&[f32]]],
+        query_bank: &[&[f32]],
+    ) -> Self {
+        let k = bias_banks.len();
+        if k == 0 || query_bank.is_empty() {
+            return Self {
+                mu_bias: vec![0.0; k],
+                sd_bias: vec![1.0; k],
+                mu_prej: vec![0.0; k],
+                sd_prej: vec![1.0; k],
+                has_prej: vec![false; k],
+                mu0: 0.0,
+                sigma_bias: 1.0,
+                sigma_prej: 1.0,
+            };
+        }
+
+        let cos = |a: &[f32], b: &[f32]| -> f32 {
+            let d = a.len().min(b.len());
+            if d == 0 {
+                return 0.0;
+            }
+            let (mut dot, mut na, mut nb) = (0.0f64, 0.0f64, 0.0f64);
+            for i in 0..d {
+                let (x, y) = (a[i] as f64, b[i] as f64);
+                dot += x * y;
+                na += x * x;
+                nb += y * y;
+            }
+            if na > 1e-24 && nb > 1e-24 {
+                (dot / (na.sqrt() * nb.sqrt())) as f32
+            } else {
+                0.0
+            }
+        };
+
+        let mut mu_bias = vec![0.0f32; k];
+        let mut sd_bias = vec![1.0f32; k];
+        let mut mu_prej = vec![0.0f32; k];
+        let mut sd_prej = vec![1.0f32; k];
+        let mut has_prej = vec![false; k];
+
+        let mut b_mu_sum = 0.0f64;
+        let mut b_sd_sum = 0.0f64;
+        let mut b_cnt = 0usize;
+        let mut p_sd_sum = 0.0f64;
+        let mut p_cnt = 0usize;
+
+        for idx in 0..k {
+            let b_bank = bias_banks[idx];
+            if !b_bank.is_empty() {
+                let ws = bias_weights.and_then(|w| w.get(idx)).copied();
+                let mut sum = 0.0f64;
+                let mut sq = 0.0f64;
+                for &q in query_bank {
+                    let mut m = f32::NEG_INFINITY;
+                    for (pi, &p) in b_bank.iter().enumerate() {
+                        let w = ws.and_then(|s| s.get(pi).copied()).unwrap_or(1.0);
+                        let v = cos(q, p) * w;
+                        if v > m {
+                            m = v;
+                        }
+                    }
+                    let vf = if m.is_finite() { m as f64 } else { 0.0 };
+                    sum += vf;
+                    sq += vf * vf;
+                }
+                let n = query_bank.len() as f64;
+                let mu = sum / n;
+                let sd = (sq / n - mu * mu).max(0.0).sqrt().max(Self::MIN_SD);
+                mu_bias[idx] = mu as f32;
+                sd_bias[idx] = sd as f32;
+                b_mu_sum += mu;
+                b_sd_sum += sd;
+                b_cnt += 1;
+            }
+
+            let p_bank = prej_banks.get(idx).copied().unwrap_or(&[]);
+            if !p_bank.is_empty() {
+                has_prej[idx] = true;
+                let mut sum = 0.0f64;
+                let mut sq = 0.0f64;
+                for &q in query_bank {
+                    let mut m = f32::NEG_INFINITY;
+                    for &p in p_bank {
+                        let v = cos(q, p);
+                        if v > m {
+                            m = v;
+                        }
+                    }
+                    let vf = if m.is_finite() { m as f64 } else { 0.0 };
+                    sum += vf;
+                    sq += vf * vf;
+                }
+                let n = query_bank.len() as f64;
+                let mu = sum / n;
+                let sd = (sq / n - mu * mu).max(0.0).sqrt().max(Self::MIN_SD);
+                mu_prej[idx] = mu as f32;
+                sd_prej[idx] = sd as f32;
+                p_sd_sum += sd;
+                p_cnt += 1;
+            }
+        }
+
+        Self {
+            mu_bias,
+            sd_bias,
+            mu_prej,
+            sd_prej,
+            has_prej,
+            mu0: if b_cnt > 0 { (b_mu_sum / (b_cnt as f64)) as f32 } else { 0.0 },
+            sigma_bias: if b_cnt > 0 { (b_sd_sum / (b_cnt as f64)) as f32 } else { 1.0 },
+            sigma_prej: if p_cnt > 0 { (p_sd_sum / (p_cnt as f64)) as f32 } else { 1.0 },
+        }
+    }
+
+    #[inline]
+    pub fn score_bank(&self, key_idx: usize, raw_bias: f32, raw_prej: f32, prej_weight: f32) -> f32 {
+        let mu_b = self.mu_bias.get(key_idx).copied().unwrap_or(0.0);
+        let sd_b = self.sd_bias.get(key_idx).copied().unwrap_or(1.0).max(Self::MIN_SD as f32);
+        let b_hat = self.mu0 + self.sigma_bias * ((raw_bias - mu_b) / sd_b);
+        let r_hat = if self.has_prej.get(key_idx).copied().unwrap_or(false) {
+            let mu_p = self.mu_prej.get(key_idx).copied().unwrap_or(0.0);
+            let sd_p = self.sd_prej.get(key_idx).copied().unwrap_or(1.0).max(Self::MIN_SD as f32);
+            self.mu0 + self.sigma_prej * ((raw_prej - mu_p) / sd_p)
+        } else {
+            0.0
+        };
+        (b_hat - prej_weight * r_hat.max(0.0)).max(0.0)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

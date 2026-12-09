@@ -23,7 +23,10 @@ use std::sync::OnceLock;
 
 use premium_discount_nms::analyze::{read_span, Analyzer, RuleAnalyzer};
 use premium_discount_nms::embed::{HashedNgramEmbedder, SharedEmbedder, TextEmbedder};
+use premium_discount_nms::lexicon::{LexiconEntrySpec, PatternKind, UnifiedLexiconAutomaton};
+use premium_discount_nms::morph::{is_cjk, LangId, ProtectedPositiveRoots};
 use premium_discount_nms::normalize::{normalize, Normalized, Word};
+use premium_discount_nms::span::{span_assign, AssignConfig};
 use premium_discount_nms::{DomainBank, DomainSpec};
 use serde::{Deserialize, Serialize};
 
@@ -194,17 +197,16 @@ pub struct AnalyticQuery {
 /// 걸린 근거 하나: (갈래, 키, 시작 낱말, 걸린 글, 걸린 글자 수, 어떻게)
 type RawHit = (Category, String, usize, String, usize, String);
 
-/// 한자 · 가나 (띄어 쓰지 않는 글)
-fn is_cjk(c: char) -> bool {
-    matches!(c as u32, 0x3040..=0x30FF | 0x31F0..=0x31FF | 0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xF900..=0xFAFF | 0xFF66..=0xFF9F)
-}
-
 pub struct QueryParser {
     banks: Vec<(Category, DomainBank<String, SharedEmbedder>)>,
-    /// 띄어 쓰지 않는 글(일본어 · 중국어)에서 찾을 정확 일치 글: (갈래, 키, 글). logis-center 의 `event_type_glued_keys`
-    glued: Vec<(Category, String, String)>,
+    /// Unified single-pass `daachorse` automaton covering all 6 analytic categories & glued CJK patterns.
+    automaton: UnifiedLexiconAutomaton,
+    /// Maps automaton `domain_id` back to `(Category, key)`.
+    lexicon_entries: Vec<(Category, String)>,
     /// 인사이트를 벡터로도 볼까 (신경망 임베더를 넘겼을 때만)
     semantic: bool,
+    /// Optional multi-span vector NMS fallback across Event/Page/Action/Insight when `semantic` is active.
+    pub enable_span_vector_nms: bool,
     /// 벡터로 볼 때의 최소 점수와 2위와의 차이
     pub insight_min_score: f32,
     pub insight_margin: f32,
@@ -226,15 +228,20 @@ fn specs(entries: &BTreeMap<String, FilterEntry>) -> Vec<DomainSpec<String>> {
 impl QueryParser {
     /// 사전 일치만 하는 해석기 (모델 없음)
     pub fn lexical(dict: &AnalyticDictionary) -> QueryParser {
-        Self::build(dict, SharedEmbedder::new(HashedNgramEmbedder::default()), false)
+        Self::build(dict, SharedEmbedder::new(HashedNgramEmbedder::default()), false, false)
     }
 
     /// 신경망 임베더(예: granite)로 인사이트를 벡터로도 보는 해석기
     pub fn with_embedder(dict: &AnalyticDictionary, embedder: impl TextEmbedder + 'static) -> QueryParser {
-        Self::build(dict, SharedEmbedder::new(embedder), true)
+        Self::build(dict, SharedEmbedder::new(embedder), true, false)
     }
 
-    fn build(dict: &AnalyticDictionary, e: SharedEmbedder, semantic: bool) -> QueryParser {
+    /// Enables multi-span vector NMS fallback (`span_assign`) across all analytic categories when an embedder is supplied.
+    pub fn with_embedder_span_nms(dict: &AnalyticDictionary, embedder: impl TextEmbedder + 'static) -> QueryParser {
+        Self::build(dict, SharedEmbedder::new(embedder), true, true)
+    }
+
+    fn build(dict: &AnalyticDictionary, e: SharedEmbedder, semantic: bool, enable_span_vector_nms: bool) -> QueryParser {
         let cats = [
             (Category::Time, &dict.time_filters),
             (Category::Season, &dict.season_filters),
@@ -243,23 +250,42 @@ impl QueryParser {
             (Category::Action, &dict.analytic_action_filters),
             (Category::Insight, &dict.insight),
         ];
-        let mut glued: Vec<(Category, String, String)> = Vec::new();
-        for (c, entries) in &cats {
-            for (key, e) in entries.iter() {
-                for p in e.exact() {
-                    let p = p.trim().to_lowercase();
-                    if p.chars().count() >= 2 && p.chars().all(is_cjk) {
-                        glued.push((*c, key.clone(), p));
+        let mut lexicon_entries: Vec<(Category, String)> = Vec::new();
+        let mut owned_patterns: Vec<(String, u32, PatternKind)> = Vec::new();
+        for &(c, entries) in &cats {
+            for (key, fe) in entries.iter() {
+                let dom_id = lexicon_entries.len() as u32;
+                lexicon_entries.push((c, key.clone()));
+                for p in fe.exact() {
+                    let trimmed = p.trim().to_string();
+                    if trimmed.is_empty() {
+                        continue;
+                    }
+                    let cjk_glued = trimmed.chars().count() >= 2 && trimmed.chars().all(is_cjk);
+                    owned_patterns.push((trimmed.clone(), dom_id, PatternKind::ExactSurface));
+                    if cjk_glued {
+                        owned_patterns.push((trimmed, dom_id, PatternKind::CjkGlued));
                     }
                 }
             }
         }
+        let specs_ac: Vec<LexiconEntrySpec<'_>> = owned_patterns
+            .iter()
+            .map(|(pat, dom_id, kind)| LexiconEntrySpec {
+                pattern: pat.as_str(),
+                domain_id: *dom_id,
+                kind: *kind,
+                lang_mask: 0,
+            })
+            .collect();
+        let automaton = UnifiedLexiconAutomaton::build_from_specs(&specs_ac)
+            .expect("analytic dictionary automaton must build");
+
         let banks = cats
             .into_iter()
             .map(|(c, entries)| {
-                // 벡터 점수는 인사이트에서만 쓰므로, 나머지 갈래는 bias · prejudice 를 임베딩하지 않는다
                 let mut s = specs(entries);
-                if c != Category::Insight || !semantic {
+                if !semantic || (!enable_span_vector_nms && c != Category::Insight) {
                     for spec in &mut s {
                         spec.bias.clear();
                         spec.prejudice.clear();
@@ -268,43 +294,154 @@ impl QueryParser {
                 (c, DomainBank::from_specs(s, &[], e.clone()))
             })
             .collect();
-        QueryParser { banks, glued, semantic, insight_min_score: 0.5, insight_margin: 0.05 }
+        QueryParser {
+            banks,
+            automaton,
+            lexicon_entries,
+            semantic,
+            enable_span_vector_nms,
+            insight_min_score: 0.5,
+            insight_margin: 0.05,
+        }
     }
 
     /// 질의를 해석한다. `lang` 은 사용자 언어(시간대 · 반구), `now_ms` 는 현재 시각
     pub fn parse(&self, text: &str, lang: &str, now_ms: i64) -> AnalyticQuery {
         let words = normalize(text).words;
+        let lang_id = LangId::from_code(lang);
+        let scan = self.automaton.scan_utterance(&words, lang_id);
         let mut hits: Vec<RawHit> = Vec::new();
         // 걸린 구간의 (끝 낱말 번호, 낱말 안에서 찾은 글인가): 부분 부정 판정용, hits 와 같은 순서
         let mut extents: Vec<(usize, bool)> = Vec::new();
-        for (cat, bank) in &self.banks {
+
+        // Single-pass Daachorse results grouped by (Category, start_word) picking longest span up to MAX_SPAN_WORDS.
+        let ordered_cats = [
+            Category::Time,
+            Category::Season,
+            Category::Event,
+            Category::Page,
+            Category::Action,
+            Category::Insight,
+        ];
+        for cat in ordered_cats {
             for start in 0..words.len() {
+                let mut best_for_start: Option<(usize, String, String, usize)> = None;
                 for len in (1..=MAX_SPAN_WORDS.min(words.len() - start)).rev() {
-                    let span = &words[start..start + len];
-                    if let Some((i, hit)) = bank.exact(span) {
-                        let phrase = span.iter().map(|w| w.surface.as_str()).collect::<Vec<_>>().join(" ");
-                        let chars = phrase.chars().filter(|c| !c.is_whitespace()).count();
-                        hits.push((*cat, bank.entry(i).key.clone(), start, phrase, chars, format!("{hit:?}").to_lowercase()));
-                        extents.push((start + len, false));
+                    let end = start + len;
+                    let mut span_hits: Vec<(&str, usize, bool)> = scan
+                        .hits
+                        .iter()
+                        .filter(|h| {
+                            h.kind != PatternKind::CjkGlued
+                                && h.start_word == start
+                                && h.end_word == end
+                                && self.lexicon_entries.get(h.domain_id as usize).is_some_and(|(c, _)| *c == cat)
+                        })
+                        .map(|h| {
+                            let key = self.lexicon_entries[h.domain_id as usize].1.as_str();
+                            (key, h.char_len, h.kind != PatternKind::AgglutPrefix)
+                        })
+                        .collect();
+                    if span_hits.is_empty() {
+                        continue;
+                    }
+                    let top_rank = span_hits.iter().map(|&(_, cl, ex)| (cl, ex)).max().unwrap();
+                    span_hits.retain(|&(_, cl, ex)| (cl, ex) == top_rank);
+                    span_hits.sort_by(|a, b| a.0.cmp(b.0));
+                    span_hits.dedup_by(|a, b| a.0 == b.0);
+                    if span_hits.len() == 1 {
+                        let key = span_hits[0].0.to_string();
+                        let hit_str = if top_rank.1 { "exact" } else { "prefix" };
+                        best_for_start = Some((len, key, hit_str.to_string(), start));
                         break;
+                    }
+                }
+                if let Some((len, key, hit_str, _)) = best_for_start {
+                    let phrase = words[start..start + len]
+                        .iter()
+                        .map(|w| w.surface.as_str())
+                        .collect::<Vec<_>>()
+                        .join(" ");
+                    let chars = phrase.chars().filter(|c| !c.is_whitespace()).count();
+                    hits.push((cat, key, start, phrase, chars, hit_str));
+                    extents.push((start + len, false));
+                }
+            }
+        }
+
+        // 띄어 쓰지 않는 글(CJK glued) from the exact same single Daachorse pass.
+        for h in &scan.hits {
+            if h.kind != PatternKind::CjkGlued {
+                continue;
+            }
+            let Some((cat, key)) = self.lexicon_entries.get(h.domain_id as usize) else {
+                continue;
+            };
+            let i = h.start_word;
+            if i >= words.len() || !words[i].surface.chars().any(is_cjk) {
+                continue;
+            }
+            if !hits.iter().any(|existing| existing.0 == *cat && existing.1 == *key && existing.2 == i) {
+                let matched = h.matched_text.as_str();
+                hits.push((
+                    *cat,
+                    key.clone(),
+                    i,
+                    matched.to_string(),
+                    matched.chars().count(),
+                    "glued".into(),
+                ));
+                extents.push((i + 1, true));
+            }
+        }
+
+        // Optional multi-span vector NMS fallback across Event/Page/Action/Insight when enabled.
+        if self.enable_span_vector_nms && self.semantic && !words.is_empty() {
+            let v_cfg = AssignConfig {
+                max_len: MAX_SPAN_WORDS,
+                accept: 0.48,
+                margin: 0.04,
+                residual: 0.0,
+                lexical_weight: 0.0,
+                lexical_floor: 0.0,
+            };
+            for cat in [Category::Event, Category::Page, Category::Action, Category::Insight] {
+                if hits.iter().any(|h| h.0 == cat) {
+                    continue;
+                }
+                if let Some((_, bank)) = self.banks.iter().find(|(c, _)| *c == cat) {
+                    let assigned = span_assign(
+                        &words,
+                        bank,
+                        None::<&DomainBank<String, HashedNgramEmbedder>>,
+                        &v_cfg,
+                        |_, _, _| false,
+                    );
+                    for span_hit in assigned.hits {
+                        let key = bank.entry(span_hit.index).key.clone();
+                        let chars = span_hit.text.chars().filter(|c| !c.is_whitespace()).count();
+                        hits.push((
+                            cat,
+                            key,
+                            span_hit.start,
+                            span_hit.text,
+                            chars,
+                            "vector".into(),
+                        ));
+                        extents.push((span_hit.end, false));
                     }
                 }
             }
         }
-        // 띄어 쓰지 않는 글: 낱말 안에서 한자 · 가나 글을 찾는다 (이미 정확히 걸린 갈래 · 키는 다시 넣지 않는다)
-        for (i, w) in words.iter().enumerate() {
-            let surface = w.surface.to_lowercase();
-            if !surface.chars().any(is_cjk) {
-                continue;
-            }
-            for (cat, key, p) in &self.glued {
-                if surface.contains(p.as_str()) && !hits.iter().any(|h| h.0 == *cat && h.1 == *key && h.2 == i) {
-                    hits.push((*cat, key.clone(), i, p.clone(), p.chars().count(), "glued".into()));
-                    extents.push((i + 1, true));
-                }
-            }
-        }
-        let excluded = hit_polarities(text, lang, &words, &hits, &extents);
+
+        let excluded = hit_polarities(
+            text,
+            lang,
+            &words,
+            &hits,
+            &extents,
+            &self.automaton.protected_cs_roots,
+        );
         let mut evidence: Vec<Evidence> = hits
             .iter()
             .map(|(c, k, _, p, _, h)| Evidence { category: *c, key: k.clone(), phrase: p.clone(), hit: h.clone() })
@@ -387,7 +524,14 @@ impl QueryParser {
 
 /// 걸린 사건 · 페이지 · 행동 키마다 제외인지: 주절의 마지막 판정, 주절에 없으면 마지막 판정. 부정 수는
 /// [`crate::negation::span_polarities`](질의 언어의 표지)와, 낱말 구간이면 nms [`read_span`] 의 부정 수 중 큰 쪽이다
-fn hit_polarities(text: &str, lang: &str, words: &[Word], hits: &[RawHit], extents: &[(usize, bool)]) -> BTreeMap<(Category, String), bool> {
+fn hit_polarities(
+    text: &str,
+    lang: &str,
+    words: &[Word],
+    hits: &[RawHit],
+    extents: &[(usize, bool)],
+    protected_cs: &ProtectedPositiveRoots,
+) -> BTreeMap<(Category, String), bool> {
     let lower: Vec<char> = text.to_lowercase().chars().collect();
     // 낱말의 글자 번호 (text.to_lowercase() 기준, 앞에서부터 차례로 찾는다)
     let mut word_at: Vec<Option<(usize, usize)>> = Vec::with_capacity(words.len());
@@ -420,7 +564,9 @@ fn hit_polarities(text: &str, lang: &str, words: &[Word], hits: &[RawHit], exten
     let picked: Vec<usize> = (0..hits.len()).filter(|&i| matches!(hits[i].0, Category::Event | Category::Page | Category::Action)).collect();
     let spans: Vec<Option<(usize, usize)>> = picked.iter().map(|&i| char_span(&hits[i], extents[i].0, extents[i].1)).collect();
     let located: Vec<(usize, usize)> = spans.iter().flatten().copied().collect();
-    let mut pols = crate::negation::span_polarities(text, lang, &located).into_iter();
+    let mut pols =
+        crate::negation::span_polarities_with_protected(text, lang, &located, protected_cs)
+            .into_iter();
     let mut analyzed = Normalized { text: text.to_string(), words: words.to_vec(), addressed: false };
     RuleAnalyzer.analyze(&mut analyzed);
     // 키 → (제외인가, 주절의 판정인가)
@@ -584,5 +730,98 @@ mod tests {
         }
         let back: AnalyticQuery = serde_json::from_value(v).unwrap();
         assert!(back.excluded_page_kinds.is_empty());
+    }
+
+    #[test]
+    fn embedder_span_nms_resolves_multi_span_vector_hits_and_czech_protection() {
+        struct BasisEmbedder {
+            cart_semantic: String,
+            coupon_semantic: String,
+        }
+        impl TextEmbedder for BasisEmbedder {
+            fn dim(&self) -> usize {
+                4
+            }
+            fn embed(&self, text: &str) -> Vec<f32> {
+                let lower = text.to_lowercase();
+                if lower == "alphanavtoken" || lower == self.cart_semantic {
+                    vec![1.0, 0.0, 0.0, 0.0]
+                } else if lower == "betapromotoken" || lower == self.coupon_semantic {
+                    vec![0.0, 1.0, 0.0, 0.0]
+                } else {
+                    vec![0.0, 0.0, 1.0, 0.0]
+                }
+            }
+        }
+
+        let dict = AnalyticDictionary::builtin();
+        let cart_sem = dict
+            .analytic_page_filters
+            .get("cart")
+            .expect("cart filter")
+            .semantic
+            .to_lowercase();
+        let coupon_sem = dict
+            .analytic_action_filters
+            .get("coupon")
+            .expect("coupon filter")
+            .semantic
+            .to_lowercase();
+        let p = QueryParser::with_embedder_span_nms(
+            dict,
+            BasisEmbedder {
+                cart_semantic: cart_sem,
+                coupon_semantic: coupon_sem,
+            },
+        );
+
+        let q = p.parse("alphanavtoken then betapromotoken", "en", NOW);
+        assert!(q.page_kinds.contains(&"cart".to_string()), "expected vector cart hit: {:?}", q.evidence);
+        assert!(q.action_kinds.contains(&"coupon".to_string()), "expected vector coupon hit: {:?}", q.evidence);
+        assert!(
+            q.evidence.iter().any(|e| e.hit == "vector"),
+            "expected vector evidence: {:?}",
+            q.evidence
+        );
+
+        // Czech ne- prefix protection vs active negation through full QueryParser::parse
+        let mut custom = AnalyticDictionary::default();
+        custom.analytic_page_filters.insert(
+            "cart".into(),
+            FilterEntry {
+                semantic: "nákupní košík".into(),
+                exact_match: vec!["košík".into(), "nebo".into()],
+                ..Default::default()
+            },
+        );
+        custom.analytic_page_filters.insert(
+            "checkout".into(),
+            FilterEntry {
+                semantic: "pokladna".into(),
+                exact_match: vec!["pokladny".into()],
+                ..Default::default()
+            },
+        );
+        custom.analytic_action_filters.insert(
+            "payment".into(),
+            FilterEntry {
+                semantic: "platba".into(),
+                exact_match: vec!["platbu".into()],
+                ..Default::default()
+            },
+        );
+        let cz_parser = QueryParser::lexical(&custom);
+        let cz = cz_parser.parse("košík nebo neděle, nezaplatily platbu ale ne pokladny", "cs", NOW);
+        assert!(cz.page_kinds.contains(&"cart".to_string()), "nebo must stay included: {:?}", cz);
+        assert!(
+            cz.excluded_page_kinds.contains(&"checkout".to_string()),
+            "ne pokladny must exclude checkout: {:?}",
+            cz
+        );
+        assert!(
+            cz.excluded_action_kinds.contains(&"payment".to_string()),
+            "nezaplatily platbu must exclude payment: {:?}",
+            cz
+        );
     }
 }

@@ -30,11 +30,13 @@ pub mod dimension;
 pub mod faceted;
 pub mod geometry;
 pub mod knots;
+pub mod lapjv;
 pub mod ledger;
 pub mod matrix;
 pub mod mechanics;
 pub mod moments;
 pub mod perforate;
+pub mod ring_moments;
 pub mod route;
 pub mod scope;
 pub mod signal;
@@ -43,8 +45,10 @@ pub mod temporal;
 
 mod persist;
 
-pub use csls::{compute_gallery_rt, csls_score, QbNormStats};
+pub use csls::{compute_gallery_rt, csls_score, QbBankAffineStats, QbNormStats};
+pub use lapjv::{lapjv_exclusive_assign, lapjv_max, LapJvResult};
 pub use ledger::{Band, Ledger, Level};
+pub use ring_moments::RingMomentTracker;
 pub use matrix::{
     bank_neutral_key_matrix, bank_neutral_key_matrix_spherical,
     bank_neutral_key_matrix_spherical_with_prejudice, bank_neutral_key_matrix_with_prejudice,

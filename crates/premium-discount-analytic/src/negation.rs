@@ -20,6 +20,10 @@
 //!
 //! [`read_span`]: premium_discount_nms::analyze::read_span
 
+use premium_discount_nms::morph::{
+    is_czech_prefix_negated, normalize_arabic, ProtectedPositiveRoots,
+};
+
 /// 한 언어의 표지 표
 struct Table {
     /// 뒤의 구간을 뒤집는 낱말
@@ -240,8 +244,20 @@ impl SpanPolarity {
 /// `text` 에서 찾은 구간들(글자 번호 `[start, end)`, `text.to_lowercase()` 기준)의 부정 수와 절 위치. 모르는 언어는 모두 포함 ·
 /// 주절로 본다
 pub fn span_polarities(text: &str, lang: &str, spans: &[(usize, usize)]) -> Vec<SpanPolarity> {
+    span_polarities_with_protected(text, lang, spans, &ProtectedPositiveRoots::default())
+}
+
+/// [`span_polarities`] 에 체코어 `ne-` 긍정 보호 어근 트라이/사전(`ProtectedPositiveRoots`)을 함께 넘긴다.
+pub fn span_polarities_with_protected(
+    text: &str,
+    lang: &str,
+    spans: &[(usize, usize)],
+    protected: &ProtectedPositiveRoots,
+) -> Vec<SpanPolarity> {
     let neutral = vec![SpanPolarity { negations: 0, main: true }; spans.len()];
     let Some(t) = table_of(lang) else { return neutral };
+    let lang_lower = lang.trim().to_ascii_lowercase();
+    let base_lang = lang_lower.split(['-', '_']).next().unwrap_or("");
     let chars: Vec<char> = text.to_lowercase().chars().collect();
     let toks = tokens(&chars);
     // 절 경계: (경계 글자 번호, 앞 절이 양보절, 뒤 절이 양보절)
@@ -280,10 +296,24 @@ pub fn span_polarities(text: &str, lang: &str, spans: &[(usize, usize)]) -> Vec<
     // 표지: (글자 번호, 앞으로 덮나)
     let mut markers: Vec<(usize, bool)> = Vec::new();
     for tok in &toks {
-        if t.forward.contains(&tok.text.as_str()) {
+        let ar_norm = if base_lang == "ar" {
+            normalize_arabic(&tok.text)
+        } else {
+            String::new()
+        };
+        if t.forward.contains(&tok.text.as_str())
+            || (base_lang == "ar" && t.forward.contains(&ar_norm.as_str()))
+        {
             markers.push((tok.start, true));
         } else if t.backward.contains(&tok.text.as_str()) {
             markers.push((tok.start, false));
+        } else if base_lang == "cs" {
+            if let Some(stem) = is_czech_prefix_negated(&tok.text, protected) {
+                // "nevylučuj" (ne- + vylučuj) is a fused double negation ("don't exclude"): net 0 flip.
+                if !(stem.starts_with("vyluč") || stem.starts_with("vylouč")) {
+                    markers.push((tok.start, true));
+                }
+            }
         }
     }
     for &(m, forward) in t.glued {
@@ -398,5 +428,23 @@ mod tests {
         assert_eq!(excluded("cart page sin checkout", "en", &["cart page", "checkout"]), vec![false, false]);
         assert_eq!(excluded("cart page ma checkout", "xx", &["cart page", "checkout"]), vec![false, false]);
         assert!(span_polarities("", "ko", &[]).is_empty());
+    }
+
+    #[test]
+    fn czech_ne_prefix_excludes_negated_steps_while_protecting_nebo_and_nedele() {
+        assert_eq!(
+            excluded("návštěvy stránky košíku ale nezaplatily objednávku", "cs", &["stránky košíku", "objednávku"]),
+            vec![false, true]
+        );
+        // "nebo" (or), "neděle" (Sunday), "nejlepší" (superlative) must NOT falsely negate!
+        assert_eq!(
+            excluded("návštěvy košíku nebo pokladny v neděli za nejlepší cenu", "cs", &["košíku", "pokladny"]),
+            vec![false, false]
+        );
+        // Arabic diacritized negator
+        assert_eq!(
+            excluded("زيارات صفحة السلة لكن بدونِ الدفع", "ar", &["صفحة السلة", "الدفع"]),
+            vec![false, true]
+        );
     }
 }
