@@ -20,6 +20,8 @@
 use crate::analyze::Analyzer;
 use crate::embed::{cosine, TextEmbedder};
 use crate::korean::is_hangul;
+use crate::lexicon::{LexiconEntrySpec, LexiconScanReport, PatternKind, UnifiedLexiconAutomaton};
+use crate::morph::LangId;
 use crate::normalize::{compact, normalize, Word};
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
@@ -58,6 +60,8 @@ pub struct DomainEntry<M> {
 pub struct DomainBank<M, E: TextEmbedder> {
     entries: Vec<DomainEntry<M>>,
     function: HashSet<String>,
+    exact_index: HashMap<String, Vec<(usize, usize)>>,
+    lexicon_ac: Option<UnifiedLexiconAutomaton>,
     pub embedder: E,
 }
 
@@ -100,7 +104,7 @@ impl<M: Clone, E: TextEmbedder> DomainBank<M, E> {
             .collect();
         let refs: Vec<&str> = phrases.iter().map(String::as_str).collect();
         let mut vecs = embedder.embed_batch(&refs).into_iter();
-        let entries = specs
+        let entries: Vec<DomainEntry<M>> = specs
             .into_iter()
             .map(|n| DomainEntry {
                 bias: n.bias.iter().map(|(_, w)| (vecs.next().unwrap_or_default(), *w)).collect(),
@@ -115,7 +119,20 @@ impl<M: Clone, E: TextEmbedder> DomainBank<M, E> {
                 payload: n.payload,
             })
             .collect();
-        let function = function_phrases
+        let mut exact_index: HashMap<String, Vec<(usize, usize)>> = HashMap::new();
+        let mut lexicon_specs: Vec<LexiconEntrySpec<'_>> = Vec::new();
+        for (i, e) in entries.iter().enumerate() {
+            for (ec, ew) in &e.exact {
+                exact_index.entry(ec.clone()).or_default().push((i, *ew));
+                lexicon_specs.push(LexiconEntrySpec {
+                    pattern: ec.as_str(),
+                    domain_id: i as u32,
+                    kind: PatternKind::ExactSurface,
+                    lang_mask: 0,
+                });
+            }
+        }
+        let function: HashSet<String> = function_phrases
             .iter()
             .flat_map(|p| {
                 let n = normalize(p);
@@ -124,10 +141,34 @@ impl<M: Clone, E: TextEmbedder> DomainBank<M, E> {
             })
             .filter(|w| !w.is_empty())
             .collect();
+        for fw in &function {
+            lexicon_specs.push(LexiconEntrySpec {
+                pattern: fw.as_str(),
+                domain_id: u32::MAX,
+                kind: PatternKind::FunctionWord,
+                lang_mask: 0,
+            });
+        }
+        let lexicon_ac = UnifiedLexiconAutomaton::build_from_specs(&lexicon_specs).ok();
         Self {
             entries,
             function,
+            exact_index,
+            lexicon_ac,
             embedder,
+        }
+    }
+
+    /// Returns the compiled single-pass `daachorse` lexicon automaton covering exact & function entries.
+    pub fn automaton(&self) -> Option<&UnifiedLexiconAutomaton> {
+        self.lexicon_ac.as_ref()
+    }
+
+    /// Scans a full utterance in a single `O(C + Z)` pass over exact, agglutinative prefix, and function entries.
+    pub fn scan_exact_spans(&self, words: &[Word], lang: LangId) -> LexiconScanReport {
+        match &self.lexicon_ac {
+            Some(ac) => ac.scan_utterance(words, lang),
+            None => LexiconScanReport::default(),
         }
     }
 
@@ -182,24 +223,37 @@ impl<M: Clone, E: TextEmbedder> DomainBank<M, E> {
         let surface = &forms[0];
         // (entry, matched length, exact beats prefix)
         let mut hits: Vec<(usize, usize, Hit)> = Vec::new();
-        for (i, e) in self.entries.iter().enumerate() {
-            for (ec, ew) in &e.exact {
-                let len = ec.chars().count();
-                // Spacing does not matter for an exact hit ("종료해 줘" = "종료해줘"); a prefix only extends the
-                // span's last word, so the entry must have as many words as the span.
-                if forms.iter().any(|f| f == ec) {
+        for f in &forms {
+            if let Some(bucket) = self.exact_index.get(f) {
+                let len = f.chars().count();
+                for &(i, _) in bucket {
                     hits.push((i, len, Hit::Exact));
-                } else if *ew == n && len >= 2 && surface.starts_with(ec.as_str()) && ec.chars().last().is_some_and(is_hangul) {
-                    let rest: Vec<char> = surface[ec.len()..].chars().collect();
-                    if !rest.is_empty() && rest.len() <= 2 && rest.iter().all(|c| is_hangul(*c)) {
-                        hits.push((i, len, Hit::Prefix));
+                }
+            }
+        }
+        let surf_chars: Vec<char> = surface.chars().collect();
+        for rem in [1usize, 2] {
+            if surf_chars.len() >= rem + 2 {
+                let prefix_len = surf_chars.len() - rem;
+                if is_hangul(surf_chars[prefix_len - 1])
+                    && surf_chars[prefix_len..].iter().all(|&c| is_hangul(c))
+                {
+                    let prefix: String = surf_chars[..prefix_len].iter().collect();
+                    if let Some(bucket) = self.exact_index.get(&prefix) {
+                        for &(i, ew) in bucket {
+                            if ew == n {
+                                hits.push((i, prefix_len, Hit::Prefix));
+                            }
+                        }
                     }
                 }
             }
         }
         let rank = |h: &(usize, usize, Hit)| (h.1, h.2 == Hit::Exact);
         let top = hits.iter().map(rank).max()?;
-        let mut winners: Vec<&(usize, usize, Hit)> = hits.iter().filter(|h| rank(h) == top).collect();
+        let mut winners: Vec<(usize, usize, Hit)> =
+            hits.iter().copied().filter(|h| rank(h) == top).collect();
+        winners.sort_by_key(|h| h.0);
         winners.dedup_by_key(|h| h.0);
         // The longest entry wins; two domains tied on it give no exact verdict (logis-center).
         (winners.len() == 1).then(|| (winners[0].0, winners[0].2))

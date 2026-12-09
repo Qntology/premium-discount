@@ -37,22 +37,136 @@ pub fn score_by_text(cands: &mut [BoxCand], query: &[f32]) {
 }
 
 /// Indices of the surviving boxes, best first, and `(suppressed, by)` pairs.
+///
+/// Uses `x0`-sorted geometric sweep pruning (`BOE-NMS`, Si et al., NeurIPS 2024) while tracking
+/// minimum kept confidence-rank so results are 100.00% bit-exact with sequential greedy NMS.
 pub fn greedy_nms(cands: &[BoxCand], iou_same: f32) -> (Vec<usize>, Vec<(usize, usize)>) {
     let mut order: Vec<usize> = (0..cands.len()).collect();
     order.sort_by(|&a, &b| cands[b].confidence.total_cmp(&cands[a].confidence));
     let mut kept: Vec<usize> = Vec::new();
     let mut sup = Vec::new();
+
+    if iou_same <= 0.0 {
+        for i in order {
+            let c = &cands[i];
+            let hit = kept.iter().copied().find(|&k| {
+                let o = &cands[k];
+                let iou = o.bbox.iou(&c.bbox);
+                o.bbox == c.bbox
+                    || iou >= TWIN_IOU
+                    || (iou >= SNAP_IOU && covers(&o.bbox, &c.bbox))
+                    || (o.label == c.label && iou >= iou_same)
+            });
+            match hit {
+                Some(k) => sup.push((i, k)),
+                None => kept.push(i),
+            }
+        }
+        return (kept, sup);
+    }
+
+    // Active kept entries sorted by `x0`: (x0, kept_rank, cand_idx)
+    let mut active_x0: Vec<(f32, usize, usize)> = Vec::new();
     for i in order {
         let c = &cands[i];
-        let hit = kept.iter().copied().find(|&k| {
+        let mut best_hit: Option<(usize, usize)> = None; // (kept_rank, cand_idx)
+        for &(ox0, rank, k) in &active_x0 {
+            if ox0 > c.bbox.x1 {
+                break;
+            }
             let o = &cands[k];
-            let iou = o.bbox.iou(&c.bbox);
+            if o.bbox.x1 < c.bbox.x0 || o.bbox.y1 < c.bbox.y0 || o.bbox.y0 > c.bbox.y1 {
+                continue;
+            }
+            if best_hit.is_some_and(|(r, _)| rank >= r) {
+                continue;
+            }
             let same = o.bbox == c.bbox;
-            same || iou >= TWIN_IOU || (iou >= SNAP_IOU && covers(&o.bbox, &c.bbox)) || (o.label == c.label && iou >= iou_same)
-        });
-        match hit {
-            Some(k) => sup.push((i, k)),
-            None => kept.push(i),
+            let iou = if same { 1.0 } else { o.bbox.iou(&c.bbox) };
+            if same
+                || iou >= TWIN_IOU
+                || (iou >= SNAP_IOU && covers(&o.bbox, &c.bbox))
+                || (o.label == c.label && iou >= iou_same)
+            {
+                best_hit = Some((rank, k));
+            }
+        }
+        match best_hit {
+            Some((_, k)) => sup.push((i, k)),
+            None => {
+                let rank = kept.len();
+                kept.push(i);
+                let pos = active_x0.partition_point(|&(x0, _, _)| x0 <= c.bbox.x0);
+                active_x0.insert(pos, (c.bbox.x0, rank, i));
+            }
+        }
+    }
+    (kept, sup)
+}
+
+/// Fixed-point parallel `Cluster-NMS` (Zheng et al., IEEE T-Cybernetics 2021) producing an
+/// identical surviving box set to [`greedy_nms`] via iterative upper-triangular masking.
+pub fn cluster_nms(cands: &[BoxCand], iou_same: f32) -> (Vec<usize>, Vec<(usize, usize)>) {
+    let n = cands.len();
+    if n == 0 {
+        return (Vec::new(), Vec::new());
+    }
+    let mut order: Vec<usize> = (0..n).collect();
+    order.sort_by(|&a, &b| cands[b].confidence.total_cmp(&cands[a].confidence));
+
+    // Upper-triangular suppression relation mat[r * n + c] where r < c in sorted order.
+    let mut mat = vec![false; n * n];
+    for r in 0..n {
+        let o = &cands[order[r]];
+        for c in (r + 1)..n {
+            let x = &cands[order[c]];
+            if iou_same > 0.0
+                && (o.bbox.x1 < x.bbox.x0
+                    || o.bbox.x0 > x.bbox.x1
+                    || o.bbox.y1 < x.bbox.y0
+                    || o.bbox.y0 > x.bbox.y1)
+            {
+                continue;
+            }
+            let same = o.bbox == x.bbox;
+            let iou = if same { 1.0 } else { o.bbox.iou(&x.bbox) };
+            if same
+                || iou >= TWIN_IOU
+                || (iou >= SNAP_IOU && covers(&o.bbox, &x.bbox))
+                || (o.label == x.label && iou >= iou_same)
+            {
+                mat[r * n + c] = true;
+            }
+        }
+    }
+
+    let mut active = vec![true; n];
+    let mut next_active = vec![true; n];
+    loop {
+        next_active.fill(true);
+        for c in 0..n {
+            for r in 0..c {
+                if active[r] && mat[r * n + c] {
+                    next_active[c] = false;
+                    break;
+                }
+            }
+        }
+        if next_active == active {
+            break;
+        }
+        active.copy_from_slice(&next_active);
+    }
+
+    let mut kept = Vec::new();
+    let mut sup = Vec::new();
+    for (c, &alive) in active.iter().enumerate() {
+        let idx = order[c];
+        if alive {
+            kept.push(idx);
+        } else {
+            let by = (0..c).find(|&r| active[r] && mat[r * n + c]).map(|r| order[r]).unwrap_or(order[0]);
+            sup.push((idx, by));
         }
     }
     (kept, sup)
@@ -326,6 +440,68 @@ fn assign_table_cells_inner(
         .map(|(i, a)| a.map(|(j, _, m)| (j, raw[i][j], m)))
         .collect();
     (out, diags)
+}
+
+/// Optimal order-independent 1:1 request <-> table-cell assignment using Jonker-Volgenant (`LAPJV`).
+pub fn assign_table_cells_lapjv(
+    requests: &[Vec<f32>],
+    roles: Option<&[&str]>,
+    cells: &[TableCellContext],
+    embedder: &dyn crate::embed::TextEmbedder,
+    residual: f32,
+    margin: f32,
+) -> Vec<Option<(usize, f32, f32)>> {
+    use premium_discount_sds::lapjv::lapjv_exclusive_assign;
+    use premium_discount_sds::matrix::{double_center_guarded, ABSENT};
+    if requests.is_empty() || cells.is_empty() {
+        return vec![None; requests.len()];
+    }
+    let texts: Vec<String> = cells.iter().map(TableCellContext::embed_text).collect();
+    let refs: Vec<&str> = texts.iter().map(String::as_str).collect();
+    let cell_vecs = embedder.embed_batch(&refs);
+    let wants = |i: usize, cell: &TableCellContext| {
+        roles.is_none_or(|r| {
+            let (asked, held) = (r[i].trim(), cell.cell_role.trim());
+            if is_value_role(asked) {
+                is_value_role(held)
+            } else {
+                asked.eq_ignore_ascii_case(held)
+            }
+        })
+    };
+    let raw: Vec<Vec<f32>> = requests
+        .iter()
+        .enumerate()
+        .map(|(i, q)| {
+            cell_vecs
+                .iter()
+                .zip(cells)
+                .map(|(c, cell)| if wants(i, cell) { cosine(q, c).max(0.0) } else { ABSENT })
+                .collect()
+        })
+        .collect();
+    let centred = if requests.len() >= MIN_REQUESTS_FOR_CELL_CENTERING {
+        double_center_guarded(&raw)
+    } else {
+        raw.iter()
+            .map(|row| {
+                let present: Vec<f32> = row.iter().copied().filter(|v| *v >= 0.0).collect();
+                let mean = if present.len() > 1 {
+                    present.iter().sum::<f32>() / present.len() as f32
+                } else {
+                    0.0
+                };
+                row.iter().map(|v| if *v >= 0.0 { v - mean } else { ABSENT }).collect()
+            })
+            .collect()
+    };
+    let margin = margin.max(1e-6);
+    let assigned = lapjv_exclusive_assign(&centred, residual, margin);
+    assigned
+        .into_iter()
+        .enumerate()
+        .map(|(i, a)| a.map(|(j, _, m)| (j, raw[i][j], m)))
+        .collect()
 }
 
 
@@ -671,5 +847,80 @@ mod tests {
         let right = got.iter().zip(&wanted).filter(|(g, w)| g.map(|x| x.0) == Some(**w)).count();
         assert_eq!(right, wanted.len(), "{got:?}");
         assert!(got.iter().all(|g| g.is_none_or(|x| x.0 != struck)), "no request lands on the struck figure");
+
+        let lap_got = assign_table_cells_lapjv(&requests, None, &cells, &e, 0.0, 0.02);
+        let lap_right = lap_got.iter().zip(&wanted).filter(|(g, w)| g.map(|x| x.0) == Some(**w)).count();
+        assert_eq!(lap_right, wanted.len());
+    }
+
+    #[test]
+    fn g5_boe_nms_and_cluster_nms_are_bit_exact_over_300_boxes() {
+        let mut seed = 424242u64;
+        let mut next_f = || -> f32 {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            ((seed >> 40) as f32) / (1u32 << 24) as f32
+        };
+        let mut cands = Vec::with_capacity(300);
+        for i in 0..300 {
+            let x0 = next_f() * 0.8;
+            let y0 = next_f() * 0.8;
+            let w = 0.05 + next_f() * 0.2;
+            let h = 0.05 + next_f() * 0.2;
+            cands.push(BoxCand {
+                bbox: BBox {
+                    x0,
+                    y0,
+                    x1: x0 + w,
+                    y1: y0 + h,
+                },
+                label: format!("lbl_{}", i % 6),
+                feature: vec![1.0, 0.0],
+                polar: Polar { r: 0.5, theta_deg: 0.0 },
+                confidence: next_f(),
+            });
+        }
+        // Include exact duplicate zero-area corner case
+        cands.push(BoxCand {
+            bbox: BBox { x0: 0.5, y0: 0.5, x1: 0.5, y1: 0.5 },
+            label: "lbl_0".into(),
+            feature: vec![1.0, 0.0],
+            polar: Polar { r: 0.5, theta_deg: 0.0 },
+            confidence: 0.999,
+        });
+        cands.push(BoxCand {
+            bbox: BBox { x0: 0.5, y0: 0.5, x1: 0.5, y1: 0.5 },
+            label: "lbl_1".into(),
+            feature: vec![1.0, 0.0],
+            polar: Polar { r: 0.5, theta_deg: 0.0 },
+            confidence: 0.998,
+        });
+
+        let (boe_kept, boe_sup) = greedy_nms(&cands, 0.5);
+        let (clu_kept, clu_sup) = cluster_nms(&cands, 0.5);
+        assert_eq!(boe_kept, clu_kept);
+        assert_eq!(boe_sup.len(), clu_sup.len());
+
+        // Reference O(N^2) check
+        let mut order: Vec<usize> = (0..cands.len()).collect();
+        order.sort_by(|&a, &b| cands[b].confidence.total_cmp(&cands[a].confidence));
+        let mut ref_kept: Vec<usize> = Vec::new();
+        let mut ref_sup: Vec<(usize, usize)> = Vec::new();
+        for i in order {
+            let c = &cands[i];
+            if let Some(k) = ref_kept.iter().copied().find(|&k| {
+                let o = &cands[k];
+                let iou = o.bbox.iou(&c.bbox);
+                o.bbox == c.bbox
+                    || iou >= TWIN_IOU
+                    || (iou >= SNAP_IOU && covers(&o.bbox, &c.bbox))
+                    || (o.label == c.label && iou >= 0.5)
+            }) {
+                ref_sup.push((i, k));
+            } else {
+                ref_kept.push(i);
+            }
+        }
+        assert_eq!(boe_kept, ref_kept);
+        assert_eq!(boe_sup, ref_sup);
     }
 }

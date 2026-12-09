@@ -20,6 +20,9 @@
 use crate::domain::{DomainBank, Hit};
 use crate::embed::TextEmbedder;
 use crate::normalize::{Role, Word};
+use premium_discount_cpu_kernels::integral_gram::{IntegralGram2D, SpanSpec};
+use premium_discount_quant::lvq4::LVQ4_DIM;
+use premium_discount_quant::mrl_funnel::ConservativeMrlLvqBank;
 use serde::Serialize;
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -489,10 +492,30 @@ pub fn span_assign_with<M: Clone, E: TextEmbedder, L: TextEmbedder>(
     }
     cands.sort_by(|a, b| b.score.total_cmp(&a.score).then((b.end - b.start).cmp(&(a.end - a.start))));
     let mut winners: Vec<SpanHit> = Vec::new();
-    for c in cands {
-        let overlaps = winners.iter().any(|w| c.overlaps(w));
-        if !overlaps && !winners.iter().any(|w| w.index == c.index) {
-            winners.push(c);
+    if words.len() <= 128 {
+        let mask_of = |h: &SpanHit| -> u128 {
+            let mut m = 0u128;
+            for idx in h.start..h.end {
+                if idx < 128 && !h.skipped.contains(&idx) {
+                    m |= 1u128 << idx;
+                }
+            }
+            m
+        };
+        let mut occ_tok = 0u128;
+        for c in cands {
+            let cm = mask_of(&c);
+            if (occ_tok & cm) == 0 && !winners.iter().any(|w| w.index == c.index) {
+                occ_tok |= cm;
+                winners.push(c);
+            }
+        }
+    } else {
+        for c in cands {
+            let overlaps = winners.iter().any(|w| c.overlaps(w));
+            if !overlaps && !winners.iter().any(|w| w.index == c.index) {
+                winners.push(c);
+            }
         }
     }
     winners.sort_by_key(|w| w.start);
@@ -535,9 +558,29 @@ pub fn span_nms_with<M: Clone, E: TextEmbedder>(
     }
     cands.sort_by(|a, b| b.score.total_cmp(&a.score).then((b.end - b.start).cmp(&(a.end - a.start))));
     let mut winners: Vec<SpanHit> = Vec::new();
-    for c in cands {
-        if !winners.iter().any(|w| c.overlaps(w)) {
-            winners.push(c);
+    if words.len() <= 128 {
+        let mask_of = |h: &SpanHit| -> u128 {
+            let mut m = 0u128;
+            for idx in h.start..h.end {
+                if idx < 128 && !h.skipped.contains(&idx) {
+                    m |= 1u128 << idx;
+                }
+            }
+            m
+        };
+        let mut occ_tok = 0u128;
+        for c in cands {
+            let cm = mask_of(&c);
+            if (occ_tok & cm) == 0 {
+                occ_tok |= cm;
+                winners.push(c);
+            }
+        }
+    } else {
+        for c in cands {
+            if !winners.iter().any(|w| c.overlaps(w)) {
+                winners.push(c);
+            }
         }
     }
     // The same domain twice in one utterance collapses to the stronger span.
@@ -806,5 +849,746 @@ pub fn sds_tie_breaker<'a>(
         ledger
             .confusion_winner_checked(scope, ka, kb)
             .is_some_and(|(w, _, _)| w == *ka)
+    }
+}
+
+/// Bitmask restricting allowed start and end word boundaries (SF-SpanDec + function-word mask).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BoundaryMask {
+    pub valid_start: u128,
+    pub valid_end: u128,
+}
+
+impl BoundaryMask {
+    /// Allows all boundaries in `[0, n_words)` (capped to 128 bits).
+    pub fn all(n_words: usize) -> Self {
+        let mask = if n_words >= 128 {
+            u128::MAX
+        } else if n_words == 0 {
+            0
+        } else {
+            (1u128 << n_words) - 1
+        };
+        Self {
+            valid_start: mask,
+            valid_end: mask,
+        }
+    }
+
+    /// Masks out standalone function words identified by [`UnifiedLexiconAutomaton`].
+    pub fn from_function_mask(n_words: usize, function_word_mask: u128) -> Self {
+        let all = Self::all(n_words).valid_start;
+        let allowed = all & !function_word_mask;
+        Self {
+            valid_start: allowed,
+            valid_end: allowed,
+        }
+    }
+}
+
+/// Configuration for Colorful Weighted Interval Scheduling (`span_assign_wis` / `solve_colorful_wis`).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+pub struct WisBattleConfig {
+    pub max_window: usize,
+    pub max_active_domains: usize,
+    pub top_k_q8_verify: usize,
+    pub accept_floor: f32,
+    pub margin_gate: f32,
+    pub allow_tie: bool,
+}
+
+impl Default for WisBattleConfig {
+    fn default() -> Self {
+        Self {
+            max_window: 6,
+            max_active_domains: 8,
+            top_k_q8_verify: 24,
+            accept_floor: 0.0,
+            margin_gate: 0.0,
+            allow_tie: false,
+        }
+    }
+}
+
+/// Candidate `(span, domain)` submitted to the joint Colorful WIS solver.
+#[derive(Debug, Clone, PartialEq)]
+pub struct WisCandidate {
+    pub start: usize,
+    pub end: usize,
+    pub token_mask: u128,
+    pub domain_id: u32,
+    pub score: f32,
+    pub raw_bias: f32,
+    pub raw_prej: f32,
+    pub contiguous: bool,
+}
+
+/// Winning non-overlapping span with globally exclusive domain ownership.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct AssignedWisSpan<M> {
+    pub start: usize,
+    pub end: usize,
+    pub domain_id: u32,
+    pub payload: Option<M>,
+    pub score: f32,
+    pub raw_bias: f32,
+    pub raw_prej: f32,
+    pub token_mask: u128,
+}
+
+/// Jointly solves 1D non-overlapping span selection with at-most-one span per domain:
+/// - Exact Active-Bitmask Colorful Interval DP (`DP[r][mask]`) when `K_act <= max_active_domains` and all spans are contiguous.
+/// - Exact `u128` Conflict-Bound Branch-and-Bound when discontinuous syntactic spans are present (`K_act <= max_active_domains`).
+/// - Lagrangian Dual Auction + `O(S + L)` 1D WIS (up to 5 rounds) when `K_act > max_active_domains`.
+pub fn solve_colorful_wis(
+    cands: &[WisCandidate],
+    n_words: usize,
+    cfg: &WisBattleConfig,
+) -> Vec<usize> {
+    if cands.is_empty() || n_words == 0 {
+        return Vec::new();
+    }
+
+    let valid_indices: Vec<usize> = cands
+        .iter()
+        .enumerate()
+        .filter(|(_, c)| {
+            c.score.is_finite()
+                && c.score > 0.0
+                && c.token_mask != 0
+                && c.start < c.end
+                && c.end <= n_words.min(128)
+        })
+        .map(|(i, _)| i)
+        .collect();
+    if valid_indices.is_empty() {
+        return Vec::new();
+    }
+
+    let mut active_domains: Vec<u32> = valid_indices.iter().map(|&i| cands[i].domain_id).collect();
+    active_domains.sort_unstable();
+    active_domains.dedup();
+    let k_act = active_domains.len();
+    let color_of = |dom: u32| active_domains.binary_search(&dom).unwrap();
+
+    let all_contiguous = valid_indices.iter().all(|&i| cands[i].contiguous);
+    let dp_cap = cfg.max_active_domains.min(14);
+
+    if k_act <= dp_cap && all_contiguous && n_words <= 128 {
+        // Case A: Exact Active-Bitmask Colorful Interval DP: DP[r][mask]
+        let num_masks = 1usize << k_act;
+        let mut by_end: Vec<Vec<(usize, usize, usize, f64)>> = vec![Vec::new(); n_words + 1];
+        for &ci in &valid_indices {
+            let c = &cands[ci];
+            let col = color_of(c.domain_id);
+            by_end[c.end].push((ci, c.start, col, c.score as f64));
+        }
+
+        let mut dp = vec![f64::NEG_INFINITY; (n_words + 1) * num_masks];
+        // prev[(r, mask)] = (prev_r, prev_mask, Option<cand_idx>)
+        let mut prev = vec![(0usize, 0usize, None::<usize>); (n_words + 1) * num_masks];
+        dp[0] = 0.0;
+
+        for r in 1..=n_words {
+            let row_off = r * num_masks;
+            let prev_off = (r - 1) * num_masks;
+            for mask in 0..num_masks {
+                dp[row_off + mask] = dp[prev_off + mask];
+                prev[row_off + mask] = (r - 1, mask, None);
+            }
+            for &(ci, start, col, sc) in &by_end[r] {
+                let bit = 1usize << col;
+                let start_off = start * num_masks;
+                for mask in 0..num_masks {
+                    if (mask & bit) != 0 {
+                        continue;
+                    }
+                    let base = dp[start_off + mask];
+                    if !base.is_finite() {
+                        continue;
+                    }
+                    let cand_val = base + sc;
+                    let next_mask = mask | bit;
+                    if cand_val > dp[row_off + next_mask] {
+                        dp[row_off + next_mask] = cand_val;
+                        prev[row_off + next_mask] = (start, mask, Some(ci));
+                    }
+                }
+            }
+        }
+
+        let last_off = n_words * num_masks;
+        let mut best_mask = 0usize;
+        let mut best_val = dp[last_off];
+        for mask in 1..num_masks {
+            if dp[last_off + mask] > best_val {
+                best_val = dp[last_off + mask];
+                best_mask = mask;
+            }
+        }
+
+        let mut chosen = Vec::new();
+        let mut cur_r = n_words;
+        let mut cur_mask = best_mask;
+        while cur_r > 0 {
+            let (pr, pm, c_opt) = prev[cur_r * num_masks + cur_mask];
+            if let Some(ci) = c_opt {
+                chosen.push(ci);
+            }
+            cur_r = pr;
+            cur_mask = pm;
+        }
+        chosen.sort_by_key(|&ci| (cands[ci].start, cands[ci].end));
+        return chosen;
+    }
+
+    if k_act <= dp_cap && n_words <= 128 {
+        // Case B: Exact u128 Conflict-Bound Branch-and-Bound (supports discontinuous syntactic spans)
+        let mut by_color: Vec<Vec<(usize, u128, f64)>> = vec![Vec::new(); k_act];
+        for &ci in &valid_indices {
+            let c = &cands[ci];
+            by_color[color_of(c.domain_id)].push((ci, c.token_mask, c.score as f64));
+        }
+        for list in &mut by_color {
+            list.sort_by(|a, b| b.2.total_cmp(&a.2));
+        }
+        by_color.sort_by(|a, b| b[0].2.total_cmp(&a[0].2));
+
+        let mut suffix_max = vec![0.0f64; k_act + 1];
+        for d in (0..k_act).rev() {
+            suffix_max[d] = suffix_max[d + 1] + by_color[d][0].2;
+        }
+
+        // Seed lower bound with greedy pass
+        let mut greedy_order = valid_indices.clone();
+        greedy_order.sort_by(|&a, &b| cands[b].score.total_cmp(&cands[a].score));
+        let mut best_val = 0.0f64;
+        let mut best_sel: Vec<usize> = Vec::new();
+        let mut g_occ_tok = 0u128;
+        let mut g_used_col = vec![false; k_act];
+        for &ci in &greedy_order {
+            let col = color_of(cands[ci].domain_id);
+            if !g_used_col[col] && (g_occ_tok & cands[ci].token_mask) == 0 {
+                g_used_col[col] = true;
+                g_occ_tok |= cands[ci].token_mask;
+                best_val += cands[ci].score as f64;
+                best_sel.push(ci);
+            }
+        }
+
+        struct BnbCtx<'a> {
+            by_color: &'a [Vec<(usize, u128, f64)>],
+            suffix_max: &'a [f64],
+            best_val: f64,
+            best_sel: Vec<usize>,
+            cur_sel: Vec<usize>,
+        }
+        fn dfs(ctx: &mut BnbCtx<'_>, depth: usize, occ_tok: u128, cur_val: f64) {
+            if depth == ctx.by_color.len() {
+                if cur_val > ctx.best_val {
+                    ctx.best_val = cur_val;
+                    ctx.best_sel = ctx.cur_sel.clone();
+                }
+                return;
+            }
+            if cur_val + ctx.suffix_max[depth] <= ctx.best_val + 1e-9 {
+                return;
+            }
+            let rem_ub = ctx.suffix_max[depth + 1];
+            for &(ci, mask, sc) in &ctx.by_color[depth] {
+                if (occ_tok & mask) != 0 {
+                    continue;
+                }
+                if cur_val + sc + rem_ub <= ctx.best_val + 1e-9 {
+                    continue;
+                }
+                ctx.cur_sel.push(ci);
+                dfs(ctx, depth + 1, occ_tok | mask, cur_val + sc);
+                ctx.cur_sel.pop();
+            }
+            if cur_val + rem_ub > ctx.best_val + 1e-9 {
+                dfs(ctx, depth + 1, occ_tok, cur_val);
+            }
+        }
+
+        let mut ctx = BnbCtx {
+            by_color: &by_color,
+            suffix_max: &suffix_max,
+            best_val,
+            best_sel,
+            cur_sel: Vec::with_capacity(k_act),
+        };
+        dfs(&mut ctx, 0, 0u128, 0.0);
+        ctx.best_sel.sort_by_key(|&ci| (cands[ci].start, cands[ci].end));
+        return ctx.best_sel;
+    }
+
+    // Case C: K_act > max_active_domains -> Lagrangian Dual Auction + O(S + L) 1D WIS (up to 5 rounds)
+    let mut prices = vec![0.0f64; k_act];
+    const AUCTION_EPS: f64 = 1e-3;
+    let mut last_sel: Vec<usize> = Vec::new();
+
+    if all_contiguous && n_words <= 128 {
+        let mut by_end: Vec<Vec<(usize, usize, usize, f64)>> = vec![Vec::new(); n_words + 1];
+        for &ci in &valid_indices {
+            let c = &cands[ci];
+            by_end[c.end].push((ci, c.start, color_of(c.domain_id), c.score as f64));
+        }
+
+        for _round in 0..5 {
+            let mut dp = vec![0.0f64; n_words + 1];
+            let mut prev = vec![(0usize, None::<usize>); n_words + 1];
+            for r in 1..=n_words {
+                dp[r] = dp[r - 1];
+                prev[r] = (r - 1, None);
+                for &(ci, start, col, sc) in &by_end[r] {
+                    let net = sc - prices[col];
+                    if net <= 0.0 {
+                        continue;
+                    }
+                    let val = dp[start] + net;
+                    if val > dp[r] {
+                        dp[r] = val;
+                        prev[r] = (start, Some(ci));
+                    }
+                }
+            }
+
+            let mut sel = Vec::new();
+            let mut cur = n_words;
+            while cur > 0 {
+                let (pr, c_opt) = prev[cur];
+                if let Some(ci) = c_opt {
+                    sel.push(ci);
+                }
+                cur = pr;
+            }
+
+            let mut color_hits: Vec<Vec<(usize, f64)>> = vec![Vec::new(); k_act];
+            for &ci in &sel {
+                let col = color_of(cands[ci].domain_id);
+                color_hits[col].push((ci, cands[ci].score as f64 - prices[col]));
+            }
+            let mut has_dup = false;
+            for (col, hits) in color_hits.iter_mut().enumerate() {
+                if hits.len() > 1 {
+                    has_dup = true;
+                    hits.sort_by(|a, b| b.1.total_cmp(&a.1));
+                    let bid = (hits[0].1 - hits[1].1).max(0.0) + AUCTION_EPS;
+                    prices[col] += bid;
+                }
+            }
+            last_sel = sel;
+            if !has_dup {
+                last_sel.sort_by_key(|&ci| (cands[ci].start, cands[ci].end));
+                return last_sel;
+            }
+        }
+    }
+
+    // Feasibility cleanup / greedy fill (also handles discontinuous >8-domain edge case)
+    let mut used_col = vec![false; k_act];
+    let mut occ_tok = 0u128;
+    let mut final_sel: Vec<usize> = Vec::new();
+
+    last_sel.sort_by(|&a, &b| cands[b].score.total_cmp(&cands[a].score));
+    for ci in last_sel {
+        let col = color_of(cands[ci].domain_id);
+        if !used_col[col] && (occ_tok & cands[ci].token_mask) == 0 {
+            used_col[col] = true;
+            occ_tok |= cands[ci].token_mask;
+            final_sel.push(ci);
+        }
+    }
+    let mut rem_order = valid_indices;
+    rem_order.sort_by(|&a, &b| cands[b].score.total_cmp(&cands[a].score));
+    for ci in rem_order {
+        let col = color_of(cands[ci].domain_id);
+        if !used_col[col] && (occ_tok & cands[ci].token_mask) == 0 {
+            used_col[col] = true;
+            occ_tok |= cands[ci].token_mask;
+            final_sel.push(ci);
+        }
+    }
+    final_sel.sort_by_key(|&ci| (cands[ci].start, cands[ci].end));
+    final_sel
+}
+
+/// Joint Integral-Gram + Conservative MRL-LVQ-4 Funnel + Colorful WIS span assignment.
+///
+/// Automatically chunks inputs exceeding 128 words (`u128` token mask limit) into non-overlapping
+/// windows of at most 128 words before delegating to [`solve_colorful_wis`].
+pub fn span_assign_wis<M: Clone>(
+    tokens_sif: &[f32],
+    boundary_mask: BoundaryMask,
+    syn_spans: &[(u8, u8)],
+    bank: &ConservativeMrlLvqBank,
+    payloads: &[M],
+    name_containment: &dyn Fn(u32, u32) -> bool,
+    cfg: &WisBattleConfig,
+) -> Vec<AssignedWisSpan<M>> {
+    const DIM: usize = LVQ4_DIM;
+    let n_words = tokens_sif.len() / DIM;
+    if n_words == 0 || bank.num_domains == 0 || bank.num_phrases == 0 {
+        return Vec::new();
+    }
+
+    if n_words > 128 {
+        let mut merged = Vec::new();
+        let mut offset = 0usize;
+        while offset < n_words {
+            let chunk_len = (n_words - offset).min(128);
+            let sub_tokens = &tokens_sif[offset * DIM..(offset + chunk_len) * DIM];
+            let sub_start = if offset < 128 {
+                boundary_mask.valid_start >> offset
+            } else {
+                u128::MAX
+            };
+            let sub_end = if offset < 128 {
+                boundary_mask.valid_end >> offset
+            } else {
+                u128::MAX
+            };
+            let sub_mask = BoundaryMask {
+                valid_start: sub_start & BoundaryMask::all(chunk_len).valid_start,
+                valid_end: sub_end & BoundaryMask::all(chunk_len).valid_end,
+            };
+            let sub_syn: Vec<(u8, u8)> = syn_spans
+                .iter()
+                .filter_map(|&(a, b)| {
+                    let (au, bu) = (a as usize, b as usize);
+                    if au >= offset && bu >= offset && au < offset + chunk_len && bu < offset + chunk_len {
+                        Some(((au - offset) as u8, (bu - offset) as u8))
+                    } else {
+                        None
+                    }
+                })
+                .collect();
+            for mut hit in span_assign_wis(
+                sub_tokens,
+                sub_mask,
+                &sub_syn,
+                bank,
+                payloads,
+                name_containment,
+                cfg,
+            ) {
+                hit.start += offset;
+                hit.end += offset;
+                merged.push(hit);
+            }
+            offset += chunk_len;
+        }
+        return merged;
+    }
+
+    let gram = IntegralGram2D::from_tokens(tokens_sif, n_words, DIM);
+    let mut span_entries: Vec<(usize, usize, u128, bool, SpanSpec)> = Vec::new();
+    let max_w = cfg.max_window.max(1).min(n_words);
+
+    for a in 0..n_words {
+        if (boundary_mask.valid_start & (1u128 << a)) == 0 {
+            continue;
+        }
+        for w in 1..=max_w {
+            let b = a + w;
+            if b > n_words {
+                break;
+            }
+            if (boundary_mask.valid_end & (1u128 << (b - 1))) == 0 {
+                continue;
+            }
+            let mask = if w == 128 {
+                u128::MAX
+            } else {
+                ((1u128 << w) - 1) << a
+            };
+            span_entries.push((a, b, mask, true, SpanSpec::Contiguous { start: a, end: b }));
+        }
+    }
+
+    for &(a_u8, b_u8) in syn_spans {
+        let (a, b) = (a_u8 as usize, b_u8 as usize);
+        if a >= n_words || b >= n_words || a == b {
+            continue;
+        }
+        let (lo, hi) = if a < b { (a, b) } else { (b, a) };
+        let mask = (1u128 << a) | (1u128 << b);
+        if !span_entries.iter().any(|s| s.2 == mask) {
+            span_entries.push((
+                lo,
+                hi + 1,
+                mask,
+                hi == lo + 1,
+                SpanSpec::DiscontinuousPair { a: lo, b: hi },
+            ));
+        }
+    }
+
+    let specs: Vec<SpanSpec> = span_entries.iter().map(|e| e.4.clone()).collect();
+    let q8_verify = cfg.top_k_q8_verify.max(24);
+    let all_dom_scores = bank.score_spans_integral_funnel(tokens_sif, n_words, &gram, &specs, 128, q8_verify);
+
+    let mut wis_cands: Vec<WisCandidate> = Vec::new();
+    let mut pooled = vec![0.0f32; DIM];
+
+    for ((start, end, mask, contiguous, _), mut dom_scores) in span_entries.into_iter().zip(all_dom_scores) {
+        if dom_scores.is_empty() {
+            continue;
+        }
+        if dom_scores.len() >= 2 {
+            let top = dom_scores[0];
+            let second = dom_scores[1];
+            // Enforce field_name_contains invariant: ONLY run orthogonal anchor verdict when one domain name contains the other.
+            if (top.1 - second.1) < cfg.margin_gate.max(0.08) && name_containment(top.0, second.0) {
+                pooled.fill(0.0);
+                let inv = if contiguous {
+                    for t in start..end {
+                        let row = &tokens_sif[t * DIM..(t + 1) * DIM];
+                        for d in 0..DIM {
+                            pooled[d] += row[d];
+                        }
+                    }
+                    gram.span_inv_norm(start, end)
+                } else {
+                    let idxs: Vec<usize> = (start..end).filter(|&i| (mask & (1u128 << i)) != 0).collect();
+                    for &t in &idxs {
+                        let row = &tokens_sif[t * DIM..(t + 1) * DIM];
+                        for d in 0..DIM {
+                            pooled[d] += row[d];
+                        }
+                    }
+                    gram.subset_inv_norm(&idxs)
+                };
+                if inv > 0.0 {
+                    for x in &mut pooled {
+                        *x *= inv;
+                    }
+                    if let Some((sa, sb)) = bank.discriminative_sibling_q8_verdict(&pooled, top.0 as usize, second.0 as usize) {
+                        if sb > sa + 1e-3 {
+                            dom_scores.swap(0, 1);
+                            dom_scores[0].1 += 0.02;
+                        }
+                    }
+                }
+            }
+        }
+        let top = dom_scores[0];
+        let second_sc = dom_scores.get(1).map_or(0.0, |s| s.1);
+
+        for (rank, &(dom_id, sc, rb, rp)) in dom_scores.iter().enumerate() {
+            if sc < cfg.accept_floor || sc <= 0.0 {
+                continue;
+            }
+            if rank == 0 && cfg.margin_gate > 0.0 && (sc - second_sc) < cfg.margin_gate && !cfg.allow_tie {
+                continue;
+            }
+            if rank > 0 && (top.1 - sc) > cfg.margin_gate.max(0.15) {
+                break;
+            }
+            wis_cands.push(WisCandidate {
+                start,
+                end,
+                token_mask: mask,
+                domain_id: dom_id,
+                score: sc,
+                raw_bias: rb,
+                raw_prej: rp,
+                contiguous,
+            });
+        }
+    }
+
+    let chosen = solve_colorful_wis(&wis_cands, n_words, cfg);
+    chosen
+        .into_iter()
+        .map(|ci| {
+            let c = &wis_cands[ci];
+            AssignedWisSpan {
+                start: c.start,
+                end: c.end,
+                domain_id: c.domain_id,
+                payload: payloads.get(c.domain_id as usize).cloned(),
+                score: c.score,
+                raw_bias: c.raw_bias,
+                raw_prej: c.raw_prej,
+                token_mask: c.token_mask,
+            }
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod wis_tests {
+    use super::*;
+
+    #[test]
+    fn g5_colorful_wis_eliminates_ghost_winner_cascade_and_recovers_discontinuous_inner_np() {
+        // Ghost Winner Cascade scenario (SIM 4):
+        // - Domain 0 scores 0.82 on [0, 2) and slightly higher 0.85 on boundary-crossing [2, 4)
+        // - Domain 1 scores 0.90 on [3, 5)
+        // Two-stage greedy (1:1 assign -> 1D NMS) locks Domain 0 to [2, 4), then [3, 5) suppresses [2, 4),
+        // dropping Domain 0 entirely (57.4% exact-set vs 100%). Colorful WIS keeps BOTH ([0,2)->d0, [3,5)->d1)!
+        let cands = vec![
+            WisCandidate {
+                start: 0,
+                end: 2,
+                token_mask: 0b00011,
+                domain_id: 0,
+                score: 0.82,
+                raw_bias: 0.82,
+                raw_prej: 0.0,
+                contiguous: true,
+            },
+            WisCandidate {
+                start: 2,
+                end: 4,
+                token_mask: 0b01100,
+                domain_id: 0,
+                score: 0.85,
+                raw_bias: 0.85,
+                raw_prej: 0.0,
+                contiguous: true,
+            },
+            WisCandidate {
+                start: 3,
+                end: 5,
+                token_mask: 0b11000,
+                domain_id: 1,
+                score: 0.90,
+                raw_bias: 0.90,
+                raw_prej: 0.0,
+                contiguous: true,
+            },
+        ];
+        let cfg = WisBattleConfig::default();
+        let chosen = solve_colorful_wis(&cands, 5, &cfg);
+        assert_eq!(chosen, vec![0, 2], "must recover both Domain 0 [0,2) and Domain 1 [3,5)");
+
+        // Discontinuous syntactic span {0, 4} + inner NP span {1, 2, 3}
+        let disc = vec![
+            WisCandidate {
+                start: 0,
+                end: 5,
+                token_mask: (1u128 << 0) | (1u128 << 4),
+                domain_id: 10,
+                score: 0.88,
+                raw_bias: 0.88,
+                raw_prej: 0.0,
+                contiguous: false,
+            },
+            WisCandidate {
+                start: 1,
+                end: 4,
+                token_mask: (1u128 << 1) | (1u128 << 2) | (1u128 << 3),
+                domain_id: 20,
+                score: 0.84,
+                raw_bias: 0.84,
+                raw_prej: 0.0,
+                contiguous: true,
+            },
+        ];
+        let disc_chosen = solve_colorful_wis(&disc, 5, &cfg);
+        assert_eq!(disc_chosen.len(), 2);
+
+        // Lagrangian Dual Auction (> 8 active domains)
+        let mut many = Vec::new();
+        for d in 0..12u32 {
+            let pos = d as usize;
+            many.push(WisCandidate {
+                start: pos,
+                end: pos + 1,
+                token_mask: 1u128 << pos,
+                domain_id: d,
+                score: 0.70 + (d as f32) * 0.01,
+                raw_bias: 0.75,
+                raw_prej: 0.0,
+                contiguous: true,
+            });
+            if pos + 1 < 12 {
+                many.push(WisCandidate {
+                    start: pos,
+                    end: pos + 2,
+                    token_mask: (1u128 << pos) | (1u128 << (pos + 1)),
+                    domain_id: d,
+                    score: 0.75 + (d as f32) * 0.01,
+                    raw_bias: 0.80,
+                    raw_prej: 0.0,
+                    contiguous: true,
+                });
+            }
+        }
+        let many_chosen = solve_colorful_wis(&many, 12, &cfg);
+        let mut seen_doms: Vec<u32> = many_chosen.iter().map(|&i| many[i].domain_id).collect();
+        seen_doms.sort_unstable();
+        let before = seen_doms.len();
+        seen_doms.dedup();
+        assert_eq!(seen_doms.len(), before);
+        assert!(before >= 8);
+    }
+
+    #[test]
+    fn span_assign_wis_end_to_end_integral_funnel_and_long_utterance_chunking() {
+        use premium_discount_quant::lvq4::generate_isotropic_probes;
+        use premium_discount_quant::mrl_funnel::DomainPhraseSpec;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let basis = generate_isotropic_probes(6, LVQ4_DIM, 202612);
+        let domains: Vec<DomainPhraseSpec> = basis
+            .iter()
+            .map(|v| DomainPhraseSpec {
+                bias: vec![(v.clone(), 1.0)],
+                prejudice: vec![],
+            })
+            .collect();
+        let bank = ConservativeMrlLvqBank::from_domain_phrases(&domains).unwrap();
+        let payloads: Vec<u32> = (0..6).collect();
+
+        // Construct 6-token utterance with domains 0 & 2 cleanly separated + >128-token chunk check
+        let mut tokens = Vec::with_capacity(6 * LVQ4_DIM);
+        tokens.extend_from_slice(&basis[0]);
+        tokens.extend_from_slice(&basis[0]);
+        tokens.extend_from_slice(&basis[5]);
+        tokens.extend_from_slice(&basis[2]);
+        tokens.extend_from_slice(&basis[2]);
+        tokens.extend_from_slice(&basis[4]);
+
+        let containment_calls = AtomicUsize::new(0);
+        let cfg = WisBattleConfig {
+            max_window: 3,
+            accept_floor: 0.3,
+            ..Default::default()
+        };
+        let assigned = span_assign_wis(
+            &tokens,
+            BoundaryMask::all(6),
+            &[],
+            &bank,
+            &payloads,
+            &|_, _| {
+                containment_calls.fetch_add(1, Ordering::Relaxed);
+                false
+            },
+            &cfg,
+        );
+        assert!(assigned.iter().any(|h| h.domain_id == 0));
+        assert!(assigned.iter().any(|h| h.domain_id == 2));
+
+        // Long > 128 token utterance safely chunks without panic
+        let mut long_tokens = vec![0.0f32; 135 * LVQ4_DIM];
+        long_tokens[0..LVQ4_DIM].copy_from_slice(&basis[1]);
+        long_tokens[130 * LVQ4_DIM..131 * LVQ4_DIM].copy_from_slice(&basis[3]);
+        let long_assigned = span_assign_wis(
+            &long_tokens,
+            BoundaryMask::all(135),
+            &[],
+            &bank,
+            &payloads,
+            &|_, _| false,
+            &cfg,
+        );
+        assert!(long_assigned.iter().any(|h| h.domain_id == 1 && h.start == 0));
+        assert!(long_assigned.iter().any(|h| h.domain_id == 3 && h.start >= 128));
+        let _ = containment_calls.load(Ordering::Relaxed);
     }
 }

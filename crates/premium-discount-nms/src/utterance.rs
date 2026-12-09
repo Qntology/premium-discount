@@ -184,16 +184,56 @@ impl AnalyzedUtterance {
         let extra = syntactic_spans(&self.words, cfg.max_len);
         span_assign_with(&self.words, &extra, bank, lexical, cfg, allow_tie)
     }
+
+    /// Runs Integral Gram + Conservative MRL-LVQ-4 funnel + Colorful WIS DP directly on `word_vecs_256`.
+    pub fn span_assign_wis<M: Clone>(
+        &self,
+        boundary_mask: crate::span::BoundaryMask,
+        bank: &premium_discount_quant::mrl_funnel::ConservativeMrlLvqBank,
+        payloads: &[M],
+        name_containment: &dyn Fn(u32, u32) -> bool,
+        cfg: &crate::span::WisBattleConfig,
+    ) -> Vec<crate::span::AssignedWisSpan<M>> {
+        let mut flat = Vec::with_capacity(self.word_vecs_256.len() * SEM_DIM);
+        for (idx, v) in self.word_vecs_256.iter().enumerate() {
+            // Mirror head-anchored weighting (1.5x for root/external head) into SIF token vectors.
+            let n = self.words.len();
+            let h = self.head_ids.get(idx).copied().unwrap_or(0) as usize;
+            let weight = if h == 0 || h > n { 1.5f32 } else { 1.0f32 };
+            for &x in v {
+                flat.push(x * weight);
+            }
+        }
+        let extra = syntactic_spans(&self.words, cfg.max_window);
+        let mut syn_pairs: Vec<(u8, u8)> = Vec::new();
+        for sp in &extra {
+            if sp.words.len() >= 2 {
+                let first = *sp.words.first().unwrap_or(&0);
+                let last = *sp.words.last().unwrap_or(&0);
+                if first < 255 && last < 255 && first != last {
+                    syn_pairs.push((first as u8, last as u8));
+                }
+            }
+        }
+        crate::span::span_assign_wis(
+            &flat,
+            boundary_mask,
+            &syn_pairs,
+            bank,
+            payloads,
+            name_containment,
+            cfg,
+        )
+    }
 }
 
 /// Core Chu-Liu/Edmonds maximum spanning arborescence on `n` nodes rooted at `0`.
 /// Matrix weight of edge `u -> v` is `mat[u * n + v]`. Returns `parent[0..n]` (`parent[0] = 0`).
 fn edmonds_msa_core(mat: &[f64], n: usize) -> Option<Vec<usize>> {
-    const NEG_INF: f64 = -1e29;
     let mut parent = vec![0usize; n];
     for v in 1..n {
         let mut best_u = None;
-        let mut best_w = NEG_INF;
+        let mut best_w = f64::NEG_INFINITY;
         for u in 0..n {
             if u == v {
                 continue;
@@ -252,7 +292,7 @@ fn edmonds_msa_core(mat: &[f64], n: usize) -> Option<Vec<usize>> {
     }
     let cid = next_id;
     let nc = next_id + 1;
-    let mut sub_mat = vec![-1e30f64; nc * nc];
+    let mut sub_mat = vec![f64::NEG_INFINITY; nc * nc];
     // Track best real endpoints for edges entering/leaving the contracted supernode `cid`.
     let mut best_in_src: Vec<(usize, usize)> = vec![(0, 0); nc]; // for u' -> cid: (real_u, real_x_in_cycle)
     let mut best_out_dst: Vec<(usize, usize)> = vec![(0, 0); nc]; // for cid -> v': (real_x_in_cycle, real_v)
@@ -265,23 +305,27 @@ fn edmonds_msa_core(mat: &[f64], n: usize) -> Option<Vec<usize>> {
             }
         }
         // Incoming to cycle: u -> x (x in cycle), reduced weight mat[u->x] - mat[parent[x]->x]
-        let mut bw = -1e30f64;
+        let mut bw = f64::NEG_INFINITY;
         let mut bpair = (u, cycle[0]);
         for &x in &cycle {
+            let w_ux = mat[u * n + x];
+            if w_ux == f64::NEG_INFINITY {
+                continue;
+            }
             let p_x = parent[x];
-            let adj = mat[u * n + x] - mat[p_x * n + x];
+            let adj = w_ux - mat[p_x * n + x];
             if adj > bw {
                 bw = adj;
                 bpair = (u, x);
             }
         }
-        if bw > NEG_INF {
+        if bw > f64::NEG_INFINITY {
             sub_mat[uu * nc + cid] = bw;
             best_in_src[uu] = bpair;
         }
         // Outgoing from cycle: x -> v
         if u != 0 {
-            let mut ow = -1e30f64;
+            let mut ow = f64::NEG_INFINITY;
             let mut opair = (cycle[0], u);
             for &x in &cycle {
                 let w = mat[x * n + u];
@@ -290,7 +334,7 @@ fn edmonds_msa_core(mat: &[f64], n: usize) -> Option<Vec<usize>> {
                     opair = (x, u);
                 }
             }
-            if ow > NEG_INF {
+            if ow > f64::NEG_INFINITY {
                 sub_mat[cid * nc + uu] = ow;
                 best_out_dst[uu] = opair;
             }
@@ -319,12 +363,75 @@ fn edmonds_msa_core(mat: &[f64], n: usize) -> Option<Vec<usize>> {
     Some(res)
 }
 
-/// Exact single-root Chu-Liu/Edmonds projective/non-projective maximum spanning arborescence.
-///
-/// `scores` is row-major `[n_words, n_words + 1]` where `scores[i * (n_words + 1) + 0]` is the
-/// virtual ROOT log-potential for word `i` (1-based child `i+1`), and `scores[i * (n_words + 1) + (h+1)]`
-/// is the arc score from head word `h` to child word `i`. Returns 1-based heads (`0` = ROOT),
-/// strictly acyclic with exactly one word having head `0`.
+/// Fast `O(L)` ArcMax check (Stanojevic & Cohen, EMNLP 2021): returns `Some(heads)` iff
+/// greedy per-dependent max-incoming parent yields a valid acyclic single-root arborescence.
+fn arcmax_single_root_fast_path(scores: &[f32], n_words: usize) -> Option<Vec<u16>> {
+    let stride = n_words + 1;
+    if scores.len() < n_words * stride {
+        return None;
+    }
+    let mut parent = vec![0usize; stride];
+    let mut root_children = 0usize;
+    for i in 0..n_words {
+        let child = i + 1;
+        let row = &scores[i * stride..(i + 1) * stride];
+        let mut best_u = 0usize;
+        let mut best_w = if row[0].is_finite() { row[0] as f64 } else { f64::NEG_INFINITY };
+        for h in 0..n_words {
+            if h == i {
+                continue;
+            }
+            let raw = row[h + 1];
+            if !raw.is_finite() {
+                continue;
+            }
+            let w = raw as f64;
+            if w > best_w {
+                best_w = w;
+                best_u = h + 1;
+            }
+        }
+        if best_w == f64::NEG_INFINITY {
+            return None;
+        }
+        if best_u == 0 {
+            root_children += 1;
+            if root_children > 1 {
+                return None;
+            }
+        }
+        parent[child] = best_u;
+    }
+    if root_children != 1 {
+        return None;
+    }
+    // 3-color cycle check in O(L)
+    let mut color = vec![0u8; stride];
+    for start in 1..stride {
+        if color[start] != 0 {
+            continue;
+        }
+        let mut cur = start;
+        let mut path = Vec::new();
+        while cur != 0 && color[cur] == 0 {
+            color[cur] = 1;
+            path.push(cur);
+            cur = parent[cur];
+        }
+        if cur != 0 && color[cur] == 1 {
+            return None;
+        }
+        for p in path {
+            color[p] = 2;
+        }
+    }
+    Some((1..stride).map(|v| parent[v] as u16).collect())
+}
+
+/// Exact single-root Chu-Liu/Edmonds maximum spanning arborescence accelerated with:
+/// 1. `O(L)` ArcMax greedy tree fast-path check (Stanojevic & Cohen, EMNLP 2021).
+/// 2. Single-pass Root-Edge Reweighting (`c = 1 + L * (w_max - w_min)`) reducing constrained
+///    single-root MSA to a single unconstrained `edmonds_msa_core` call.
 pub fn chuliu_edmonds_one_root(scores: &[f32], n_words: usize) -> Vec<u16> {
     if n_words == 0 {
         return Vec::new();
@@ -332,35 +439,65 @@ pub fn chuliu_edmonds_one_root(scores: &[f32], n_words: usize) -> Vec<u16> {
     if n_words == 1 {
         return vec![0u16];
     }
+    if let Some(fast) = arcmax_single_root_fast_path(scores, n_words) {
+        return fast;
+    }
+
     let n = n_words + 1;
-    let mut base_mat = vec![-1e30f64; n * n];
+    let mut base_mat = vec![f64::NEG_INFINITY; n * n];
+    let mut w_min = f64::INFINITY;
+    let mut w_max = f64::NEG_INFINITY;
     for i in 0..n_words {
         let child = i + 1;
-        base_mat[child] = scores[i * n] as f64; // 0 -> child
+        let r0 = scores[i * n];
+        if r0.is_finite() {
+            let v0 = r0 as f64;
+            base_mat[child] = v0;
+            w_min = w_min.min(v0);
+            w_max = w_max.max(v0);
+        }
         for h in 0..n_words {
             if h == i {
                 continue;
             }
             let head = h + 1;
-            base_mat[head * n + child] = scores[i * n + head] as f64;
+            let rh = scores[i * n + head];
+            if rh.is_finite() {
+                let vh = rh as f64;
+                base_mat[head * n + child] = vh;
+                w_min = w_min.min(vh);
+                w_max = w_max.max(vh);
+            }
         }
     }
 
-    if let Some(unconstrained) = edmonds_msa_core(&base_mat, n) {
-        let root_children = (1..n).filter(|&v| unconstrained[v] == 0).count();
-        if root_children == 1 {
-            return (1..n).map(|v| unconstrained[v] as u16).collect();
+    // Stanojevic & Cohen (EMNLP 2021) Single-Pass Root-Edge Reweighting:
+    // Subtract constant penalty c = 1 + L * (w_max - w_min) from all ROOT -> child arcs
+    // so any tree with k >= 2 root edges is strictly dominated by every single-root tree.
+    if w_min.is_finite() && w_max.is_finite() {
+        let c = 1.0 + (n_words as f64) * (w_max - w_min).max(0.0);
+        let mut reweighted = base_mat.clone();
+        for child in 1..n {
+            if reweighted[child].is_finite() {
+                reweighted[child] -= c;
+            }
+        }
+        if let Some(tree) = edmonds_msa_core(&reweighted, n) {
+            let root_children = (1..n).filter(|&v| tree[v] == 0).count();
+            if root_children == 1 {
+                return (1..n).map(|v| tree[v] as u16).collect();
+            }
         }
     }
 
-    // Enforce single outgoing edge from virtual ROOT 0 by evaluating each candidate root `r`.
+    // Defensive fallback for degenerate non-finite edge inputs.
     let mut best_tree: Option<Vec<usize>> = None;
     let mut best_score = f64::NEG_INFINITY;
     for r in 1..n {
         let mut constrained = base_mat.clone();
         for other in 1..n {
             if other != r {
-                constrained[other] = -1e30f64;
+                constrained[other] = f64::NEG_INFINITY;
             }
         }
         if let Some(tree) = edmonds_msa_core(&constrained, n) {
@@ -1050,5 +1187,65 @@ mod tests {
         assert!(sv[1] > sv[0], "head-anchored weight should dominate: {} vs {}", sv[1], sv[0]);
         let cv = utt.span_vector(0, 2, &[], VectorView::Combined288 { eta_polar: 0.3, eta_clause: 0.2 });
         assert_eq!(cv.len(), 288);
+    }
+
+    #[test]
+    fn g2_stanojevic_cohen_arcmax_and_reweighting_matches_exact_root_sweep() {
+        // 50 diverse graphs including multi-root unconstrained traps and cycles
+        let mut seed = 20260501u64;
+        let mut next_f32 = || -> f32 {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (((seed >> 40) as f32) / (1u32 << 24) as f32) * 10.0 - 5.0
+        };
+
+        for n_w in [2usize, 4, 6, 8, 12] {
+            for trial in 0..20 {
+                let stride = n_w + 1;
+                let mut scores = vec![0.0f32; n_w * stride];
+                for i in 0..n_w {
+                    for h in 0..stride {
+                        scores[i * stride + h] = next_f32();
+                    }
+                    // On even trials force multiple positive root arcs so ArcMax rejects & reweight triggers
+                    if trial % 2 == 0 {
+                        scores[i * stride] += 4.5;
+                    }
+                }
+                let got = chuliu_edmonds_one_root(&scores, n_w);
+                assert_eq!(got.iter().filter(|&&h| h == 0).count(), 1);
+
+                // Brute-force per-root constrained Edmonds score verification
+                let mut best_ref_score = f64::NEG_INFINITY;
+                let n = n_w + 1;
+                let mut base_mat = vec![f64::NEG_INFINITY; n * n];
+                for i in 0..n_w {
+                    base_mat[i + 1] = scores[i * stride] as f64;
+                    for h in 0..n_w {
+                        if h != i {
+                            base_mat[(h + 1) * n + (i + 1)] = scores[i * stride + h + 1] as f64;
+                        }
+                    }
+                }
+                for r in 1..n {
+                    let mut constrained = base_mat.clone();
+                    for other in 1..n {
+                        if other != r {
+                            constrained[other] = f64::NEG_INFINITY;
+                        }
+                    }
+                    if let Some(tree) = edmonds_msa_core(&constrained, n) {
+                        let tot: f64 = (1..n).map(|v| base_mat[tree[v] * n + v]).sum();
+                        if tot > best_ref_score {
+                            best_ref_score = tot;
+                        }
+                    }
+                }
+                let got_score: f64 = (1..n).map(|v| base_mat[(got[v - 1] as usize) * n + v]).sum();
+                assert!(
+                    (got_score - best_ref_score).abs() < 1e-6,
+                    "n_w={n_w} trial={trial}: got_score={got_score} best_ref_score={best_ref_score}"
+                );
+            }
+        }
     }
 }

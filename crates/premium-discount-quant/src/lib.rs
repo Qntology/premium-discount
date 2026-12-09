@@ -24,8 +24,10 @@ pub mod kernels;
 #[rustfmt::skip]
 pub mod kquant;
 pub mod lmhead;
+pub mod lvq4;
 #[cfg(feature = "mine")]
 pub mod mine;
+pub mod mrl_funnel;
 pub mod nvfp;
 pub mod probe;
 pub mod pyramid;

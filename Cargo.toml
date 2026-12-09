@@ -49,6 +49,7 @@ repository = "https://github.com/Qntology/premium-discount"
 anyhow = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }
+daachorse = { version = "2.1.1", default-features = false, features = ["alloc"] }
 sha2 = "0.10"
 blake3 = "1"
 zeroize = { version = "1", features = ["derive"] }
