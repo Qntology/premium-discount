@@ -1,0 +1,9 @@
+{
+  "name": "com.premium.discount.nav",
+  "description": "premium.discount 갈림길 내비게이션 Native Messaging 호스트",
+  "path": "premium-discount-desktop.exe",
+  "type": "stdio",
+  "allowed_origins": [
+    "chrome-extension://REPLACE_WITH_EXTENSION_ID/"
+  ]
+}

@@ -298,3 +298,19 @@ html[data-mode="overlay"] .cm-scrim { background: rgba(6, 7, 10, 0.78); -webkit-
 .cm-rails li { padding: 4px 6px; border: 1px solid var(--border); border-radius: 6px; background: var(--mute-bg); }
 .cm-ring-dashed { stroke-width: 3.5px; stroke-dasharray: 8 4; outline: 2px solid transparent; }
 @media (prefers-reduced-motion: reduce) { .cm-host * { animation: none !important; transition: none !important; } }
+
+/* ---- 객관식 갈림길 ForkCard (Stage 1 내부 서브모드, 360×260) ---- */
+.fork-card { display: flex; flex-direction: column; gap: 6px; padding: 8px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface); }
+.fork-card[hidden] { display: none; }
+.fork-head { display: flex; align-items: center; justify-content: space-between; height: 28px; }
+.fork-choices { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+.fork-choice { width: 100%; min-height: 43px; display: flex; align-items: center; gap: 8px; text-align: left; padding: 6px 8px; border: 1px solid var(--border); border-radius: 8px; background: var(--mute-bg); color: var(--text); cursor: pointer; }
+.fork-choice:hover, .fork-choice:focus-visible { border-color: var(--accent); outline: 2px solid var(--accent); outline-offset: 1px; }
+.fork-choice[data-armed="true"] { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent) inset; }
+.fork-choice:disabled { opacity: 0.55; cursor: not-allowed; }
+.fork-slot { flex: 0 0 24px; height: 24px; display: inline-flex; align-items: center; justify-content: center; border-radius: 999px; background: var(--accent); color: var(--accent-text); font-weight: 700; }
+.fork-label { flex: 1 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fork-badges { flex: 0 1 auto; font-size: 10.5px; color: var(--muted); text-align: right; }
+.fork-hint { margin: 0; font-size: 11px; }
+.fork-card.compact { width: 220px; height: 28px; padding: 2px 8px; }
+.fork-card.compact .fork-choices, .fork-card.compact .fork-hint { display: none; }

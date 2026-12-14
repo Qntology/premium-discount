@@ -59,7 +59,7 @@ test('무모델 NavRuntime 갈림길 명령은 코어 계약과 분리해 호출
 	const c = makeCommands(invoke)
 	await c.navForkChoices({ cc: 'shop.example.com', screen_reader: true, calm_compass: true })
 	await c.navArmChoice({ slot: 1, cc: 'shop.example.com', expected_surface_sig: 0, pre_scroll: false })
-	await c.navExecuteChoice({ arm_seq: 1, confirm_mode: 'tap' })
+	await c.navExecuteChoice({ arm_seq: 1, confirm_mode: 'hold_350ms', hold_ms: 420 })
 	await c.navCancelChoice({ arm_seq: null, reason: 'escape' })
 	await c.navPinCourse({ cc: 'shop.example.com', course: '0xabcdefabcdefabcdefabcdefabcdefabcdefabcd', pinned: true })
 	assert.deepEqual(

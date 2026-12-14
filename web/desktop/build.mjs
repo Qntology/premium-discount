@@ -6,4 +6,5 @@ import { fileURLToPath } from 'node:url'
 const here = (p) => fileURLToPath(new URL(p, import.meta.url))
 mkdirSync(here('dist'), { recursive: true })
 await build({ entryPoints: [here('main.ts')], bundle: true, format: 'esm', target: 'es2022', outfile: here('dist/main.js'), sourcemap: true, logLevel: 'info' })
-for (const f of ['index.html', 'style.css']) copyFileSync(here(f), here(`dist/${f}`))
+await build({ entryPoints: [here('spotlight.ts')], bundle: true, format: 'esm', target: 'es2022', outfile: here('dist/spotlight.js'), sourcemap: true, logLevel: 'info' })
+for (const f of ['index.html', 'spotlight.html', 'style.css']) copyFileSync(here(f), here(`dist/${f}`))

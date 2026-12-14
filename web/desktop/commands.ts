@@ -334,6 +334,7 @@ export interface NavArmChoiceArgs {
 export interface NavExecuteChoiceArgs {
 	arm_seq: number
 	confirm_mode?: 'tap' | 'hold_350ms' | 'shift_enter' | 'voice'
+	hold_ms?: number
 }
 
 export interface NavCancelChoiceArgs {

@@ -955,12 +955,26 @@ pub struct ForkGhostPinPolicy;
 
 impl ForkGhostPinPolicy {
     pub fn decide(run_start_cp: Option<&str>, current_ghost: Option<&str>, choice: &ForkChoice) -> ForkGhostPin {
-        if let (Some(course), Some(start_cp)) = (&choice.course, &choice.course_start_cp) {
-            if Some(start_cp.as_str()) == run_start_cp {
-                return if current_ghost == Some(course.as_str()) {
+        Self::decide_parts(
+            run_start_cp,
+            current_ghost,
+            choice.course.as_deref(),
+            choice.course_start_cp.as_deref(),
+        )
+    }
+
+    pub fn decide_parts(
+        run_start_cp: Option<&str>,
+        current_ghost: Option<&str>,
+        course: Option<&str>,
+        course_start_cp: Option<&str>,
+    ) -> ForkGhostPin {
+        if let (Some(course), Some(start_cp)) = (course, course_start_cp) {
+            if Some(start_cp) == run_start_cp {
+                return if current_ghost == Some(course) {
                     ForkGhostPin::Keep
                 } else {
-                    ForkGhostPin::Replace(course.clone())
+                    ForkGhostPin::Replace(course.to_string())
                 };
             }
         }

@@ -3,5 +3,9 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 fn main() {
-    premium_discount_desktop_lib::run()
+    if std::env::args().any(|a| a == "--native-messaging") {
+        premium_discount_desktop_lib::native_messaging_main();
+    } else {
+        premium_discount_desktop_lib::run();
+    }
 }

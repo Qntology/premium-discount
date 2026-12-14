@@ -432,6 +432,8 @@ pub struct NavExecuteChoiceArgs {
     pub arm_seq: u64,
     #[serde(default)]
     pub confirm_mode: Option<String>,
+    #[serde(default)]
+    pub hold_ms: Option<u32>,
 }
 
 /// 갈림길 취소 (arm_seq 가 없으면 현재 활성 Lease 를 취소)
@@ -543,9 +545,14 @@ mod tests {
         }))
         .unwrap();
         assert_eq!((arm.slot, arm.cc.as_deref(), arm.pre_scroll), (1, Some("shop.example.com"), false));
-        let exec: NavExecuteChoiceArgs =
-            serde_json::from_value(serde_json::json!({"arm_seq": 1, "confirm_mode": "tap"})).unwrap();
-        assert_eq!((exec.arm_seq, exec.confirm_mode.as_deref()), (1, Some("tap")));
+        let exec: NavExecuteChoiceArgs = serde_json::from_value(
+            serde_json::json!({"arm_seq": 1, "confirm_mode": "hold_350ms", "hold_ms": 420}),
+        )
+        .unwrap();
+        assert_eq!(
+            (exec.arm_seq, exec.confirm_mode.as_deref(), exec.hold_ms),
+            (1, Some("hold_350ms"), Some(420))
+        );
         let cancel: NavCancelChoiceArgs =
             serde_json::from_value(serde_json::json!({"arm_seq": null, "reason": "escape"})).unwrap();
         assert_eq!(cancel.reason.as_deref(), Some("escape"));
