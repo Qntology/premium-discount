@@ -191,7 +191,7 @@ flowchart TD
 | 대상 | 핀 값 | 위치 |
 | --- | --- | --- |
 | candle (`Qntology/candle-rocm-vulkan`) | `15275278fb45b73f38e32f9ea6c300cc45d64295` | 루트 `Cargo.toml` `[patch.crates-io]`, `verify-pins.py` `EXPECTED_CANDLE_REV` |
-| louis-vision (Tier 1) | `7b8dd8b7a89dee88a32ca1aec5a26e00f11d1551` | `apps/Cargo.toml` `lv-*` 전부, `verify-pins.py` `EXPECTED_LV_REV` |
+| louis-vision (Tier 1) | `8f4cf10ff11f7546b24ef541bd49cd26b1b952f7` | `apps/Cargo.toml` `lv-*` 전부, `verify-pins.py` `EXPECTED_LV_REV` |
 | 이 저장소(`premium-discount`)를 핀하는 쪽 | 로컬 작업 트리 기준 `louis-vision/Cargo.toml` · `logis-center/Cargo.toml` 이 `c5564f4d38643d9f7709e72b88f1025f8bf63756`(현재 HEAD) 을 가리킴. `noto-sandbox/Cargo.toml` 은 `b024dbb5…` | 각 저장소의 `Cargo.toml` (로컬 체크아웃을 읽은 값 — 커밋 여부는 확인하지 않음) |
 
 - `verify-pins.py` 의 `EXPECTED_PD_REV` 는 `584a4558a6750bd7ab0e529305b872c287d40a44`(PR #46 머지) 로 적혀 있어 현재 HEAD 핀(`c5564f4d`)과 다릅니다. `--tier 2a` 를 돌리면 이 불일치로 FAIL 합니다. 핀을 다시 맞출 때는 `EXPECTED_PD_REV` 도 함께 갱신해야 합니다(`2bdc38a` 가 같은 종류의 갱신 사례).
