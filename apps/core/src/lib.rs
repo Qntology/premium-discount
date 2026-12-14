@@ -69,9 +69,10 @@ pub use pipeline::{
 };
 pub use local::{LocalDb, LocalMatch, LocalRecord, LocalState};
 pub use nav_trials::{
-    sync_nav_trials_store, sync_nav_trials_store_with_policy, FinishCourseResult, NavActionOutcome,
-    NavAppSnapshot, NavCheckpointView, NavCourseView, NavLiveGuideView, NavPublicCourseView,
-    NavSyncPolicy, NavSyncReport, NavTrialStore, PendingTrialRun, LABEL_MATURE_MS,
+    fork_choice_view, sync_nav_trials_store, sync_nav_trials_store_with_policy, ArmLease, FinishCourseResult,
+    GroundingState, LiveForkBinding, LocalLocator, NavActionOutcome, NavAppSnapshot, NavCheckpointView,
+    NavCourseView, NavForkChoiceView, NavLiveGuideView, NavPublicCourseView, NavSyncPolicy, NavSyncReport,
+    NavTrialStore, PendingTrialRun, CITIZEN_FORBIDDEN_TERMS_16, LABEL_MATURE_MS,
 };
 pub use outbox::{ImportReport, Outbox};
 pub use session::{SavedSession, SessionStore};

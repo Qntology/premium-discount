@@ -22,18 +22,19 @@ use premium_discount_app::commands::{
     CloudSyncPolicy, EnqueueItemDraftArgs, EnqueueItemDraftResult, InteractiveHoldGuard, SupersedeArgs,
     SupersedeResult, VerdictsArgs, VerdictsResult, VoteArgs, VoteResult,
 };
-use premium_discount_app::nav::{MarkType, StepKind};
+use premium_discount_app::nav::{accept_window_ms, ExploreCandidate, ForkHints, MarkType, StepKind};
 use premium_discount_app::pipeline::{check_and_filter_standalone, SubmitInput};
+use premium_discount_app::schema::contract::{NavArmChoiceArgs, NavCancelChoiceArgs, NavExecuteChoiceArgs};
 use premium_discount_app::staging::{StagedJournalState, StagingJournal};
 use premium_discount_app::worker::{run_vectorizer_cycle, Gm2pVectorCache, VectorizerCycleConfig};
 use premium_discount_app::{
     platform, sync_nav_trials_store_with_policy, AppCore, AppError, AppInfo, AppStatus, CommandError,
     DownloadArgs, Embedder, EmbeddingGemma, EvalBackend, Evaluator, FetchProgress, FetchState,
-    FilterSetting, FlushSummary, HttpBackend, Installed, LoadOptions, LocalMatchDto, LoginStartResult,
-    LoginStatus, MergedSearch, ModelFetcher, ModelStatus, NavAppSnapshot, NavSyncPolicy, NavSyncReport,
-    NavTrialStore, Outbox, ResidencyReport, SavedSession, SearchArgs, SearchLocalArgs, SearchResponse,
-    Session, SessionArgs, SessionInfo, SessionStore, SubmitArgs, SubmitOutcome, SubmitResult, SwitchFilter,
-    SyncArgs, Variant,
+    FilterSetting, FlushSummary, HttpBackend, Installed, LiveForkBinding, LoadOptions, LocalMatchDto,
+    LoginStartResult, LoginStatus, MergedSearch, ModelFetcher, ModelStatus, NavAppSnapshot, NavForkChoiceView,
+    NavSyncPolicy, NavSyncReport, NavTrialStore, Outbox, ResidencyReport, SavedSession, SearchArgs,
+    SearchLocalArgs, SearchResponse, Session, SessionArgs, SessionInfo, SessionStore, SubmitArgs,
+    SubmitOutcome, SubmitResult, SwitchFilter, SyncArgs, Variant,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -1065,6 +1066,174 @@ async fn cmd_nav_pin_course(shell: State<'_, Shell>, args: NavPinCourseArgs, app
     Ok(snap)
 }
 
+#[derive(Deserialize)]
+struct NavForkChoicesArgs {
+    cc: Option<String>,
+    #[serde(default)]
+    screen_reader: bool,
+    #[serde(default)]
+    explore: Vec<ExploreCandidate>,
+    #[serde(default)]
+    bindings: Vec<LiveForkBinding>,
+    #[serde(default)]
+    calm_compass: bool,
+    #[serde(default)]
+    bank_page: u8,
+}
+
+#[derive(Serialize)]
+struct NavForkChoicesResponse {
+    choices: Vec<NavForkChoiceView>,
+    accept_window_ms: u32,
+}
+
+/// 무모델 NavRuntime 경로: 현재 활성 주행에서 객관식 갈림길을 계산하고 3단 그라운딩 DTO 를 만든다.
+#[tauri::command]
+async fn cmd_nav_fork_choices(shell: State<'_, Shell>, args: NavForkChoicesArgs) -> Result<NavForkChoicesResponse, CommandError> {
+    let cc = shell.current_cc_or_fallback(args.cc.as_deref());
+    let now = now_epoch_ms();
+    let accept_ms = accept_window_ms(args.screen_reader).min(u32::MAX as u64) as u32;
+    let store = shell.nav_store()?;
+    let mut g = store.lock().map_err(|_| CommandError::new("storage", "nav store lock poisoned"))?;
+    let hints = ForkHints {
+        screen_reader: args.screen_reader,
+        explore: &args.explore,
+        bank_page: args.bank_page,
+        ..ForkHints::default()
+    };
+    let choices = g.fork_choices_for(&cc, now, &hints).unwrap_or_default();
+    let bindings: std::collections::BTreeMap<String, LiveForkBinding> = args
+        .bindings
+        .into_iter()
+        .map(|b| (b.step_id.clone(), b))
+        .collect();
+    let views = g.fork_choice_views(&choices, &bindings, args.calm_compass, accept_ms);
+    g.set_fork_choices(choices);
+    g.set_fork_views(views.clone());
+    Ok(NavForkChoicesResponse {
+        choices: views,
+        accept_window_ms: accept_ms,
+    })
+}
+
+#[derive(Serialize)]
+struct NavArmChoiceResponse {
+    arm_seq: u64,
+    slot: u8,
+    step_id: String,
+    screen_rect: [i32; 4],
+    commit_guard: bool,
+    adjacent_destructive: bool,
+    tts_preview: String,
+    accept_window_ms: u32,
+    expires_at_ms: i64,
+}
+
+#[tauri::command]
+async fn cmd_nav_arm_choice(shell: State<'_, Shell>, args: NavArmChoiceArgs) -> Result<NavArmChoiceResponse, CommandError> {
+    let now = now_epoch_ms();
+    let screen_reader = premium_discount_app::window::is_screen_reader_active();
+    let ttl = accept_window_ms(screen_reader).min(i64::MAX as u64) as i64;
+    let accept_ms = ttl.min(u32::MAX as i64) as u32;
+    let store = shell.nav_store()?;
+    let mut g = store.lock().map_err(|_| CommandError::new("storage", "nav store lock poisoned"))?;
+    let view = g
+        .fork_views()
+        .iter()
+        .find(|v| v.slot == args.slot)
+        .cloned()
+        .ok_or_else(|| CommandError::new("invalid_input", "invalid_slot"))?;
+    if !view.armable {
+        return Err(CommandError::new("invalid_input", "unbound_ghost_hint"));
+    }
+    let lease = g
+        .arm_choice(
+            args.slot,
+            args.expected_surface_sig,
+            view.screen_rect.unwrap_or([0, 0, 0, 0]),
+            view.adjacent_destructive,
+            now,
+            ttl,
+        )
+        .map_err(|e| CommandError::new("invalid_input", e.to_string()))?;
+    Ok(NavArmChoiceResponse {
+        arm_seq: lease.arm_seq,
+        slot: lease.slot,
+        step_id: lease.step_id,
+        screen_rect: lease.screen_rect,
+        commit_guard: lease.commit_guard,
+        adjacent_destructive: lease.adjacent_destructive,
+        tts_preview: view.tts_preview,
+        accept_window_ms: accept_ms,
+        expires_at_ms: lease.expires_at_ms,
+    })
+}
+
+#[derive(Serialize)]
+struct NavExecuteChoiceResponse {
+    executed: bool,
+    dispatch_kind: String,
+    transition_state: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<String>,
+}
+
+#[tauri::command]
+async fn cmd_nav_execute_choice(
+    shell: State<'_, Shell>,
+    args: NavExecuteChoiceArgs,
+) -> Result<NavExecuteChoiceResponse, CommandError> {
+    let now = now_epoch_ms();
+    let store = shell.nav_store()?;
+    let mut g = store.lock().map_err(|_| CommandError::new("storage", "nav store lock poisoned"))?;
+    let active = g
+        .active_arm()
+        .cloned()
+        .ok_or_else(|| CommandError::new("invalid_input", "stale_arm_lease"))?;
+    if active.arm_seq != args.arm_seq {
+        return Err(CommandError::new("invalid_input", "stale_arm_lease"));
+    }
+    let confirm = args.confirm_mode.as_deref().unwrap_or("tap");
+    if active.commit_guard && !matches!(confirm, "hold_350ms" | "voice") {
+        return Err(CommandError::new("invalid_input", "commit_guard_hold_required"));
+    }
+    let lease = g
+        .take_arm_for_execute(args.arm_seq, now)
+        .map_err(|e| CommandError::new("invalid_input", e.to_string()))?;
+    // Phase 3 ActuatorWorker(Realize → ScrollIntoView → unobscure_scroll → inside_modal → UIA 패턴)는
+    // 아직 연결되지 않았다. Lease 검증·소비까지는 완결하고 실행은 명시적으로 실패를 돌려준다.
+    let _ = lease;
+    Ok(NavExecuteChoiceResponse {
+        executed: false,
+        dispatch_kind: "none".into(),
+        transition_state: "recovery_needed".into(),
+        error: Some("actuator_not_wired".into()),
+    })
+}
+
+#[derive(Serialize)]
+struct NavCancelChoiceResponse {
+    canceled: bool,
+    spotlight_hidden: bool,
+}
+
+#[tauri::command]
+async fn cmd_nav_cancel_choice(
+    shell: State<'_, Shell>,
+    args: NavCancelChoiceArgs,
+) -> Result<NavCancelChoiceResponse, CommandError> {
+    let store = shell.nav_store()?;
+    let mut g = store.lock().map_err(|_| CommandError::new("storage", "nav store lock poisoned"))?;
+    let canceled = match args.arm_seq {
+        Some(seq) => g.active_arm().is_some_and(|l| l.arm_seq == seq) && g.cancel_arm(),
+        None => g.cancel_arm(),
+    };
+    Ok(NavCancelChoiceResponse {
+        canceled,
+        spotlight_hidden: true,
+    })
+}
+
 #[derive(Serialize)]
 struct NavSyncResponse {
     report: NavSyncReport,
@@ -1103,17 +1272,23 @@ async fn cmd_nav_sync(shell: State<'_, Shell>, args: Option<NavStateArgs>, app: 
 struct WindowStagePolicyArgs {
     stage: u8,
     exclude_from_capture: Option<bool>,
+    /// 텍스트 입력 모드에서만 true. 객관식 카드·미리보기는 false 로 두어 WS_EX_NOACTIVATE 를 유지한다.
+    #[serde(default)]
+    interactive_typing: Option<bool>,
 }
 
 #[derive(Serialize)]
 struct WindowStagePolicyResult {
     applied: bool,
     stage: u8,
+    interactive_typing: bool,
 }
 
 #[tauri::command]
 fn cmd_window_stage_policy(window: tauri::Window, args: WindowStagePolicyArgs) -> WindowStagePolicyResult {
     let exclude = args.exclude_from_capture.unwrap_or(false);
+    // 기존 호출부(인자 없음)는 stage>0 을 입력 모드로 보던 옛 동작을 유지한다.
+    let typing = args.interactive_typing.unwrap_or(args.stage > 0);
     #[cfg(target_os = "windows")]
     let applied = match window.hwnd() {
         Ok(hwnd) => {
@@ -1124,7 +1299,7 @@ fn cmd_window_stage_policy(window: tauri::Window, args: WindowStagePolicyArgs) -
                 premium_discount_app::window::LayerFlags {
                     click_through: false,
                     topmost: true,
-                    typing: args.stage > 0,
+                    typing,
                 },
             );
             aff || sty
@@ -1136,7 +1311,11 @@ fn cmd_window_stage_policy(window: tauri::Window, args: WindowStagePolicyArgs) -
         let _ = (&window, exclude);
         false
     };
-    WindowStagePolicyResult { applied, stage: args.stage }
+    WindowStagePolicyResult {
+        applied,
+        stage: args.stage,
+        interactive_typing: typing,
+    }
 }
 
 #[derive(Serialize)]
@@ -1517,6 +1696,10 @@ pub fn run() {
             cmd_nav_record_checkpoint,
             cmd_nav_finish_course,
             cmd_nav_pin_course,
+            cmd_nav_fork_choices,
+            cmd_nav_arm_choice,
+            cmd_nav_execute_choice,
+            cmd_nav_cancel_choice,
             cmd_nav_sync,
             cmd_window_stage_policy,
             cmd_platform_capabilities,

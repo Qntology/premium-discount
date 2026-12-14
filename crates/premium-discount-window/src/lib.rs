@@ -35,16 +35,19 @@ pub mod layer;
 pub mod stage;
 pub mod surface;
 
-pub use dock::{dock_clear_of, dock_step, ease_out_cubic, DOCK_DURATION};
+pub use dock::{
+    compact_micro_pill_needed, dock_clear_of, dock_clear_of_six, dock_step, ease_out_cubic, max_overlay_iou,
+    COMPACT_MICRO_PILL, DOCK_DURATION, FORK_CARD_MAX_IOU,
+};
 pub use identify::{
     apply_display_affinity, apply_noactivate_ex_style, exclude_self, foreground_window,
     is_os_secure_input_active, is_screen_reader_active, platform_window_probe_supported,
     visible_windows_intersecting, window_at, VisibleWindowEntry, WindowInfo,
 };
 pub use layer::{
-    alpha_u8, ex_style, frame_interval, Activity, LayerFlags, HOVER_ALPHA, HOVER_OPACITY,
-    PILL_ALPHA, PILL_OPACITY, VIEWPORT, VIEWPORT_H, VIEWPORT_W, WS_EX_LAYERED, WS_EX_NOACTIVATE,
-    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
+    alpha_u8, ex_style, frame_interval, Activity, LayerFlags, SpotlightLayerPolicy, HOVER_ALPHA, HOVER_OPACITY,
+    PILL_ALPHA, PILL_OPACITY, SPOTLIGHT_SCRIM_EX_STYLE, VIEWPORT, VIEWPORT_H, VIEWPORT_W, WS_EX_LAYERED,
+    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
 };
 pub use stage::{
     classify_pointer, dock_position, effective_stage, grows_to, layout_mode, next_stage, next_stage_guarded, GuardedStage,
