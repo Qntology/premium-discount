@@ -21,16 +21,17 @@ jobs:
         with:
           path: premium-discount
       # Pin-synchronized host revisions. A release branch updates these refs together
-      # with the PD_LIB_PIN_REV in the host manifests.
+      # with the PD_LIB_PIN_REV in the host manifests. After these branches merge,
+      # switch the refs back to main (the manifests remain the source of truth).
       - uses: actions/checkout@v4
         with:
           repository: Qntology/raon-zena
-          ref: main
+          ref: raon-zena-nn-host-obligations
           path: raon-zena
       - uses: actions/checkout@v4
         with:
           repository: Qntology/louis-vision
-          ref: main
+          ref: lv-nn-host-obligations
           path: louis-vision
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
