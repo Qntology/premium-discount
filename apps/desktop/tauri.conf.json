@@ -22,6 +22,21 @@
         "shadow": false,
         "alwaysOnTop": true,
         "skipTaskbar": false
+      },
+      {
+        "label": "spotlight",
+        "title": "premium.discount spotlight",
+        "url": "spotlight.html",
+        "width": 800,
+        "height": 600,
+        "visible": false,
+        "resizable": false,
+        "decorations": false,
+        "transparent": true,
+        "shadow": false,
+        "alwaysOnTop": true,
+        "skipTaskbar": true,
+        "focusable": false
       }
     ],
     "macOSPrivateApi": true,

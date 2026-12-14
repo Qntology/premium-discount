@@ -32,6 +32,7 @@ use tauri::{AppHandle, Emitter};
 
 use crate::browser_min::{is_browser_exe, is_incognito_title, FocusProbeWorker};
 use crate::companion::{detect_companion, CompanionStatus};
+use crate::live_bind::ProbeTarget;
 
 const TICK: Duration = Duration::from_millis(500);
 const DESKTOP_BOUNDS: PxRect = PxRect {
@@ -311,6 +312,7 @@ pub fn spawn_tracker(
     privacy_epoch: Arc<AtomicU64>,
     active_cc_slot: Arc<Mutex<Option<String>>>,
     last_context_slot: Arc<Mutex<ActiveContextPayload>>,
+    probe_target_slot: Arc<Mutex<Option<ProbeTarget>>>,
     sync_notify: Arc<tokio::sync::Notify>,
     vectorize_notify: Arc<tokio::sync::Notify>,
     sync_policy: Arc<RwLock<CloudSyncPolicy>>,
@@ -330,6 +332,15 @@ pub fn spawn_tracker(
                 let probe_ok = platform_window_probe_supported();
                 let os_sec = is_os_secure_input_active();
                 let fg = if probe_ok { foreground_window() } else { None };
+                if let Some(w) = fg.as_ref().filter(|w| !w.is_current_process()) {
+                    if let Ok(mut slot) = probe_target_slot.lock() {
+                        *slot = Some(ProbeTarget {
+                            hwnd: w.hwnd,
+                            raw_exe: w.exe_name.clone().unwrap_or_default(),
+                            title: w.title.clone(),
+                        });
+                    }
+                }
                 let visible = if probe_ok { visible_windows_intersecting(DESKTOP_BOUNDS) } else { Vec::new() };
 
                 let probe_res = match fg.as_ref().filter(|w| !w.is_current_process()) {

@@ -711,6 +711,98 @@
 	api.unloadPackets = unloadPackets
 	api.inheritedTab = inheritedTab
 	api.limits = { MAX_COMPETING_PEERS: MAX_COMPETING_PEERS, KEEPALIVE_BYTES: KEEPALIVE_BYTES, FIRST_PACKET_BYTES: FIRST_PACKET_BYTES, TERMINAL_RELATED: TERMINAL_RELATED }
+
+	// ---- Tier 2 정밀 웹 브리지 어댑터 (Native Messaging / 로컬 하네스) ----
+	// 호스트(데스크톱)가 보내는 query_candidates / realize_and_scroll / invoke_selector 요청을 처리한다.
+	// 전송은 chrome.runtime.connectNative 가 있을 때만 열고, 없으면 null 을 돌려준다.
+	function bridgeRole(el) {
+		var role = String(attr(el, 'role') || '').trim().toLowerCase()
+		if (role) return role
+		var tag = tagOf(el)
+		if (tag === 'a') return 'link'
+		if (tag === 'button') return 'button'
+		if (tag === 'input' || tag === 'textarea' || tag === 'select') return 'edit'
+		return tag
+	}
+
+	function bridgeLabel(el) {
+		var raw = [attr(el, 'aria-label'), attr(el, 'title'), attr(el, 'alt')].map(function (s) { return cleanText(String(s || '')) }).filter(Boolean)[0]
+		if (raw) return raw
+		return cleanText(String(el.textContent || '')).slice(0, LABEL_CHARS)
+	}
+
+	function bridgeAnchor(el) {
+		return bridgeRole(el) + ':' + bridgeLabel(el)
+	}
+
+	function bridgeCandidates() {
+		var doc = root.document
+		if (!doc || !doc.querySelectorAll) return []
+		var nodes = toArray(doc.querySelectorAll('button,a,input,textarea,select,[role="button"],[role="link"],[role="tab"],[role="menuitem"]'))
+		return nodes.filter(visible).slice(0, 64).map(function (el) {
+			var r = el.getBoundingClientRect()
+			return {
+				anchor: bridgeAnchor(el),
+				role: bridgeRole(el),
+				label: bridgeLabel(el),
+				rect: [r.left, r.top, r.width, r.height],
+				selector: domChain(el),
+			}
+		})
+	}
+
+	function bridgeFind(anchor) {
+		var doc = root.document
+		if (!doc || !doc.querySelectorAll) return null
+		var nodes = toArray(doc.querySelectorAll('button,a,input,textarea,select,[role="button"],[role="link"],[role="tab"],[role="menuitem"]'))
+		for (var i = 0; i < nodes.length; i++) {
+			if (visible(nodes[i]) && bridgeAnchor(nodes[i]) === anchor) return nodes[i]
+		}
+		return null
+	}
+
+	function bridgeRealizeAndScroll(anchor) {
+		var el = bridgeFind(anchor)
+		if (!el) return { ok: false, error: 'element_not_found' }
+		try {
+			el.scrollIntoView({ block: 'center', inline: 'nearest' })
+		} catch (e) {}
+		var r = el.getBoundingClientRect()
+		return { ok: true, rect: [r.left, r.top, r.width, r.height] }
+	}
+
+	function bridgeInvoke(anchor, action) {
+		var el = bridgeFind(anchor)
+		if (!el) return { ok: false, error: 'element_not_found' }
+		var tag = tagOf(el)
+		try {
+			if (action === 'focus' || tag === 'input' || tag === 'textarea' || tag === 'select') {
+				el.focus()
+				return { ok: true, dispatch: 'focus' }
+			}
+			el.click()
+			return { ok: true, dispatch: 'click' }
+		} catch (e) {
+			return { ok: false, error: 'invoke_failed' }
+		}
+	}
+
+	function bridgeConnectNative(hostName) {
+		try {
+			var c = root.chrome
+			if (!c || !c.runtime || !c.runtime.connectNative) return null
+			return c.runtime.connectNative(hostName)
+		} catch (e) {
+			return null
+		}
+	}
+
+	api.bridge = {
+		queryCandidates: bridgeCandidates,
+		realizeAndScroll: bridgeRealizeAndScroll,
+		invokeSelector: bridgeInvoke,
+		connectNative: bridgeConnectNative,
+	}
 	root.PDTracker = api
 
 	// ---- 수집 (시험에서는 PD_TRACKER_TEST 로 끈다) ----

@@ -6,13 +6,17 @@
 //! 모델 명령(`cmd_model_*`) 말고는 not_ready 오류를 돌려주며, 화면이 원인과 "모델 내려받기"를 보여 준다.
 //! 내려받기가 끝나면(설치 세대가 바뀌면) 다음 명령에서 코어를 다시 만든다.
 
+mod actuator;
 mod browser_min;
 mod companion;
+mod live_bind;
+mod native_messaging;
 mod overview;
+mod reflex;
 mod settings;
 mod tracker;
 
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -30,10 +34,10 @@ use premium_discount_app::worker::{run_vectorizer_cycle, Gm2pVectorCache, Vector
 use premium_discount_app::{
     platform, sync_nav_trials_store_with_policy, AppCore, AppError, AppInfo, AppStatus, CommandError,
     DownloadArgs, Embedder, EmbeddingGemma, EvalBackend, Evaluator, FetchProgress, FetchState,
-    FilterSetting, FlushSummary, HttpBackend, Installed, LiveForkBinding, LoadOptions, LocalMatchDto,
-    LoginStartResult, LoginStatus, MergedSearch, ModelFetcher, ModelStatus, NavAppSnapshot, NavForkChoiceView,
-    NavSyncPolicy, NavSyncReport, NavTrialStore, Outbox, ResidencyReport, SavedSession, SearchArgs,
-    SearchLocalArgs, SearchResponse, Session, SessionArgs, SessionInfo, SessionStore, SubmitArgs,
+    FilterSetting, FlushSummary, HttpBackend, Installed, LiveForkBinding, LoadOptions, LocalLocator,
+    LocalMatchDto, LoginStartResult, LoginStatus, MergedSearch, ModelFetcher, ModelStatus, NavAppSnapshot,
+    NavForkChoiceView, NavSyncPolicy, NavSyncReport, NavTrialStore, Outbox, ResidencyReport, SavedSession,
+    SearchArgs, SearchLocalArgs, SearchResponse, Session, SessionArgs, SessionInfo, SessionStore, SubmitArgs,
     SubmitOutcome, SubmitResult, SwitchFilter, SyncArgs, Variant,
 };
 use serde::{Deserialize, Serialize};
@@ -41,8 +45,59 @@ use serde_json::Value;
 use settings::Settings;
 use tauri::{Emitter, Manager, State};
 
+use crate::actuator::{ActuateTarget, ActuatorWorker};
+use crate::browser_min::{FocusProbeWorker, ProbeElement};
+use crate::live_bind::ProbeTarget;
+
+pub use native_messaging::native_messaging_main;
+
 type Core = AppCore<HttpBackend, EmbeddingGemma, Arc<SwitchFilter>>;
 const LOGIN_TTL: Duration = Duration::from_secs(900);
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RingOpticsDto {
+    regime: premium_discount_app::nav::OpticalRegime,
+    bg_luminance: f32,
+    inner_px: f32,
+    outer_px: f32,
+    dashed_outer_px: f32,
+    dash_array: String,
+    rim_px: f32,
+    rim_alpha: f32,
+    effective_perimeter_area_px2: f32,
+    meets_wcag_focus_area: bool,
+    min_ring_contrast: f32,
+    forced_colors_outline: String,
+}
+
+impl From<premium_discount_app::nav::RingOpticsSpec> for RingOpticsDto {
+    fn from(o: premium_discount_app::nav::RingOpticsSpec) -> Self {
+        Self {
+            regime: o.regime,
+            bg_luminance: o.bg_luminance,
+            inner_px: o.inner_px,
+            outer_px: o.outer_px,
+            dashed_outer_px: o.dashed_outer_px,
+            dash_array: o.dash_array,
+            rim_px: o.rim_px,
+            rim_alpha: o.rim_alpha,
+            effective_perimeter_area_px2: o.effective_perimeter_area_px2,
+            meets_wcag_focus_area: o.meets_wcag_focus_area,
+            min_ring_contrast: o.min_ring_contrast,
+            forced_colors_outline: o.forced_colors_outline,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct SpotlightPayload {
+    target_css_rect: [f32; 4],
+    guard_fences_css: Vec<[f32; 4]>,
+    label: String,
+    tts_preview: String,
+    ring_optics: RingOpticsDto,
+}
 
 fn now_epoch_ms() -> i64 {
     SystemTime::now()
@@ -116,6 +171,10 @@ struct Shell {
     interactive_hold: Arc<AtomicUsize>,
     privacy_epoch: Arc<AtomicU64>,
     tracker_stop: Arc<AtomicBool>,
+    probe: FocusProbeWorker,
+    actuator: ActuatorWorker,
+    probe_target: Arc<Mutex<Option<ProbeTarget>>>,
+    spotlight_state: Arc<Mutex<Option<SpotlightPayload>>>,
     pending_login: tokio::sync::Mutex<Option<(Session, Instant)>>,
     account_cache: tokio::sync::Mutex<(Option<String>, Option<String>)>,
 }
@@ -1089,27 +1148,82 @@ struct NavForkChoicesResponse {
 
 /// 무모델 NavRuntime 경로: 현재 활성 주행에서 객관식 갈림길을 계산하고 3단 그라운딩 DTO 를 만든다.
 #[tauri::command]
-async fn cmd_nav_fork_choices(shell: State<'_, Shell>, args: NavForkChoicesArgs) -> Result<NavForkChoicesResponse, CommandError> {
+async fn cmd_nav_fork_choices(
+    shell: State<'_, Shell>,
+    args: NavForkChoicesArgs,
+    app: tauri::AppHandle,
+) -> Result<NavForkChoicesResponse, CommandError> {
     let cc = shell.current_cc_or_fallback(args.cc.as_deref());
     let now = now_epoch_ms();
-    let accept_ms = accept_window_ms(args.screen_reader).min(u32::MAX as u64) as u32;
+    if shell
+        .last_context
+        .lock()
+        .ok()
+        .is_some_and(|c| c.locked || c.incognito)
+    {
+        return Ok(NavForkChoicesResponse {
+            choices: Vec::new(),
+            accept_window_ms: 0,
+        });
+    }
+    let screen_reader = args.screen_reader || premium_discount_app::window::is_screen_reader_active();
+    let accept_ms = accept_window_ms(screen_reader).min(u32::MAX as u64) as u32;
+    let target = shell.probe_target.lock().ok().and_then(|g| g.clone());
+    let probe = target
+        .as_ref()
+        .map(|t| shell.probe.probe(t.hwnd, &t.raw_exe, &t.title))
+        .unwrap_or_default();
+    let is_browser = target
+        .as_ref()
+        .is_some_and(|t| crate::browser_min::is_browser_exe(&t.raw_exe));
     let store = shell.nav_store()?;
     let mut g = store.lock().map_err(|_| CommandError::new("storage", "nav store lock poisoned"))?;
+    if g.promote_matured_locators(now) > 0 {
+        let _ = g.save();
+    }
+    let mut explore = args.explore.clone();
+    if explore.is_empty() {
+        explore = live_bind::explore_from_elements(&g, &cc, is_browser, &probe.elements);
+    }
     let hints = ForkHints {
-        screen_reader: args.screen_reader,
-        explore: &args.explore,
+        screen_reader,
+        explore: &explore,
         bank_page: args.bank_page,
         ..ForkHints::default()
     };
     let choices = g.fork_choices_for(&cc, now, &hints).unwrap_or_default();
-    let bindings: std::collections::BTreeMap<String, LiveForkBinding> = args
+    let mut bindings: std::collections::BTreeMap<String, LiveForkBinding> = args
         .bindings
         .into_iter()
         .map(|b| (b.step_id.clone(), b))
         .collect();
+    for (step_id, binding) in live_bind::bind_elements(&g, &cc, is_browser, &probe.elements) {
+        bindings.entry(step_id).or_insert(binding);
+    }
+    for (step_id, binding) in &bindings {
+        if binding.screen_rect.is_some() {
+            g.stage_locator(
+                step_id.clone(),
+                LocalLocator {
+                    kind: if is_browser { StepKind::Element } else { StepKind::Region },
+                    role: binding.role.clone(),
+                    automation_id: None,
+                    selector_template: None,
+                    norm_rect: None,
+                    virtualized_hint: false,
+                    committed_hint: false,
+                },
+                now,
+            );
+        }
+    }
     let views = g.fork_choice_views(&choices, &bindings, args.calm_compass, accept_ms);
     g.set_fork_choices(choices);
     g.set_fork_views(views.clone());
+    if views.is_empty() {
+        drop(g);
+        hide_spotlight(&app, &shell);
+    }
     Ok(NavForkChoicesResponse {
         choices: views,
         accept_window_ms: accept_ms,
@@ -1122,6 +1236,11 @@ struct NavArmChoiceResponse {
     slot: u8,
     step_id: String,
     screen_rect: [i32; 4],
+    spotlight_monitor_px: [i32; 4],
+    target_css_rect: [f32; 4],
+    guard_fences_css: Vec<[f32; 4]>,
+    ring_optics: RingOpticsDto,
+    label: String,
     commit_guard: bool,
     adjacent_destructive: bool,
     tts_preview: String,
@@ -1129,15 +1248,186 @@ struct NavArmChoiceResponse {
     expires_at_ms: i64,
 }
 
+fn show_spotlight(
+    app: &tauri::AppHandle,
+    shell: &Shell,
+    rect: [i32; 4],
+    label: String,
+    tts_preview: String,
+    adjacent_destructive: bool,
+) -> Result<([i32; 4], [f32; 4], Vec<[f32; 4]>, RingOpticsDto), CommandError> {
+    let win = app
+        .get_webview_window("spotlight")
+        .ok_or_else(|| CommandError::new("not_ready", "spotlight 창을 찾지 못했습니다"))?;
+    let cx = rect[0] as f64 + rect[2] as f64 / 2.0;
+    let cy = rect[1] as f64 + rect[3] as f64 / 2.0;
+    let monitor = win
+        .monitor_from_point(cx, cy)
+        .map_err(|e| CommandError::new("internal", e.to_string()))?
+        .or(win.current_monitor().ok().flatten())
+        .ok_or_else(|| CommandError::new("not_ready", "모니터를 찾지 못했습니다"))?;
+    let mp = monitor.position();
+    let ms = monitor.size();
+    let scale = monitor.scale_factor();
+    let monitor_px = [mp.x, mp.y, ms.width as i32, ms.height as i32];
+    let css = [
+        (rect[0] as f64 - mp.x as f64) as f32 / scale as f32,
+        (rect[1] as f64 - mp.y as f64) as f32 / scale as f32,
+        rect[2] as f32 / scale as f32,
+        rect[3] as f32 / scale as f32,
+    ];
+    let guard = if adjacent_destructive {
+        vec![[css[0] - 4.0, css[1] - 4.0, css[2] + 8.0, css[3] + 8.0]]
+    } else {
+        Vec::new()
+    };
+    let optics: RingOpticsDto = premium_discount_app::nav::solve_ring_optics([20, 22, 28], css[2], css[3], 6.0, false).into();
+    let _ = win.set_size(tauri::Size::Physical(tauri::PhysicalSize::new(ms.width, ms.height)));
+    let _ = win.set_position(tauri::Position::Physical(tauri::PhysicalPosition::new(mp.x, mp.y)));
+    let _ = win.set_focusable(false);
+    #[cfg(target_os = "windows")]
+    if let Ok(hwnd) = win.hwnd() {
+        let h = hwnd.0 as isize;
+        let _ = premium_discount_app::window::apply_noactivate_ex_style(
+            h,
+            premium_discount_app::window::SpotlightLayerPolicy::FullMonitorScrim.flags(),
+        );
+        let _ = premium_discount_app::window::apply_display_affinity(h, true);
+        use windows::Win32::Foundation::HWND;
+        use windows::Win32::UI::WindowsAndMessaging::{ShowWindowAsync, SW_SHOWNOACTIVATE};
+        unsafe {
+            let _ = ShowWindowAsync(HWND(h as *mut _), SW_SHOWNOACTIVATE);
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = win.show();
+    }
+    let payload = SpotlightPayload {
+        target_css_rect: css,
+        guard_fences_css: guard.clone(),
+        label,
+        tts_preview,
+        ring_optics: optics.clone(),
+    };
+    if let Ok(mut slot) = shell.spotlight_state.lock() {
+        *slot = Some(payload.clone());
+    }
+    let _ = app.emit("pd://spotlight-show", &payload);
+    Ok((monitor_px, css, guard, optics))
+}
+
+fn dock_main_clear_of(app: &tauri::AppHandle, target_rect: [i32; 4]) {
+    use premium_discount_app::window::{dock_clear_of_six, PxRect, WorkArea};
+    let Some(main) = app.get_webview_window("main") else {
+        return;
+    };
+    let cx = target_rect[0] as f64 + target_rect[2] as f64 / 2.0;
+    let cy = target_rect[1] as f64 + target_rect[3] as f64 / 2.0;
+    let monitor = main
+        .monitor_from_point(cx, cy)
+        .ok()
+        .flatten()
+        .or_else(|| main.current_monitor().ok().flatten());
+    let Some(monitor) = monitor else {
+        return;
+    };
+    let wa = monitor.work_area();
+    let area = WorkArea {
+        x: wa.position.x,
+        y: wa.position.y,
+        width: wa.size.width,
+        height: wa.size.height,
+    };
+    let target = PxRect::new(
+        target_rect[0],
+        target_rect[1],
+        target_rect[0] + target_rect[2],
+        target_rect[1] + target_rect[3],
+    );
+    let pos = dock_clear_of_six(
+        premium_discount_app::window::Size::new(360, 260),
+        area,
+        monitor.scale_factor(),
+        &[target],
+    );
+    let _ = main.set_position(tauri::Position::Physical(tauri::PhysicalPosition::new(pos.x, pos.y)));
+}
+
+fn hide_spotlight(app: &tauri::AppHandle, shell: &Shell) {
+    if let Some(win) = app.get_webview_window("spotlight") {
+        #[cfg(target_os = "windows")]
+        if let Ok(hwnd) = win.hwnd() {
+            use windows::Win32::Foundation::HWND;
+            use windows::Win32::UI::WindowsAndMessaging::{ShowWindowAsync, SW_HIDE};
+            unsafe {
+                let _ = ShowWindowAsync(HWND(hwnd.0 as *mut _), SW_HIDE);
+            }
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            let _ = win.hide();
+        }
+    }
+    if let Ok(mut slot) = shell.spotlight_state.lock() {
+        *slot = None;
+    }
+    let _ = app.emit("pd://spotlight-hide", serde_json::json!({}));
+}
+
+fn find_probe_element(
+    shell: &Shell,
+    store: &NavTrialStore,
+    cc: &str,
+    step_id: &str,
+) -> Option<(ProbeTarget, ProbeElement)> {
+    let target = shell.probe_target.lock().ok().and_then(|g| g.clone())?;
+    let probe = shell.probe.probe(target.hwnd, &target.raw_exe, &target.title);
+    let is_browser = crate::browser_min::is_browser_exe(&target.raw_exe);
+    let (_app, prev) = store.binding_seed(cc)?;
+    let kind = if is_browser { StepKind::Element } else { StepKind::Region };
+    for el in &probe.elements {
+        let anchor = live_bind::anchor_for(el);
+        if NavTrialStore::probe_step_id(kind, &prev, &anchor).as_deref() == Some(step_id) {
+            return Some((target, el.clone()));
+        }
+    }
+    None
+}
+
 #[tauri::command]
-async fn cmd_nav_arm_choice(shell: State<'_, Shell>, args: NavArmChoiceArgs) -> Result<NavArmChoiceResponse, CommandError> {
+async fn cmd_nav_arm_choice(
+    shell: State<'_, Shell>,
+    args: NavArmChoiceArgs,
+    app: tauri::AppHandle,
+) -> Result<NavArmChoiceResponse, CommandError> {
     let now = now_epoch_ms();
+    if shell
+        .last_context
+        .lock()
+        .ok()
+        .is_some_and(|c| c.locked || c.incognito)
+    {
+        return Err(CommandError::new("privacy_locked", "민감 화면에서는 안내를 시작할 수 없습니다"));
+    }
+    {
+        use premium_discount_app::window::{
+            assess_surfaces, plan_foreign_sensitive_scrim, visible_windows_intersecting, PxRect,
+        };
+        let bounds = PxRect::new(-32_768, -32_768, 32_767, 32_767);
+        let verdict = assess_surfaces(&visible_windows_intersecting(bounds), bounds);
+        if plan_foreign_sensitive_scrim(&verdict, bounds).deploy_local_scrim {
+            return Err(CommandError::new("privacy_locked", "옆 창 민감 정보 보호 중에는 안내를 시작할 수 없습니다"));
+        }
+    }
+    let _interactive_hold = InteractiveHoldGuard::enter(&shell.interactive_hold);
+    let cc = shell.current_cc_or_fallback(args.cc.as_deref());
     let screen_reader = premium_discount_app::window::is_screen_reader_active();
     let ttl = accept_window_ms(screen_reader).min(i64::MAX as u64) as i64;
     let accept_ms = ttl.min(u32::MAX as i64) as u32;
     let store = shell.nav_store()?;
     let mut g = store.lock().map_err(|_| CommandError::new("storage", "nav store lock poisoned"))?;
-    let view = g
+    let mut view = g
         .fork_views()
         .iter()
         .find(|v| v.slot == args.slot)
@@ -1146,27 +1436,74 @@ async fn cmd_nav_arm_choice(shell: State<'_, Shell>, args: NavArmChoiceArgs) -> 
     if !view.armable {
         return Err(CommandError::new("invalid_input", "unbound_ghost_hint"));
     }
+    let mut rect = view.screen_rect;
+    let found = find_probe_element(&shell, &g, &cc, &view.step_id);
+    if found.is_none() {
+        return Err(CommandError::new("invalid_input", "element_not_found"));
+    }
+    if let Some((target, element)) = found {
+        if view.needs_realize_or_scroll || element.offscreen || rect.is_none() {
+            let result = shell.actuator.pre_scroll(ActuateTarget {
+                hwnd: target.hwnd,
+                element,
+            });
+            if let Some(r) = result.screen_rect {
+                rect = Some(r);
+                view.screen_rect = Some(r);
+                view.needs_realize_or_scroll = false;
+            }
+        } else {
+            rect = Some(element.rect);
+        }
+    }
+    let rect = rect.ok_or_else(|| CommandError::new("invalid_input", "element_not_found"))?;
     let lease = g
         .arm_choice(
             args.slot,
             args.expected_surface_sig,
-            view.screen_rect.unwrap_or([0, 0, 0, 0]),
+            rect,
             view.adjacent_destructive,
             now,
             ttl,
         )
         .map_err(|e| CommandError::new("invalid_input", e.to_string()))?;
+    let spotlight = show_spotlight(
+        &app,
+        &shell,
+        rect,
+        view.display_label.clone(),
+        view.tts_preview.clone(),
+        view.adjacent_destructive,
+    );
+    let (monitor_px, css, guard, optics) = match spotlight {
+        Ok(v) => v,
+        Err(e) => {
+            let _ = g.cancel_arm();
+            return Err(e);
+        }
+    };
+    dock_main_clear_of(&app, rect);
     Ok(NavArmChoiceResponse {
         arm_seq: lease.arm_seq,
         slot: lease.slot,
         step_id: lease.step_id,
         screen_rect: lease.screen_rect,
+        spotlight_monitor_px: monitor_px,
+        target_css_rect: css,
+        guard_fences_css: guard,
+        ring_optics: optics,
+        label: view.display_label,
         commit_guard: lease.commit_guard,
         adjacent_destructive: lease.adjacent_destructive,
         tts_preview: view.tts_preview,
         accept_window_ms: accept_ms,
         expires_at_ms: lease.expires_at_ms,
     })
+}
+
+#[tauri::command]
+fn cmd_spotlight_state(shell: State<'_, Shell>) -> Option<SpotlightPayload> {
+    shell.spotlight_state.lock().ok().and_then(|g| g.clone())
 }
 
 #[derive(Serialize)]
@@ -1182,8 +1519,17 @@ struct NavExecuteChoiceResponse {
 async fn cmd_nav_execute_choice(
     shell: State<'_, Shell>,
     args: NavExecuteChoiceArgs,
+    app: tauri::AppHandle,
 ) -> Result<NavExecuteChoiceResponse, CommandError> {
     let now = now_epoch_ms();
+    if shell
+        .last_context
+        .lock()
+        .ok()
+        .is_some_and(|c| c.locked || c.incognito)
+    {
+        return Err(CommandError::new("privacy_locked", "민감 화면에서는 실행할 수 없습니다"));
+    }
     let store = shell.nav_store()?;
     let mut g = store.lock().map_err(|_| CommandError::new("storage", "nav store lock poisoned"))?;
     let active = g
@@ -1193,22 +1539,80 @@ async fn cmd_nav_execute_choice(
     if active.arm_seq != args.arm_seq {
         return Err(CommandError::new("invalid_input", "stale_arm_lease"));
     }
+    if now > active.expires_at_ms {
+        let _ = g.cancel_arm();
+        return Err(CommandError::new("invalid_input", "stale_arm_lease"));
+    }
+    if now - active.armed_at_ms < 180 {
+        return Err(CommandError::new("invalid_input", "bounce_debounced"));
+    }
     let confirm = args.confirm_mode.as_deref().unwrap_or("tap");
-    if active.commit_guard && !matches!(confirm, "hold_350ms" | "voice") {
+    let hold_ok = confirm == "hold_350ms" && args.hold_ms.unwrap_or(0) >= 350;
+    if active.commit_guard && !(hold_ok || confirm == "voice") {
         return Err(CommandError::new("invalid_input", "commit_guard_hold_required"));
+    }
+    let _interactive_hold = InteractiveHoldGuard::enter(&shell.interactive_hold);
+    let cc = shell.current_cc_or_fallback(None);
+    let target = shell
+        .probe_target
+        .lock()
+        .ok()
+        .and_then(|t| t.clone())
+        .ok_or_else(|| CommandError::new("invalid_input", "element_not_found"))?;
+    let element = find_probe_element(&shell, &g, &cc, &active.step_id)
+        .map(|(_, el)| el)
+        .or_else(|| {
+            g.fork_views()
+                .iter()
+                .find(|v| v.step_id == active.step_id)
+                .map(|v| ProbeElement {
+                    role: v.role.clone(),
+                    automation_id: String::new(),
+                    label: v.display_label.clone(),
+                    rect: active.screen_rect,
+                    offscreen: false,
+                })
+        })
+        .ok_or_else(|| CommandError::new("invalid_input", "element_not_found"))?;
+    let before = shell.probe.probe(target.hwnd, &target.raw_exe, &target.title);
+    let result = shell.actuator.execute(ActuateTarget {
+        hwnd: target.hwnd,
+        element,
+    });
+    if !result.ok {
+        return Err(CommandError::new(
+            "invalid_input",
+            result.error.unwrap_or_else(|| "actuation_failed".into()),
+        ));
     }
     let lease = g
         .take_arm_for_execute(args.arm_seq, now)
         .map_err(|e| CommandError::new("invalid_input", e.to_string()))?;
-    // Phase 3 ActuatorWorker(Realize → ScrollIntoView → unobscure_scroll → inside_modal → UIA 패턴)는
-    // 아직 연결되지 않았다. Lease 검증·소비까지는 완결하고 실행은 명시적으로 실패를 돌려준다.
-    let _ = lease;
-    Ok(NavExecuteChoiceResponse {
-        executed: false,
-        dispatch_kind: "none".into(),
-        transition_state: "recovery_needed".into(),
-        error: Some("actuator_not_wired".into()),
-    })
+    g.record_coached_pick(&lease.step_id);
+    let _ = g.apply_fork_ghost_pin(&cc, lease.course.as_deref(), lease.course_start_cp.as_deref());
+    drop(g);
+    hide_spotlight(&app, &shell);
+    std::thread::sleep(Duration::from_millis(450));
+    let after = shell.probe.probe(target.hwnd, &target.raw_exe, &target.title);
+    let transitioned = before.structure_nodes != after.structure_nodes
+        || before.focused_id != after.focused_id
+        || before.browser_url != after.browser_url
+        || before.focused_label != after.focused_label;
+    let transition_state = if result.dispatch_kind == "set_focus" {
+        "focus_placed"
+    } else if transitioned {
+        "transitioned"
+    } else {
+        "recovery_needed"
+    };
+    let outcome = NavExecuteChoiceResponse {
+        executed: true,
+        dispatch_kind: result.dispatch_kind,
+        transition_state: transition_state.into(),
+        error: None,
+    };
+    let _ = app.emit("pd://nav-executed", &outcome);
+    Ok(outcome)
 }
 
 #[derive(Serialize)]
@@ -1221,6 +1625,7 @@ struct NavCancelChoiceResponse {
 async fn cmd_nav_cancel_choice(
     shell: State<'_, Shell>,
     args: NavCancelChoiceArgs,
+    app: tauri::AppHandle,
 ) -> Result<NavCancelChoiceResponse, CommandError> {
     let store = shell.nav_store()?;
     let mut g = store.lock().map_err(|_| CommandError::new("storage", "nav store lock poisoned"))?;
@@ -1228,6 +1633,8 @@ async fn cmd_nav_cancel_choice(
         Some(seq) => g.active_arm().is_some_and(|l| l.arm_seq == seq) && g.cancel_arm(),
         None => g.cancel_arm(),
     };
+    drop(g);
+    hide_spotlight(&app, &shell);
     Ok(NavCancelChoiceResponse {
         canceled,
         spotlight_hidden: true,
@@ -1444,7 +1851,25 @@ pub fn run() {
             let model_ready_flag = Arc::new(AtomicBool::new(initially_installed));
             let active_cc: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
             let last_context = Arc::new(Mutex::new(tracker::ActiveContextPayload::default()));
+            let probe_target: Arc<Mutex<Option<ProbeTarget>>> = Arc::new(Mutex::new(None));
+            let probe = FocusProbeWorker::spawn();
+            let actuator = ActuatorWorker::spawn();
+            let spotlight_hwnd = Arc::new(AtomicIsize::new(0));
+            let spotlight_state: Arc<Mutex<Option<SpotlightPayload>>> = Arc::new(Mutex::new(None));
             let sync_notify = Arc::new(tokio::sync::Notify::new());
+
+            if let Some(win) = app.get_webview_window("spotlight") {
+                #[cfg(target_os = "windows")]
+                if let Ok(hwnd) = win.hwnd() {
+                    spotlight_hwnd.store(hwnd.0 as isize, Ordering::Release);
+                    let _ = premium_discount_app::window::apply_noactivate_ex_style(
+                        hwnd.0 as isize,
+                        premium_discount_app::window::SpotlightLayerPolicy::FullMonitorScrim.flags(),
+                    );
+                    let _ = premium_discount_app::window::apply_display_affinity(hwnd.0 as isize, true);
+                }
+                let _ = win.hide();
+            }
 
             // 1) 모델 자동 내려받기 완료 감지 -> 코어 자동 워밍업 & 포커스 액션 추적 자동 활성화
             if let Some(app_for_watch) = Some(app.handle().clone()) {
@@ -1628,9 +2053,18 @@ pub fn run() {
                     Arc::clone(&privacy_epoch),
                     Arc::clone(&active_cc),
                     Arc::clone(&last_context),
+                    Arc::clone(&probe_target),
                     Arc::clone(&sync_notify),
                     Arc::clone(&vectorize_notify),
                     Arc::clone(&sync_policy),
+                );
+                reflex::spawn_reflex(
+                    app.handle().clone(),
+                    Arc::clone(&spotlight_hwnd),
+                    Arc::clone(&spotlight_state),
+                    Some(Arc::clone(ns)),
+                    Arc::clone(&privacy_epoch),
+                    Arc::clone(&tracker_stop),
                 );
             }
 
@@ -1659,6 +2093,10 @@ pub fn run() {
                 interactive_hold,
                 privacy_epoch,
                 tracker_stop,
+                probe,
+                actuator,
+                probe_target,
+                spotlight_state,
                 pending_login: tokio::sync::Mutex::new(None),
                 account_cache: tokio::sync::Mutex::new(init_account),
             });
@@ -1700,6 +2138,7 @@ pub fn run() {
             cmd_nav_arm_choice,
             cmd_nav_execute_choice,
             cmd_nav_cancel_choice,
+            cmd_spotlight_state,
             cmd_nav_sync,
             cmd_window_stage_policy,
             cmd_platform_capabilities,

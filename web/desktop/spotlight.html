@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>premium.discount spotlight</title>
+<style>
+	html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; background: transparent; }
+	#scrim { position: fixed; inset: 0; background: rgba(6, 7, 10, 0.78); }
+	#rings { position: fixed; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+	#fences { position: fixed; inset: 0; pointer-events: none; }
+	.fence { position: absolute; background: repeating-linear-gradient(45deg, rgba(245, 183, 66, 0.92) 0 4px, rgba(20, 20, 20, 0.92) 4px 8px); }
+</style>
+</head>
+<body>
+<div id="scrim"></div>
+<svg id="rings" xmlns="http://www.w3.org/2000/svg"></svg>
+<div id="fences"></div>
+<script type="module" src="./spotlight.js"></script>
+</body>
+</html>

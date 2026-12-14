@@ -12,8 +12,9 @@ use std::path::{Path, PathBuf};
 use premium_discount_identity::{detect_seed_phrase_span, wipe_string};
 use premium_discount_nav::{
     app_hash, checkpoint_id, element_hash, page_hash, region_hash, screen_hash, scrub_name, Checkpoint, ChoiceOrigin, Collection,
-    ForkChoice, ForkHints, Gesture, GhostSyncState, MarkType, PublicCourse, ReduceOptions, Run, StepKind, StepRef,
-    LABEL_SPACE, MAX_COURSES, PROTECTED_ACCESSIBLE_TRAITS, TRAIT_LOW_DENSITY_CALM,
+    ForkChoice, ForkGhostPin, ForkGhostPinPolicy, ForkHints, Gesture, GhostSyncState, MarkType, PublicCourse,
+    ReduceOptions, Run, StepKind, StepRef, UniversalChoiceBook, LABEL_SPACE, MAX_COURSES,
+    PROTECTED_ACCESSIBLE_TRAITS, TRAIT_LOW_DENSITY_CALM,
 };
 use premium_discount_schema::normalize_cc;
 use premium_discount_verdict::Tier;
@@ -96,6 +97,9 @@ pub struct ActiveTrace {
     pub last_event_ms: i64,
     #[serde(default)]
     pub tracked_ghost: Option<String>,
+    /// ForkGhostPinPolicy 가 명시 선택한 고스트를 고정했으면 true (record_action 의 자동 갱신으로 덮지 않는다)
+    #[serde(default)]
+    pub fork_ghost_pinned: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -441,6 +445,15 @@ pub fn fork_choice_view(
 ) -> NavForkChoiceView {
     let step_id = checkpoint_id(&choice.step).unwrap_or_default();
     let (grounding, display_label, role, screen_rect, needs_pre_scroll, anchor_healed, adjacent_destructive) = match binding {
+        Some(b) if b.needs_pre_scroll => (
+            GroundingState::OffscreenLocatable,
+            format!("{} (스크롤 이동 포함)", safe_display_label(&b.label, "스크롤 아래 다음 단계 요소")),
+            b.role.clone(),
+            None,
+            true,
+            b.anchor_healed,
+            b.adjacent_destructive,
+        ),
         Some(b) => (
             GroundingState::LiveBound,
             safe_display_label(&b.label, "현재 화면 요소"),
@@ -526,6 +539,7 @@ pub struct NavTrialStore {
     fork_views: Vec<NavForkChoiceView>,
     arm_lease: Option<ArmLease>,
     arm_seq: u64,
+    coaching_book: UniversalChoiceBook,
 }
 
 fn tier_name(t: Tier) -> &'static str {
@@ -579,6 +593,7 @@ impl NavTrialStore {
             fork_views: Vec::new(),
             arm_lease: None,
             arm_seq: 0,
+            coaching_book: UniversalChoiceBook::default(),
         }
     }
 
@@ -599,6 +614,16 @@ impl NavTrialStore {
 
     /// 새 로케이터를 5초 숙성 큐에 넣는다 (즉시 디스크 기록 금지, PS-08).
     pub fn stage_locator(&mut self, step_id: String, locator: LocalLocator, now_ms: i64) {
+        if self.persisted.locators.get(&step_id) == Some(&locator) {
+            return;
+        }
+        if self
+            .staged_locators
+            .iter()
+            .any(|s| s.step_id == step_id && s.locator == locator)
+        {
+            return;
+        }
         let mut kept = VecDeque::with_capacity(self.staged_locators.len() + 1);
         while let Some(mut old) = self.staged_locators.pop_front() {
             if old.step_id == step_id {
@@ -651,12 +676,76 @@ impl NavTrialStore {
         changed
     }
 
+    /// 갈림길 실행 성공 시 CN-08/CN2-45 정책으로 활성 주행의 고스트 핀을 갱신한다.
+    pub fn apply_fork_ghost_pin(
+        &mut self,
+        cc_raw: &str,
+        course: Option<&str>,
+        course_start_cp: Option<&str>,
+    ) -> Option<ForkGhostPin> {
+        let cc = canonical_cc_key(cc_raw)?;
+        let app = app_hash(&cc)?;
+        let trace = self.active.get_mut(&app)?;
+        let run_start_cp = trace.checkpoints.first().and_then(|cp| {
+            checkpoint_id(&StepRef {
+                kind: cp.kind,
+                hash: cp.hash.clone(),
+                gesture: cp.gesture,
+            })
+        });
+        let decision = ForkGhostPinPolicy::decide_parts(
+            run_start_cp.as_deref(),
+            trace.tracked_ghost.as_deref(),
+            course,
+            course_start_cp,
+        );
+        match &decision {
+            ForkGhostPin::Replace(c) => {
+                trace.tracked_ghost = Some(c.clone());
+                trace.fork_ghost_pinned = true;
+            }
+            ForkGhostPin::Clear => {
+                trace.tracked_ghost = None;
+                trace.fork_ghost_pinned = false;
+            }
+            ForkGhostPin::Keep => {}
+        }
+        Some(decision)
+    }
+
     pub fn set_fork_choices(&mut self, choices: Vec<ForkChoice>) {
         self.fork_choices = choices;
     }
 
     pub fn fork_choices(&self) -> &[ForkChoice] {
         &self.fork_choices
+    }
+
+    /// 실시간 UIA/웹 요소를 StepRef 해시로 역매칭하기 위한 시드 (앱 해시, 직전 체크포인트 해시).
+    pub fn binding_seed(&self, cc_raw: &str) -> Option<(String, String)> {
+        let cc = canonical_cc_key(cc_raw)?;
+        let app = app_hash(&cc)?;
+        let prev = self
+            .active
+            .get(&app)
+            .and_then(|t| t.checkpoints.last())
+            .map(|c| c.hash.clone())
+            .unwrap_or_else(|| app.clone());
+        Some((app, prev))
+    }
+
+    /// 트래커가 기록할 때와 같은 규칙으로 프로브 요소의 체크포인트 id 를 만든다.
+    pub fn probe_step_id(kind: StepKind, prev_hash: &str, anchor: &str) -> Option<String> {
+        let hash = match kind {
+            StepKind::Element => element_hash(prev_hash, anchor)?,
+            StepKind::Region => region_hash(prev_hash, anchor)?,
+            _ => return None,
+        };
+        checkpoint_id(&StepRef {
+            kind,
+            hash,
+            gesture: None,
+        })
     }
 
     /// 현재 활성 주행(또는 콜드스타트)에서 객관식 갈림길을 계산한다.
@@ -780,6 +869,36 @@ impl NavTrialStore {
         } else {
             None
         }
+    }
+
+    /// 클릭 통과 직접 클릭 좌표가 활성 Lease 의 물리 사각형 안이면 소비하고 코칭 분리 풀에 귀속한다.
+    pub fn consume_pass_through(&mut self, x: i32, y: i32, now_ms: i64) -> Option<ArmLease> {
+        let lease = self.arm_lease.clone()?;
+        let [rx, ry, rw, rh] = lease.screen_rect;
+        let inside = x >= rx && y >= ry && x < rx.saturating_add(rw) && y < ry.saturating_add(rh);
+        if !inside || now_ms > lease.expires_at_ms {
+            return None;
+        }
+        self.arm_lease = None;
+        self.record_coached_pick(&lease.step_id);
+        Some(lease)
+    }
+
+    /// 코칭으로 점등된 선택은 자발적 원장이 아니라 분리된 코칭 풀에만 기록한다 (에코 챔버 차단).
+    pub fn record_coached_pick(&mut self, step_id: &str) {
+        let mut visible: Vec<String> = self.fork_views.iter().map(|v| v.step_id.clone()).collect();
+        if !visible.iter().any(|s| s == step_id) {
+            visible.push(step_id.to_string());
+        }
+        if visible.len() < 2 {
+            visible.push("0x0000000000000000000000000000000000000000".to_string());
+        }
+        let refs: Vec<&str> = visible.iter().map(String::as_str).collect();
+        let _ = self.coaching_book.observe_pick_with_coaching(step_id, &refs, false, true);
+    }
+
+    pub fn coaching_book(&self) -> &UniversalChoiceBook {
+        &self.coaching_book
     }
 
     /// 2차 Executed: arm_seq 와 만료를 검증하고 Lease 를 소비한다.
@@ -1024,6 +1143,7 @@ impl NavTrialStore {
             started_at_ms: now_ms,
             last_event_ms: now_ms,
             tracked_ghost: None,
+            fork_ghost_pinned: false,
         });
         for &span in frozen_spans {
             if span.1 > span.0 && !trace.frozen_spans.contains(&span) {
@@ -1047,12 +1167,14 @@ impl NavTrialStore {
                 frozen_spans: &trace.frozen_spans,
                 ..ReduceOptions::default()
             };
-            if let Some(guide) = self
-                .persisted
-                .collection
-                .guide_live(&app, &trace.checkpoints, public_courses, now_ms, &opts)
-            {
-                trace.tracked_ghost = guide.tracked_public_ghost;
+            if !trace.fork_ghost_pinned {
+                if let Some(guide) = self
+                    .persisted
+                    .collection
+                    .guide_live(&app, &trace.checkpoints, public_courses, now_ms, &opts)
+                {
+                    trace.tracked_ghost = guide.tracked_public_ghost;
+                }
             }
         }
 
@@ -1947,7 +2069,9 @@ mod tests {
             virtualized_hint: true,
             committed_hint: true,
         };
-        store.stage_locator("0xstep".into(), locator, 10_000);
+        store.stage_locator("0xstep".into(), locator.clone(), 10_000);
+        // 같은 로케이터를 다시 관측해도 숙성 타이머를 리셋하지 않는다.
+        store.stage_locator("0xstep".into(), locator, 12_000);
         assert!(store.locator("0xstep").is_none());
         assert_eq!(store.promote_matured_locators(14_999), 0);
         assert_eq!(store.promote_matured_locators(15_000), 1);
@@ -2007,6 +2131,57 @@ mod tests {
         let direct = store.take_arm_for_pass_through(&lease.step_id, 4_100).unwrap();
         assert_eq!(direct.arm_seq, lease.arm_seq);
         assert!(store.active_arm().is_none());
+
+        // 좌표 기반 클릭 통과 귀속: 사각형 밖은 무시, 안은 코칭 풀로 소비
+        let lease = store.arm_choice(1, 7, [100, 200, 50, 30], false, 5_000, 1_000).unwrap();
+        assert!(store.consume_pass_through(10, 10, 5_100).is_none());
+        let hit = store.consume_pass_through(120, 210, 5_100).unwrap();
+        assert_eq!(hit.arm_seq, lease.arm_seq);
+        assert!(store.active_arm().is_none());
+        assert!(!store.coaching_book().coach_entries.is_empty());
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn fork_ghost_pin_updates_only_same_start_course() {
+        let path = temp_store_path("ghost-pin");
+        let mut store = NavTrialStore::open(&path);
+        let t0 = 1_000;
+        store
+            .record_action("shop.example", StepKind::Screen, "start", "시작", None, false, t0, &[])
+            .unwrap();
+        store
+            .record_action("shop.example", StepKind::Region, "next", "다음", None, false, t0 + 100, &[])
+            .unwrap();
+        let app = premium_discount_nav::app_hash("shop.example").unwrap();
+        let start_cp = {
+            let trace = store.active.get(&app).unwrap();
+            let cp = &trace.checkpoints[0];
+            checkpoint_id(&StepRef {
+                kind: cp.kind,
+                hash: cp.hash.clone(),
+                gesture: cp.gesture,
+            })
+            .unwrap()
+        };
+        store.active.get_mut(&app).unwrap().tracked_ghost = Some("0xold".into());
+        let decision = store
+            .apply_fork_ghost_pin("shop.example", Some("0xnew"), Some(&start_cp))
+            .unwrap();
+        assert_eq!(decision, ForkGhostPin::Replace("0xnew".into()));
+        assert_eq!(store.active.get(&app).unwrap().tracked_ghost.as_deref(), Some("0xnew"));
+
+        let decision = store
+            .apply_fork_ghost_pin("shop.example", Some("0xmid"), Some("0xother"))
+            .unwrap();
+        assert_eq!(decision, ForkGhostPin::Keep);
+        assert_eq!(store.active.get(&app).unwrap().tracked_ghost.as_deref(), Some("0xnew"));
+
+        // 다음 체크포인트가 기록돼도 명시 핀은 자동 갱신으로 덮이지 않는다 (CN-08)
+        store
+            .record_action("shop.example", StepKind::Region, "third", "세번째", None, false, t0 + 200, &[])
+            .unwrap();
+        assert_eq!(store.active.get(&app).unwrap().tracked_ghost.as_deref(), Some("0xnew"));
         let _ = std::fs::remove_file(path);
     }
 

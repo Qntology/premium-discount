@@ -63,6 +63,7 @@ import {
 	type Stage,
 	type StageEvent,
 } from './stage.ts'
+import { COMPACT_MICRO_PILL, FORK_CARD_SIZE, forkChipRects, needsCompactMicroPill, setForkSlotLock, shouldHoldForkOnBlur } from './fork.ts'
 import {
 	accountView,
 	byteCounter,
@@ -243,6 +244,27 @@ type NavStateResponseDto = {
 	auto_cloud_sync?: boolean
 	allow_public_ghost_fetch?: boolean
 }
+type NavForkChoiceDto = {
+	slot: number
+	step_id: string
+	display_label: string
+	origin_badges: string[]
+	tts_preview: string
+	role: string
+	tier: string
+	grounding: 'live_bound' | 'offscreen_locatable' | 'unbound_ghost_hint'
+	armable: bool
+	accessible_verified: boolean
+	calm_verified: boolean
+	faded_recall: boolean
+	anchor_healed: boolean
+	friction_trap: boolean
+	commit_guard: boolean
+	adjacent_destructive: boolean
+	needs_realize_or_scroll: boolean
+	screen_rect: [number, number, number, number] | null
+	accept_window_ms: number
+}
 
 let activeCc: string | null = null
 let activeContext: ActiveContextDto | null = null
@@ -250,6 +272,12 @@ let navState: NavStateResponseDto | null = null
 let autoCloudSync = false
 const overviewCache = new Map<string, OverviewSummary>()
 let selectedGuideCourse: { title: string; steps: string[]; tier: string } | null = null
+let forkChoices: NavForkChoiceDto[] = []
+let forkArmedSeq: number | null = null
+let forkArmedSlot: number | null = null
+let forkLockedNumbers = 0
+let forkPointerDownAt = 0
+let lastForkTriggerAt = 0
 
 document.addEventListener('compositionstart', () => {
 	imeComposing = true
@@ -344,19 +372,20 @@ function applyMode() {
 let fittedStage: Stage | null = null
 let windowQueue: Promise<void> = Promise.resolve()
 
-function setStage(next: Stage) {
+function setStage(next: Stage, opts: { focus?: boolean } = {}) {
+	const focus = opts.focus ?? true
 	stage = effectiveStage(mode, next)
 	shell.dataset.stage = String(stage)
 	if (stage === 1) {
 		renderFeed()
 		renderNavUi()
-		quickText.focus({ preventScroll: true })
+		if (focus) quickText.focus({ preventScroll: true })
 	} else if (stage === 2) {
 		renderNavUi()
 	}
 	if (windowApi()) {
 		void invoke('cmd_window_stage_policy', {
-			args: { stage, exclude_from_capture: coachPrivacyCheck.checked },
+			args: { stage, exclude_from_capture: coachPrivacyCheck.checked, interactive_typing: stage > 0 && focus },
 		}).catch(() => {})
 	}
 	// 단계를 빠르게 여러 번 바꿔도 창 조작은 하나씩, 마지막 단계에 맞춘다
@@ -896,6 +925,7 @@ async function refreshNavState(overrideCc?: string) {
 		if (navState.context) applyActiveContext(navState.context, false)
 		renderNavUi()
 		renderStatus()
+		if (stage === 1 || !$('forkCard').hidden) void refreshForkChoices()
 	} catch {
 		/* 브리지 전용 모드(dev-server.mjs)에서는 숨김 유지 */
 	}
@@ -1014,11 +1044,13 @@ function renderNavUi() {
 	$('navLoginSyncBtn').hidden = signedIn
 
 	const guide = snap.live_guide
-	const guideText = guide
-		? `고스트 안내 (${guide.passed}/${guide.length}${guide.next_label ? ` → 다음: ${guide.next_label}` : ' · 결승'})`
-		: snap.active_checkpoints.length > 0
-			? `진행 중 체크포인트 ${snap.active_checkpoints.length}개 · 다른 앱 전환 또는 "코스 저장" 시 로컬 저장`
-			: '포커스된 프로그램의 화면/클릭 액션이 체크포인트로 자동 추적됩니다 (로그인 불필요).'
+	const guideText = forkChoices.length > 0
+		? `✦ 갈림길 ${forkChoices.length}개 · 가이드(✦)를 눌러 선택`
+		: guide
+			? `고스트 안내 (${guide.passed}/${guide.length}${guide.next_label ? ` → 다음: ${guide.next_label}` : ' · 결승'})`
+			: snap.active_checkpoints.length > 0
+				? `진행 중 체크포인트 ${snap.active_checkpoints.length}개 · 다른 앱 전환 또는 "코스 저장" 시 로컬 저장`
+				: '포커스된 프로그램의 화면/클릭 액션이 체크포인트로 자동 추적됩니다 (로그인 불필요).'
 	$('miniNavGuide').textContent = guideText
 	$('navLiveGuide').textContent = guideText
 
@@ -1077,6 +1109,185 @@ function renderNavUi() {
 			: [el('li', { class: 'empty', text: '공개된 고스트 코스가 아직 없습니다.' })]),
 	)
 }
+
+// ---- 객관식 갈림길 ForkCard ----
+function speak(text: string) {
+	try {
+		const synth = globalThis.speechSynthesis
+		if (!synth || !text.trim()) return
+		synth.cancel()
+		const utter = new SpeechSynthesisUtterance(text)
+		utter.lang = 'ko-KR'
+		synth.speak(utter)
+	} catch {
+		/* 음성 합성이 없는 환경은 조용히 넘어간다 */
+	}
+}
+
+function handleForkError(e: unknown) {
+	const f = describeError(toCommandFailure(e))
+	showQuick(f)
+	showNotice(noticeEl, f)
+}
+
+function renderForkChoices() {
+	const card = $('forkCard')
+	const list = $('forkChoices')
+	const hint = $('forkHint')
+	const compact = needsCompactMicroPill({ width: window.innerWidth, height: window.innerHeight }, FORK_CARD_SIZE)
+	card.classList.toggle('compact', compact)
+	if (!forkChoices.length) {
+		list.replaceChildren()
+		hint.textContent = '현재 갈림길이 없습니다. 코스를 주행하면 선택지가 나타납니다.'
+		return
+	}
+	hint.textContent = compact
+		? '좁은 화면: Alt+1~4 로 선택'
+		: '번호를 누르면 미리보기, 한 번 더 누르면 실행합니다.'
+	const rects = forkChipRects(forkChoices.length)
+	list.replaceChildren(
+		...forkChoices.slice(0, 4).map((choice, i) => {
+			const li = document.createElement('li')
+			const btn = el('button', { type: 'button', class: 'fork-choice' })
+			btn.dataset.slot = String(choice.slot)
+			btn.dataset.armed = String(forkArmedSlot === choice.slot && forkArmedSeq !== null)
+			btn.disabled = !choice.armable
+			btn.style.minHeight = `${rects[i]?.height ?? 43}px`
+			btn.setAttribute('aria-label', `${choice.slot}번 ${choice.display_label}`)
+			const slot = el('span', { class: 'fork-slot', text: String(choice.slot) })
+			const label = el('span', { class: 'fork-label', text: choice.display_label })
+			const badges = el('span', {
+				class: 'fork-badges',
+				text: [
+					...choice.origin_badges,
+					choice.accessible_verified ? '접근성' : '',
+					choice.anchor_healed ? '앵커 복구' : '',
+					choice.commit_guard ? '최종 제출 주의' : '',
+					choice.grounding === 'offscreen_locatable' ? '스크롤 이동' : '',
+					choice.grounding === 'unbound_ghost_hint' ? '참고용' : '',
+				]
+					.filter(Boolean)
+					.join(' · '),
+			})
+			btn.append(slot, label, badges)
+			btn.addEventListener('pointerdown', () => {
+				forkPointerDownAt = Date.now()
+			})
+			btn.addEventListener('click', () => void onForkChoice(choice))
+			li.append(btn)
+			return li
+		}),
+	)
+}
+
+async function refreshForkChoices(_force = false) {
+	if (!windowApi()) return
+	// SpokenSlotLock: Armed/발화 중에는 번호 순서를 바꾸지 않는다.
+	if (forkArmedSeq !== null) return
+	const cc = (activeCc ?? ccInput.value.trim()) || undefined
+	try {
+		const res = await invoke<{ choices: NavForkChoiceDto[]; accept_window_ms: number }>('cmd_nav_fork_choices', {
+			args: { cc, screen_reader: false, explore: [], bindings: [], calm_compass: false, bank_page: 0 },
+		})
+		forkChoices = Array.isArray(res.choices) ? res.choices : []
+	} catch {
+		forkChoices = []
+	}
+	renderForkChoices()
+	if (stage === 1) renderNavUi()
+}
+
+async function onForkChoice(choice: NavForkChoiceDto) {
+	if (!windowApi()) return
+	const cc = (activeCc ?? ccInput.value.trim()) || undefined
+	if (forkArmedSeq !== null && forkArmedSlot === choice.slot) {
+		const holdMs = forkPointerDownAt > 0 ? Date.now() - forkPointerDownAt : 0
+		forkPointerDownAt = 0
+		const confirmMode = choice.commit_guard && holdMs >= 350 ? 'hold_350ms' : 'tap'
+		try {
+			const res = await invoke<{ executed: boolean; dispatch_kind: string; transition_state: string; error?: string }>(
+				'cmd_nav_execute_choice',
+				{ args: { arm_seq: forkArmedSeq, confirm_mode: confirmMode, hold_ms: holdMs } },
+			)
+			if (res.executed) {
+				forkArmedSeq = null
+				forkArmedSlot = null
+				forkLockedNumbers = 0
+				$('forkCard').hidden = true
+				try {
+					globalThis.speechSynthesis?.cancel()
+				} catch {
+					/* ignore */
+				}
+				showQuick({
+					tone: res.transition_state === 'recovery_needed' ? 'warn' : 'ok',
+					title: res.transition_state === 'recovery_needed' ? '실행 후 화면 전이를 확인하지 못했습니다' : '안내 실행 완료',
+					detail: res.transition_state,
+				})
+				await refreshNavState(cc)
+				await refreshForkChoices(true)
+			} else {
+				showQuick({ tone: 'warn', title: '실행하지 못했습니다', detail: res.error ?? res.transition_state })
+			}
+		} catch (e) {
+			handleForkError(e)
+		}
+		return
+	}
+	try {
+		const res = await invoke<{ arm_seq: number; slot: number; tts_preview: string; accept_window_ms: number }>(
+			'cmd_nav_arm_choice',
+			{ args: { slot: choice.slot, cc, expected_surface_sig: 0, pre_scroll: choice.needs_realize_or_scroll } },
+		)
+		forkArmedSeq = res.arm_seq
+		forkArmedSlot = res.slot
+		forkLockedNumbers = setForkSlotLock(forkLockedNumbers, res.slot, true)
+		speak(res.tts_preview)
+		renderForkChoices()
+	} catch (e) {
+		handleForkError(e)
+	}
+}
+
+async function openForkCard() {
+	if (!windowApi()) return
+	if (stage === 0) setStage(1, { focus: false })
+	await refreshForkChoices(true)
+	if (!forkChoices.length) {
+		openCoachmark()
+		return
+	}
+	$('forkCard').hidden = false
+	renderForkChoices()
+}
+
+function closeForkCard(cancel = true) {
+	$('forkCard').hidden = true
+	if (cancel && forkArmedSeq !== null && windowApi()) {
+		void invoke('cmd_nav_cancel_choice', { args: { arm_seq: forkArmedSeq, reason: 'close' } }).catch(() => {})
+	}
+	forkArmedSeq = null
+	forkArmedSlot = null
+	forkLockedNumbers = 0
+	forkPointerDownAt = 0
+	try {
+		globalThis.speechSynthesis?.cancel()
+	} catch {
+		/* ignore */
+	}
+}
+
+async function triggerForkSlot(slot: number) {
+	if (slot < 1 || slot > 4) return
+	const now = Date.now()
+	if (now - lastForkTriggerAt < 500) return
+	lastForkTriggerAt = now
+	if ($('forkCard').hidden) await openForkCard()
+	const choice = forkChoices.find((c) => c.slot === slot)
+	if (choice) await onForkChoice(choice)
+}
+
+$('forkClose').addEventListener('click', () => closeForkCard())
 
 $('miniAddCp').addEventListener('click', () => {
 	const draft = quickText.value.trim()
@@ -1317,6 +1528,10 @@ window.addEventListener('keydown', (ev) => {
 		return
 	}
 	if (action === 'escape') {
+		if (!$('forkCard').hidden) {
+			closeForkCard()
+			return
+		}
 		if (!coachOverlay.hidden) return closeCoachmark(true)
 		if (!loginModal.hidden) return closeLogin()
 		if (mode === 'overlay') go('escape')
@@ -1506,6 +1721,7 @@ function wireTauriEvents() {
 		if (navState) navState.snapshot = e.payload
 		renderNavUi()
 		renderStatus()
+		if (stage === 1 || !$('forkCard').hidden) void refreshForkChoices()
 	})
 	void ev.listen<FetchProgress>('pd://model-progress', (e) => renderDownload(e.payload))
 	void ev.listen<{ ready: boolean }>('pd://model-ready', () => void activateWhenModelReady())
@@ -1882,8 +2098,13 @@ function coachPrivacyLock(_reason: string) {
 }
 
 function toggleCoachmark() {
+	const card = $('forkCard')
+	if (!card.hidden) {
+		closeForkCard()
+		return
+	}
 	if (coachActive) closeCoachmark(true)
-	else openCoachmark()
+	else void openForkCard()
 }
 
 coachToggleBtn.addEventListener('click', toggleCoachmark)
@@ -1915,6 +2136,43 @@ textInput.addEventListener('keydown', (ev) => {
 })
 queryInput.addEventListener('keydown', (ev) => {
 	if (isImeComposingEvent(ev, imeComposing)) return
+})
+
+// ---- 갈림길 글로벌 핫키 · 반사 잠금 · 클릭 통과 귀속 이벤트 ----
+const tauriEvents = (globalThis as { __TAURI__?: { event?: { listen: (name: string, cb: (ev: { payload: unknown }) => void) => Promise<unknown> } } }).__TAURI__?.event
+if (tauriEvents) {
+	void tauriEvents.listen('pd://fork-hotkey', (ev) => {
+		const slot = Number((ev.payload as { slot?: number }).slot ?? 0)
+		if (slot === 0) toggleCoachmark()
+		else void triggerForkSlot(slot)
+	})
+	void tauriEvents.listen('pd://reflex-lock', () => {
+		closeForkCard(false)
+		closeCoachmark(false)
+		showNotice(noticeEl, { tone: 'warn', title: '민감 화면 보호', detail: '스포트라이트와 진행 중이던 안내를 즉시 내렸습니다.', keepText: true })
+	})
+	void tauriEvents.listen('pd://pass-through-executed', () => {
+		forkArmedSeq = null
+		forkArmedSlot = null
+		forkLockedNumbers = 0
+		$('forkCard').hidden = true
+		void refreshNavState()
+		void refreshForkChoices(true)
+	})
+	void tauriEvents.listen('pd://nav-executed', () => {
+		void refreshNavState()
+		void refreshForkChoices(true)
+	})
+}
+window.addEventListener('blur', () => {
+	if (shouldHoldForkOnBlur(forkArmedSeq !== null)) return
+	if (!$('forkCard').hidden) closeForkCard(false)
+})
+window.addEventListener('keydown', (ev) => {
+	if (ev.altKey && !ev.ctrlKey && !ev.metaKey && /^Digit[1-4]$/.test(ev.code)) {
+		ev.preventDefault()
+		void triggerForkSlot(Number(ev.code.slice(-1)))
+	}
 })
 
 void boot()

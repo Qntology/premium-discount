@@ -1,0 +1,16 @@
+{
+  "manifest_version": 3,
+  "name": "premium.discount navigation bridge",
+  "version": "1.0.0",
+  "description": "갈림길 내비게이션 Tier 2 정밀 웹 브리지 (Native Messaging)",
+  "permissions": ["nativeMessaging", "activeTab"],
+  "host_permissions": ["<all_urls>"],
+  "background": { "service_worker": "background.js" },
+  "content_scripts": [
+    {
+      "matches": ["<all_urls>"],
+      "js": ["content.js"],
+      "run_at": "document_idle"
+    }
+  ]
+}

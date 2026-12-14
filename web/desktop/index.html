@@ -54,6 +54,14 @@
         <button type="button" id="miniFinishCourse" class="small-btn primary">코스 저장</button>
       </div>
     </div>
+    <div id="forkCard" class="fork-card" hidden>
+      <div class="fork-head">
+        <strong id="forkTitle">갈림길</strong>
+        <button type="button" id="forkClose" class="icon-btn" aria-label="갈림길 닫기">×</button>
+      </div>
+      <ol id="forkChoices" class="fork-choices"></ol>
+      <p id="forkHint" class="small muted">번호를 누르면 미리보기, 한 번 더 누르면 실행합니다.</p>
+    </div>
     <ol id="feed" class="feed" aria-live="polite"></ol>
     <p id="quickNotice" class="quick-notice" role="status" hidden></p>
     <form id="quickForm" class="quick" autocomplete="off">

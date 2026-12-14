@@ -45,6 +45,16 @@ const INCOGNITO_MARKERS: &[&str] = &[
 const PROBE_TIMEOUT: Duration = Duration::from_millis(200);
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ProbeElement {
+    pub role: String,
+    pub automation_id: String,
+    pub label: String,
+    /// 물리 픽셀 [x, y, w, h]
+    pub rect: [i32; 4],
+    pub offscreen: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct FocusProbeResult {
     pub browser_url: Option<String>,
     pub incognito: bool,
@@ -52,6 +62,8 @@ pub struct FocusProbeResult {
     pub focused_id: Option<String>,
     pub focused_label: Option<String>,
     pub structure_nodes: Vec<(u8, String, String)>,
+    /// 실시간 해시 역매칭용 인터랙티브 요소 (최대 64개)
+    pub elements: Vec<ProbeElement>,
 }
 
 pub fn is_browser_exe(raw_exe_or_cc: &str) -> bool {
@@ -102,6 +114,7 @@ struct ProbeJob {
     reply: mpsc::SyncSender<FocusProbeResult>,
 }
 
+#[derive(Clone)]
 pub struct FocusProbeWorker {
     tx: mpsc::SyncSender<ProbeJob>,
 }
@@ -164,16 +177,36 @@ fn worker_loop(rx: mpsc::Receiver<ProbeJob>) {
 }
 
 #[cfg(target_os = "windows")]
+fn interactive_role(ct: windows::Win32::UI::Accessibility::UIA_CONTROLTYPE_ID) -> Option<&'static str> {
+    use windows::Win32::UI::Accessibility::{
+        UIA_ButtonControlTypeId, UIA_CheckBoxControlTypeId, UIA_ComboBoxControlTypeId,
+        UIA_HyperlinkControlTypeId, UIA_ListItemControlTypeId, UIA_MenuItemControlTypeId,
+        UIA_RadioButtonControlTypeId, UIA_TabItemControlTypeId, UIA_TreeItemControlTypeId,
+    };
+    match ct {
+        x if x == UIA_ButtonControlTypeId => Some("button"),
+        x if x == UIA_TabItemControlTypeId => Some("tab"),
+        x if x == UIA_MenuItemControlTypeId => Some("menuitem"),
+        x if x == UIA_HyperlinkControlTypeId => Some("link"),
+        x if x == UIA_ListItemControlTypeId => Some("listitem"),
+        x if x == UIA_CheckBoxControlTypeId => Some("checkbox"),
+        x if x == UIA_RadioButtonControlTypeId => Some("radio"),
+        x if x == UIA_ComboBoxControlTypeId => Some("combobox"),
+        x if x == UIA_TreeItemControlTypeId => Some("treeitem"),
+        _ => None,
+    }
+}
+
+#[cfg(target_os = "windows")]
 fn probe_win32(uia: &windows::Win32::UI::Accessibility::IUIAutomation, job: &ProbeJob) -> FocusProbeResult {
     use std::ffi::c_void;
     use std::time::Instant;
     use windows::core::Interface;
     use windows::Win32::Foundation::HWND;
     use windows::Win32::UI::Accessibility::{
-        IUIAutomationValuePattern, TreeScope_Descendants, UIA_ButtonControlTypeId, UIA_CheckBoxControlTypeId,
-        UIA_ComboBoxControlTypeId, UIA_DocumentControlTypeId, UIA_EditControlTypeId, UIA_HyperlinkControlTypeId,
-        UIA_ListItemControlTypeId, UIA_MenuItemControlTypeId, UIA_RadioButtonControlTypeId,
-        UIA_TabItemControlTypeId, UIA_TreeItemControlTypeId, UIA_ValuePatternId,
+        IUIAutomationValuePattern, TreeScope_Descendants, UIA_ButtonControlTypeId, UIA_DocumentControlTypeId,
+        UIA_EditControlTypeId, UIA_HyperlinkControlTypeId, UIA_MenuItemControlTypeId, UIA_TabItemControlTypeId,
+        UIA_ValuePatternId,
     };
 
     const INTERNAL_BUDGET: Duration = Duration::from_millis(160);
@@ -190,19 +223,7 @@ fn probe_win32(uia: &windows::Win32::UI::Accessibility::IUIAutomation, job: &Pro
         let is_pw = unsafe { focused.CurrentIsPassword().map(|b| b.as_bool()).unwrap_or(false) };
         if !is_pw {
             if let Ok(ct) = unsafe { focused.CurrentControlType() } {
-                let role = match ct {
-                    x if x == UIA_ButtonControlTypeId => Some("button"),
-                    x if x == UIA_TabItemControlTypeId => Some("tab"),
-                    x if x == UIA_MenuItemControlTypeId => Some("menuitem"),
-                    x if x == UIA_HyperlinkControlTypeId => Some("link"),
-                    x if x == UIA_ListItemControlTypeId => Some("listitem"),
-                    x if x == UIA_CheckBoxControlTypeId => Some("checkbox"),
-                    x if x == UIA_RadioButtonControlTypeId => Some("radio"),
-                    x if x == UIA_ComboBoxControlTypeId => Some("combobox"),
-                    x if x == UIA_TreeItemControlTypeId => Some("treeitem"),
-                    _ => None,
-                };
-                if let Some(role) = role {
+                if let Some(role) = interactive_role(ct) {
                     let aid = unsafe { focused.CurrentAutomationId().map(|b| b.to_string()).unwrap_or_default() };
                     let name = unsafe { focused.CurrentName().map(|b| b.to_string()).unwrap_or_default() };
                     out.focused_role = Some(role.into());
@@ -263,6 +284,30 @@ fn probe_win32(uia: &windows::Win32::UI::Accessibility::IUIAutomation, job: &Pro
                                 out.structure_nodes.push((1, role.into(), aid));
                             }
                         }
+
+                        if out.elements.len() < 64 {
+                            if let Some(role) = interactive_role(ct) {
+                                let is_pw = unsafe { el.CurrentIsPassword().map(|b| b.as_bool()).unwrap_or(false) };
+                                let offscreen = unsafe { el.CurrentIsOffscreen().map(|b| b.as_bool()).unwrap_or(false) };
+                                if !is_pw {
+                                    let rect = unsafe { el.CurrentBoundingRectangle().ok() };
+                                    let (x, y, w, h) = rect.map_or((0, 0, 0, 0), |r| {
+                                        (r.left, r.top, (r.right - r.left).max(0), (r.bottom - r.top).max(0))
+                                    });
+                                    if (w > 0 && h > 0) || offscreen {
+                                        let aid = unsafe { el.CurrentAutomationId().map(|b| b.to_string()).unwrap_or_default() };
+                                        let name = unsafe { el.CurrentName().map(|b| b.to_string()).unwrap_or_default() };
+                                        out.elements.push(ProbeElement {
+                                            role: role.into(),
+                                            automation_id: aid.trim().to_string(),
+                                            label: name.trim().to_string(),
+                                            rect: [x, y, w, h],
+                                            offscreen,
+                                        });
+                                    }
+                                }
+                            }
+                        }
                         if job.is_browser && out.browser_url.is_some() && out.structure_nodes.len() >= 12 {
                             break;
                         }
@@ -319,6 +364,7 @@ fn worker_loop(rx: mpsc::Receiver<ProbeJob>) {
             focused_role,
             focused_id: None,
             focused_label,
+            elements: Vec::new(),
         });
     }
 }
