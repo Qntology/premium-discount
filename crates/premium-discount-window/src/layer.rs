@@ -78,6 +78,41 @@ impl LayerFlags {
     }
 }
 
+/// 전체 모니터 암막(spotlight) 창 정책.
+///
+/// 소형 위젯용 [`LayerFlags::alpha`] 는 클릭 통과 + 커서 오버레이에서 창 전체 알파를 [`HOVER_ALPHA`] 로
+/// 낮춘다. 모니터 전체를 덮는 암막에 이 규칙을 쓰면 커서가 있는 한 암막 대비가 무너지므로,
+/// FullMonitorScrim 은 알파를 항상 255 로 고정하고 타공은 WebView 내부 SVG 로만 처리한다.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SpotlightLayerPolicy {
+    FullMonitorScrim,
+}
+
+impl SpotlightLayerPolicy {
+    pub const fn flags(self) -> LayerFlags {
+        match self {
+            SpotlightLayerPolicy::FullMonitorScrim => LayerFlags {
+                click_through: true,
+                topmost: true,
+                typing: false,
+            },
+        }
+    }
+
+    /// 0x080800A8 = TOPMOST | TRANSPARENT | TOOLWINDOW | LAYERED | NOACTIVATE
+    pub const fn ex_style(self) -> u32 {
+        self.flags().ex_style()
+    }
+
+    /// HOVER_ALPHA 감쇠를 적용하지 않는다.
+    pub const fn alpha(self, _cursor_over: bool) -> u8 {
+        255
+    }
+}
+
+/// [`SpotlightLayerPolicy::FullMonitorScrim`] 의 확장 스타일.
+pub const SPOTLIGHT_SCRIM_EX_STYLE: u32 = SpotlightLayerPolicy::FullMonitorScrim.ex_style();
+
 /// [`LayerFlags::ex_style`] 의 함수 모양.
 pub const fn ex_style(flags: LayerFlags) -> u32 {
     flags.ex_style()
@@ -224,5 +259,14 @@ mod tests {
     #[test]
     fn viewport() {
         assert_eq!(VIEWPORT, Size::new(350, 450));
+    }
+
+    #[test]
+    fn full_monitor_scrim_keeps_alpha_and_click_through_style() {
+        let policy = SpotlightLayerPolicy::FullMonitorScrim;
+        assert_eq!(policy.ex_style(), 0x0808_00A8);
+        assert_eq!(policy.ex_style(), SPOTLIGHT_SCRIM_EX_STYLE);
+        assert_eq!(policy.alpha(true), 255, "커서가 위에 있어도 암막 알파는 고정");
+        assert_eq!(policy.alpha(false), 255);
     }
 }

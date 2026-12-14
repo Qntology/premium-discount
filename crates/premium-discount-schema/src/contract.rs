@@ -47,6 +47,15 @@ pub const COMMANDS: [&str; 22] = [
     "cmd_analytic_forget",
 ];
 
+/// 셸(NavRuntime) 전용 갈림길 명령. 모델 코어 `COMMANDS` 와 분리해 무모델·무로그인 즉시 기동을 보장한다 (D-10).
+/// 계약 파일에는 포함하지 않고 데스크톱 셸이 직접 등록한다.
+pub const NAV_RUNTIME_COMMANDS: [&str; 4] = [
+    "cmd_nav_arm_choice",
+    "cmd_nav_execute_choice",
+    "cmd_nav_cancel_choice",
+    "cmd_nav_pin_course",
+];
+
 /// [`CommandError::kind`] 의 값. 앞의 열 개는 앱 오류(`AppError`)에서, `not_ready` · `unknown_command` · `internal` 은
 /// 명령 계층에서 온다. `unavailable` 은 앱 프로세스를 띄우거나 닿을 수 없을 때 premium-discount-mcp 가 쓰고,
 /// `unknown` 은 알 수 없는 종류를 받았을 때의 자리다.
@@ -405,6 +414,44 @@ pub struct LoginStatus {
     pub warning: Option<String>,
 }
 
+/// 갈림길 1차 Armed: 슬롯 + 표면 서명. `cc` 는 없으면 현재 앱 문맥을 쓴다.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct NavArmChoiceArgs {
+    pub slot: u8,
+    #[serde(default)]
+    pub cc: Option<String>,
+    #[serde(default)]
+    pub expected_surface_sig: u64,
+    #[serde(default)]
+    pub pre_scroll: bool,
+}
+
+/// 갈림길 2차 Executed. confirm_mode: tap | hold_350ms | shift_enter | voice
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct NavExecuteChoiceArgs {
+    pub arm_seq: u64,
+    #[serde(default)]
+    pub confirm_mode: Option<String>,
+}
+
+/// 갈림길 취소 (arm_seq 가 없으면 현재 활성 Lease 를 취소)
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct NavCancelChoiceArgs {
+    #[serde(default)]
+    pub arm_seq: Option<u64>,
+    #[serde(default)]
+    pub reason: Option<String>,
+}
+
+/// 코스 고정 토글 (로컬 Pinned-SLRU, 서버 전송 격리)
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct NavPinCourseArgs {
+    #[serde(default)]
+    pub cc: Option<String>,
+    pub course: String,
+    pub pinned: bool,
+}
+
 /// UI로 돌려주는 오류. `kind`로 분기하고 `message`는 사람이 읽는 설명이다.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct CommandError {
@@ -480,6 +527,35 @@ mod tests {
         // 생략한 개수는 기본값
         let a: SearchArgs = serde_json::from_value(serde_json::json!({"query": "q"})).unwrap();
         assert_eq!(a.top_k, DEFAULT_TOP_K);
+    }
+
+    #[test]
+    fn nav_runtime_commands_are_separate_from_model_core_contract() {
+        assert_eq!(NAV_RUNTIME_COMMANDS.len(), 4);
+        for cmd in NAV_RUNTIME_COMMANDS {
+            assert!(!COMMANDS.contains(&cmd), "{cmd} 는 무모델 셸 명령이다");
+        }
+        let arm: NavArmChoiceArgs = serde_json::from_value(serde_json::json!({
+            "slot": 1,
+            "cc": "shop.example.com",
+            "expected_surface_sig": 0,
+            "pre_scroll": false
+        }))
+        .unwrap();
+        assert_eq!((arm.slot, arm.cc.as_deref(), arm.pre_scroll), (1, Some("shop.example.com"), false));
+        let exec: NavExecuteChoiceArgs =
+            serde_json::from_value(serde_json::json!({"arm_seq": 1, "confirm_mode": "tap"})).unwrap();
+        assert_eq!((exec.arm_seq, exec.confirm_mode.as_deref()), (1, Some("tap")));
+        let cancel: NavCancelChoiceArgs =
+            serde_json::from_value(serde_json::json!({"arm_seq": null, "reason": "escape"})).unwrap();
+        assert_eq!(cancel.reason.as_deref(), Some("escape"));
+        let pin: NavPinCourseArgs = serde_json::from_value(serde_json::json!({
+            "cc": "shop.example.com",
+            "course": "0xabcdefabcdefabcdefabcdefabcdefabcdefabcd",
+            "pinned": true
+        }))
+        .unwrap();
+        assert!(pin.pinned);
     }
 
     #[test]

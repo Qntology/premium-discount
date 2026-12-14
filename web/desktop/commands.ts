@@ -315,6 +315,38 @@ export function toCommandFailure(e: unknown): CommandFailure {
 	return new CommandFailure('unknown', String(e))
 }
 
+export interface NavForkChoicesArgs {
+	cc?: string
+	screen_reader?: boolean
+	explore?: unknown[]
+	bindings?: unknown[]
+	calm_compass?: boolean
+	bank_page?: number
+}
+
+export interface NavArmChoiceArgs {
+	slot: number
+	cc?: string
+	expected_surface_sig?: number
+	pre_scroll?: boolean
+}
+
+export interface NavExecuteChoiceArgs {
+	arm_seq: number
+	confirm_mode?: 'tap' | 'hold_350ms' | 'shift_enter' | 'voice'
+}
+
+export interface NavCancelChoiceArgs {
+	arm_seq?: number | null
+	reason?: string
+}
+
+export interface NavPinCourseArgs {
+	cc?: string
+	course: string
+	pinned: boolean
+}
+
 export interface Commands {
 	submitEvaluation(args: SubmitArgs): Promise<SubmitResult>
 	/** `since` 이후 바뀐 행 (화면 캐시 형태). 보통은 syncCacheFromRust를 쓴다 */
@@ -354,6 +386,16 @@ export interface Commands {
 	analyticReport(args: { host: string; query: string; lang?: string; top_k?: number }): Promise<unknown>
 	/** 웹 행동 분석: 사건 지우기 (다시 받지 않는다) */
 	analyticForget(args: { ids: string[] }): Promise<unknown>
+	/** 무모델 NavRuntime: 현재 갈림길 선택지 계산 */
+	navForkChoices(args: NavForkChoicesArgs): Promise<unknown>
+	/** 갈림길 1차 Armed: 스포트라이트·TTS 미리보기 */
+	navArmChoice(args: NavArmChoiceArgs): Promise<unknown>
+	/** 갈림길 2차 Executed: 포커스 비탈취 시맨틱 실행 */
+	navExecuteChoice(args: NavExecuteChoiceArgs): Promise<unknown>
+	/** 갈림길 취소: 암막·발화 즉시 해제 */
+	navCancelChoice(args: NavCancelChoiceArgs): Promise<unknown>
+	/** 코스 고정 토글 (로컬 Pinned-SLRU) */
+	navPinCourse(args: NavPinCourseArgs): Promise<unknown>
 }
 
 export function makeCommands(invoke: Invoke): Commands {
@@ -387,6 +429,11 @@ export function makeCommands(invoke: Invoke): Commands {
 		analyticSync: (args) => call('cmd_analytic_sync', args),
 		analyticReport: (args) => call('cmd_analytic_report', args),
 		analyticForget: (args) => call('cmd_analytic_forget', args),
+		navForkChoices: (args) => call('cmd_nav_fork_choices', args),
+		navArmChoice: (args) => call('cmd_nav_arm_choice', args),
+		navExecuteChoice: (args) => call('cmd_nav_execute_choice', args),
+		navCancelChoice: (args) => call('cmd_nav_cancel_choice', args),
+		navPinCourse: (args) => call('cmd_nav_pin_course', args),
 	}
 }
 

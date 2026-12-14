@@ -70,6 +70,77 @@ pub fn dock_clear_of(size: Size, area: WorkArea, scale: f64, avoid: &[PxRect]) -
         .unwrap_or_else(|| dock_position(size, area, scale))
 }
 
+/// 갈림길 카드·스포트라이트 컷아웃이 대상과 겹쳐도 되는 최대 IoU (BN-D03 / BDW-13).
+pub const FORK_CARD_MAX_IOU: f64 = 0.05;
+/// 400% 확대 뷰포트(480×270)에서도 5% 이하로 들어가는 축소 알약 (220×28).
+pub const COMPACT_MICRO_PILL: Size = Size::new(220, 28);
+
+/// 카드 면적이 뷰포트의 5%를 넘으면 CompactMicroPill 로 축소해야 한다.
+pub fn compact_micro_pill_needed(card: Size, viewport: Size) -> bool {
+    let viewport_area = viewport.width as u64 * viewport.height as u64;
+    if viewport_area == 0 {
+        return false;
+    }
+    let card_area = card.width as u64 * card.height as u64;
+    card_area as f64 / viewport_area as f64 > FORK_CARD_MAX_IOU
+}
+
+/// `overlay` 와 피할 사각형들 사이의 최대 IoU. 피할 곳이 없으면 0.
+pub fn max_overlay_iou(overlay: PxRect, avoid: &[PxRect]) -> f64 {
+    avoid
+        .iter()
+        .filter_map(|a| {
+            let inter = overlay.intersect(*a)?;
+            let union = overlay.area() + a.area() - inter.area();
+            (union > 0).then_some(inter.area() as f64 / union as f64)
+        })
+        .fold(0.0, f64::max)
+}
+
+/// 갈림길 ForkCard 전용 6-앵커 회피 도킹: BR → TR → BL → TL → MR(우측 중앙) → ML(좌측 중앙).
+///
+/// 각 앵커를 작업 영역 안에 놓고(`clip_px == 0`), 피할 대상과의 최대 IoU 가 [`FORK_CARD_MAX_IOU`] 이하인
+/// 첫 앵커를 고른다. 없으면 잘림이 없고 IoU 가 가장 작은 앵커를 고른다. 크기·여백은 논리, 좌표는 물리 픽셀이다.
+pub fn dock_clear_of_six(size: Size, area: WorkArea, scale: f64, avoid: &[PxRect]) -> Position {
+    let s = if scale.is_finite() && scale > 0.0 { scale } else { 1.0 };
+    let w = js_round(size.width as f64 * s) as i64;
+    let h = js_round(size.height as f64 * s) as i64;
+    let m = js_round(DOCK_MARGIN as f64 * s) as i64;
+    let (ax, ay) = (area.x as i64, area.y as i64);
+    let (far_x, far_y) = (ax + area.width as i64, ay + area.height as i64);
+    let mid_bottom = ay + area.height as i64 / 2 + h / 2;
+    let corner = |right: i64, bottom: i64| Anchor { right: saturate(right), bottom: saturate(bottom) };
+    let anchors = [
+        corner(far_x - m, far_y - m),         // BR
+        corner(far_x - m, ay + m + h),        // TR
+        corner(ax + m + w, far_y - m),        // BL
+        corner(ax + m + w, ay + m + h),       // TL
+        corner(far_x - m, mid_bottom),        // MR
+        corner(ax + m + w, mid_bottom),       // ML
+    ];
+    let mut best: Option<(Position, f64)> = None;
+    for anchor in anchors {
+        let p = place_window(size, area, scale, Some(anchor), DOCK_MARGIN);
+        let rect = PxRect::new(p.x, p.y, saturate(p.x as i64 + w), saturate(p.y as i64 + h));
+        let clip = (rect.left < area.x)
+            || (rect.top < area.y)
+            || (rect.right as i64 > area.x as i64 + area.width as i64)
+            || (rect.bottom as i64 > area.y as i64 + area.height as i64);
+        let iou = max_overlay_iou(rect, avoid);
+        if !clip && iou <= FORK_CARD_MAX_IOU {
+            return p;
+        }
+        let better = match best {
+            None => true,
+            Some((_, best_iou)) => !clip && iou < best_iou,
+        };
+        if better {
+            best = Some((p, iou));
+        }
+    }
+    best.map(|(p, _)| p).unwrap_or_else(|| dock_position(size, area, scale))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -172,5 +243,40 @@ mod tests {
             dock_step(Position::new(0, 0), to, Duration::ZERO, Duration::ZERO),
             (to, true)
         );
+    }
+
+    #[test]
+    fn fork_card_six_anchor_docking_avoids_target_and_stays_in_work_area() {
+        let card = Size::new(360, 260);
+        // 오른쪽 아래 타깃: 기본 BR 을 피해 TR 로 간다
+        let target = PxRect::new(1500, 760, 1880, 1000);
+        let p = dock_clear_of_six(card, HD, 1.0, &[target]);
+        let r = rect_of(p, card, 1.0);
+        assert!(max_overlay_iou(r, &[target]) <= FORK_CARD_MAX_IOU, "{r:?}");
+        assert!(r.left >= 0 && r.top >= 0 && r.right <= 1920 && r.bottom <= 1040, "{r:?}");
+
+        // 오른쪽 두 모서리와 우측 중앙을 모두 막으면 왼쪽 앵커로 간다
+        let right_wall = PxRect::new(1400, 0, 1920, 1040);
+        let p = dock_clear_of_six(card, HD, 1.0, &[right_wall]);
+        let r = rect_of(p, card, 1.0);
+        assert!(max_overlay_iou(r, &[right_wall]) <= FORK_CARD_MAX_IOU, "{r:?}");
+        assert!(r.right <= 1400, "{r:?}");
+
+        // 음수 좌표 보조 모니터에서도 잘리지 않는다
+        let left = WorkArea { x: -1920, y: 200, width: 1920, height: 1080 };
+        let target = PxRect::new(-500, 900, -40, 1240);
+        let p = dock_clear_of_six(card, left, 1.0, &[target]);
+        let r = rect_of(p, card, 1.0);
+        assert!(r.left >= -1920 && r.right <= 0 && r.top >= 200 && r.bottom <= 1280, "{r:?}");
+        assert!(max_overlay_iou(r, &[target]) <= FORK_CARD_MAX_IOU, "{r:?}");
+    }
+
+    #[test]
+    fn compact_micro_pill_fits_400_percent_viewport() {
+        let viewport = Size::new(480, 270);
+        assert!(compact_micro_pill_needed(Size::new(360, 260), viewport));
+        assert!(compact_micro_pill_needed(Size::new(380, 240), viewport));
+        assert!(!compact_micro_pill_needed(COMPACT_MICRO_PILL, viewport));
+        assert!(!compact_micro_pill_needed(Size::new(360, 260), Size::new(1920, 1080)));
     }
 }

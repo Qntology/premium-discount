@@ -54,6 +54,25 @@ test('명령 이름과 인자 모양이 Rust와 맺은 계약(command_contract.j
 	}
 })
 
+test('무모델 NavRuntime 갈림길 명령은 코어 계약과 분리해 호출한다', async () => {
+	const { calls, invoke } = recorder(null)
+	const c = makeCommands(invoke)
+	await c.navForkChoices({ cc: 'shop.example.com', screen_reader: true, calm_compass: true })
+	await c.navArmChoice({ slot: 1, cc: 'shop.example.com', expected_surface_sig: 0, pre_scroll: false })
+	await c.navExecuteChoice({ arm_seq: 1, confirm_mode: 'tap' })
+	await c.navCancelChoice({ arm_seq: null, reason: 'escape' })
+	await c.navPinCourse({ cc: 'shop.example.com', course: '0xabcdefabcdefabcdefabcdefabcdefabcdefabcd', pinned: true })
+	assert.deepEqual(
+		calls.map((x) => x.cmd),
+		['cmd_nav_fork_choices', 'cmd_nav_arm_choice', 'cmd_nav_execute_choice', 'cmd_nav_cancel_choice', 'cmd_nav_pin_course'],
+	)
+	assert.deepEqual(calls[0].args, { args: { cc: 'shop.example.com', screen_reader: true, calm_compass: true } })
+	assert.deepEqual(calls[1].args, { args: { slot: 1, cc: 'shop.example.com', expected_surface_sig: 0, pre_scroll: false } })
+	assert.deepEqual(calls[4].args, {
+		args: { cc: 'shop.example.com', course: '0xabcdefabcdefabcdefabcdefabcdefabcdefabcd', pinned: true },
+	})
+})
+
 test('결과는 invoke가 돌려준 값 그대로다', async () => {
 	const { invoke } = recorder({ status: 'accepted', id: 'a', root: 'a', ref: null, from: '0x1' })
 	const res = await makeCommands(invoke).submitEvaluation({ text: 't', cc: 'example.com' })

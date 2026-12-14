@@ -870,6 +870,127 @@ pub struct LiveGuide {
     pub alt_next: Option<(StepRef, Tier)>,
 }
 
+/// 갈림길 선택지의 출처. 한 선택지가 여러 출처에서 동시에 추천될 수 있다 ([`ForkChoice::merged_origins`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChoiceOrigin {
+    /// 사용자가 [▲] 로 고정한 내 코스
+    MyPinned,
+    /// 내 습관 코스
+    MyHabit,
+    /// 공개 최적 코스
+    PublicBest,
+    /// 무마찰 접근성 검증 코스 (Quota D)
+    AccessibleQuotaD,
+    /// UI 개편 직후 한시 복권된 접근성 코스 (CN2-60, 경미한 Discount 만)
+    AccessibleFadedRecall,
+    /// CN-07 / CN2-50 로 단축이 입증된 지름길
+    ShortcutUpgrade { saved_ms: u32 },
+    /// 축적된 코스가 없는 화면의 탐색 후보 (StickyNumberer #0 뱅크)
+    ColdStartExplore { bank_page: u8 },
+}
+
+/// 객관식 갈림길 선택지 하나. 같은 [`StepRef`] 를 가리키는 후보들은 단일 슬롯으로 병합되고
+/// 출처·접근성 특성은 합집합으로 보존된다.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ForkChoice {
+    /// 1..=4 (SpokenSlotLock 비트마스크 슬롯)
+    pub slot: u8,
+    pub step: StepRef,
+    /// 대표 소속 코스 해시 (ColdStartExplore 면 None)
+    pub course: Option<String>,
+    /// 코스 첫 체크포인트 id — [`ForkGhostPinPolicy`] 의 기점 일치 판정에 쓴다
+    pub course_start_cp: Option<String>,
+    pub tier: Tier,
+    /// 로컬 보조공학 적응 정렬 후 대표 출처
+    pub primary_origin: ChoiceOrigin,
+    /// 동일 StepRef 를 추천한 모든 트랙
+    pub merged_origins: Vec<ChoiceOrigin>,
+    /// 동일 StepRef 후보들의 특성 비트 OR 합집합
+    pub interaction_traits: u16,
+    pub friction_trap: bool,
+    pub commit_guard: bool,
+}
+
+/// 축적된 코스가 없는 화면에서 호스트(StickyNumberer 등)가 넘기는 탐색 후보.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ExploreCandidate {
+    pub step: StepRef,
+    pub score: f32,
+    /// 무라벨·자리표 이름이면 true (BN-145 억지 추천 금지)
+    pub placeholder_name: bool,
+}
+
+/// [`Collection::guide_live_choices`] 의 부가 입력.
+#[derive(Debug, Clone, Default)]
+pub struct ForkHints<'a> {
+    /// 스크린리더 활성 시 접근성 검증 경로를 앞 번호로 재정렬한다 (기기 밖 전송 금지)
+    pub screen_reader: bool,
+    /// 콜드스타트 탐색 후보 (코스 후보가 하나도 없을 때만 쓴다)
+    pub explore: &'a [ExploreCandidate],
+    /// UniversalChoiceBook 등이 1-Hop 역류로 판정한 함정 스텝
+    pub friction_traps: &'a [StepRef],
+    /// committed / 파괴적 확정 스텝 (호스트가 로컬에서 표시)
+    pub commit_guards: &'a [StepRef],
+    /// 콜드스타트 #0 뱅크 페이지 (4개씩)
+    pub bank_page: u8,
+}
+
+/// [`ForkGhostPinPolicy`] 의 결정.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ForkGhostPin {
+    /// 기존 Run.ghost 유지 (본선 유지·재합류·중간 진입·우회)
+    Keep,
+    /// 동일 기점 공개 코스로 교체
+    Replace(String),
+    /// 따라갈 공개 고스트 없음
+    Clear,
+}
+
+/// 다지선다 선택 시 Run.ghost 귀속 정책 (CN-02 / CN-08 / CN2-45).
+///
+/// 사용자가 고른 코스의 첫 체크포인트가 현재 런의 출발 체크포인트와 같을 때만 고스트를 교체한다.
+/// 중간 진입 부분 코스(Quota A ?entry=)나 콜드스타트·자유 우회는 기존 핀을 보존한다.
+pub struct ForkGhostPinPolicy;
+
+impl ForkGhostPinPolicy {
+    pub fn decide(run_start_cp: Option<&str>, current_ghost: Option<&str>, choice: &ForkChoice) -> ForkGhostPin {
+        if let (Some(course), Some(start_cp)) = (&choice.course, &choice.course_start_cp) {
+            if Some(start_cp.as_str()) == run_start_cp {
+                return if current_ghost == Some(course.as_str()) {
+                    ForkGhostPin::Keep
+                } else {
+                    ForkGhostPin::Replace(course.clone())
+                };
+            }
+        }
+        match current_ghost {
+            Some(_) => ForkGhostPin::Keep,
+            None => ForkGhostPin::Clear,
+        }
+    }
+}
+
+/// 콜드스타트 2-후보 무라벨 동점 기권 (BN-145).
+///
+/// `line_tie_shape` 는 후보가 3개 미만이면 None 을 돌려주므로, 2개일 때는 1·2위 점수 차가 0.08 미만이거나
+/// 둘 다 무라벨·자리표 이름이면 기권한다.
+pub fn cold_start_abstains(explore: &[ExploreCandidate]) -> bool {
+    if explore.len() < 2 {
+        return false;
+    }
+    let scores: Vec<Vec<f32>> = explore.iter().map(|c| vec![c.score]).collect();
+    match line_tie_shape(&scores, 0, f32::NEG_INFINITY) {
+        Some((TieKind::Flat, ..)) | Some((TieKind::PairConfusion, ..)) => true,
+        None if explore.len() == 2 => {
+            let margin = (explore[0].score - explore[1].score).abs();
+            let both_placeholder = explore.iter().all(|c| c.placeholder_name);
+            margin < 0.08 || both_placeholder
+        }
+        _ => false,
+    }
+}
+
 fn tier_score(tier: Tier) -> f64 {
     match tier {
         Tier::Premium => 2.0,
@@ -1351,6 +1472,78 @@ fn offer(options: &mut Vec<(StepRef, f64, Tier)>, step: Option<&StepRef>, score:
     }
 }
 
+/// 갈림길 병합 전 후보. 같은 StepRef 끼리는 [`offer_fork_candidate`] 로 합친다.
+#[derive(Debug, Clone)]
+struct ForkCandidate {
+    step: StepRef,
+    score: f64,
+    tier: Tier,
+    course: Option<String>,
+    course_start_cp: Option<String>,
+    origins: Vec<ChoiceOrigin>,
+    traits: u16,
+    friction_trap: bool,
+    commit_guard: bool,
+}
+
+fn tier_rank(tier: Tier) -> u8 {
+    match tier {
+        Tier::Premium => 3,
+        Tier::Neutral => 2,
+        Tier::Unrated => 1,
+        Tier::Discount => 0,
+    }
+}
+
+fn origin_rank(origin: &ChoiceOrigin, screen_reader: bool) -> u8 {
+    match origin {
+        ChoiceOrigin::MyPinned => 0,
+        ChoiceOrigin::AccessibleQuotaD if screen_reader => 1,
+        ChoiceOrigin::MyHabit if screen_reader => 2,
+        ChoiceOrigin::ShortcutUpgrade { .. } if screen_reader => 3,
+        ChoiceOrigin::PublicBest if screen_reader => 4,
+        ChoiceOrigin::MyHabit => 1,
+        ChoiceOrigin::PublicBest => 2,
+        ChoiceOrigin::ShortcutUpgrade { .. } => 3,
+        ChoiceOrigin::AccessibleQuotaD => 4,
+        ChoiceOrigin::AccessibleFadedRecall => 5,
+        ChoiceOrigin::ColdStartExplore { .. } => 6,
+    }
+}
+
+fn has_protected_traits(traits: u16) -> bool {
+    traits & (TRAIT_NO_FINE_GESTURE | TRAIT_TREE_ACCESSIBLE) == (TRAIT_NO_FINE_GESTURE | TRAIT_TREE_ACCESSIBLE)
+}
+
+/// 같은 StepRef 후보를 단일 슬롯으로 병합한다. 효용은 최댓값, 등급은 최상위, 출처는 모두 보존하고
+/// 접근성 특성·함정·확정 가드 플래그는 합집합으로 누적한다.
+fn offer_fork_candidate(options: &mut Vec<ForkCandidate>, cand: ForkCandidate) {
+    match options.iter_mut().find(|o| o.step == cand.step) {
+        Some(existing) => {
+            if cand.score > existing.score {
+                existing.score = cand.score;
+                existing.course = cand.course.clone().or_else(|| existing.course.clone());
+                existing.course_start_cp = cand.course_start_cp.clone().or_else(|| existing.course_start_cp.clone());
+            } else if existing.course.is_none() {
+                existing.course = cand.course.clone();
+                existing.course_start_cp = cand.course_start_cp.clone();
+            }
+            if tier_rank(cand.tier) > tier_rank(existing.tier) {
+                existing.tier = cand.tier;
+            }
+            for origin in cand.origins {
+                if !existing.origins.contains(&origin) {
+                    existing.origins.push(origin);
+                }
+            }
+            existing.traits |= cand.traits;
+            existing.friction_trap |= cand.friction_trap;
+            existing.commit_guard |= cand.commit_guard;
+        }
+        None => options.push(cand),
+    }
+}
+
 /// 앱 · 웹마다 코스 [`MAX_COURSES`] 개까지 두는 기록실 (기기 안)
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Collection {
@@ -1625,6 +1818,205 @@ impl Collection {
             upgrade_over_habit_ms: upgrade,
             alt_next,
         })
+    }
+
+    /// 객관식 갈림길: 최대 4개의 상호 배타적 선택지를 만든다 (기존 [`Collection::guide_live`] 는 그대로 둔다).
+    ///
+    /// - 내 고정·습관(MyPinned/MyHabit), 공개 최적(PublicBest), 접근성(AccessibleQuotaD/FadedRecall),
+    ///   단축(ShortcutUpgrade) 후보를 모은다.
+    /// - 같은 `(kind, hash, gesture)` 는 [`offer_fork_candidate`] 로 병합하고 특성 비트를 OR 합집합한다.
+    /// - 상위 4개에 접근성 검증 후보가 없으면 4번 슬롯을 최고 순위 접근성 후보로 구출한다 (Quota D 생존율 1.0).
+    /// - 코스 후보가 전혀 없으면 `hints.explore` 로 콜드스타트 탐색 슬롯을 만든다. 무라벨 동점이면 None 으로 기권한다.
+    pub fn guide_live_choices(
+        &self,
+        app: &str,
+        progress: &[Checkpoint],
+        others: &[PublicCourse],
+        now_ms: i64,
+        opts: &ReduceOptions<'_>,
+        hints: &ForkHints<'_>,
+    ) -> Option<Vec<ForkChoice>> {
+        let refs: Vec<StepRef> = canonical(progress, opts, false)
+            .ok()
+            .map(|points| points.into_iter().map(|p| p.step).collect())
+            .unwrap_or_default();
+        // 진행 체크포인트가 아직 없어도 콜드스타트 탐색 후보는 제시할 수 있다.
+        let (mine_all, theirs_all, live) = if refs.is_empty() {
+            (Vec::new(), Vec::new(), None)
+        } else {
+            (
+                self.courses(app).iter().filter_map(|e| Some((e, fit(&refs, &e.steps)?))).collect::<Vec<_>>(),
+                others.iter().filter_map(|c| Some((c, fit(&refs, &c.steps)?))).collect::<Vec<_>>(),
+                self.guide_live(app, progress, others, now_ms, opts),
+            )
+        };
+
+        let mut candidates: Vec<ForkCandidate> = Vec::new();
+        for (entry, fitted) in mine_all.iter().filter(|(_, f)| f.on_course()) {
+            let Some(step) = entry.steps.get(fitted.matched + 1) else { continue };
+            let origin = if entry.pinned { ChoiceOrigin::MyPinned } else { ChoiceOrigin::MyHabit };
+            let tier = entry.tier();
+            // 로컬 코스는 UIA/비전 출처를 알 수 없으므로 트리 접근성 비트는 보수적으로 세우지 않는다.
+            let traits = compute_interaction_traits(&entry.steps, &entry.best, false, entry.discount, entry.runs) & !TRAIT_TREE_ACCESSIBLE;
+            offer_fork_candidate(
+                &mut candidates,
+                ForkCandidate {
+                    step: step.clone(),
+                    score: utility(tier, entry.runs, entry.best_ms()),
+                    tier,
+                    course: Some(entry.course.clone()),
+                    course_start_cp: entry.steps.first().and_then(checkpoint_id),
+                    origins: vec![origin],
+                    traits,
+                    friction_trap: hints.friction_traps.contains(step) || tier == Tier::Discount,
+                    commit_guard: hints.commit_guards.contains(step),
+                },
+            );
+        }
+        for (course, fitted) in theirs_all.iter().filter(|(_, f)| f.on_course()) {
+            let Some(step) = course.steps.get(fitted.matched + 1) else { continue };
+            let tier = tier(course.premium, course.discount);
+            let protected = has_protected_traits(course.interaction_traits);
+            let origin = if protected {
+                if tier == Tier::Discount {
+                    // CN2-60: 개편 직후 경미한 Discount(grade >= -1) 만 한시 복권한다.
+                    let grade = course.verdict.as_ref().and_then(|v| v.grade).unwrap_or(-2);
+                    if grade < -1 {
+                        continue;
+                    }
+                    ChoiceOrigin::AccessibleFadedRecall
+                } else {
+                    ChoiceOrigin::AccessibleQuotaD
+                }
+            } else {
+                // Quota C 는 discount 를 받지 않는다.
+                if tier == Tier::Discount {
+                    continue;
+                }
+                ChoiceOrigin::PublicBest
+            };
+            offer_fork_candidate(
+                &mut candidates,
+                ForkCandidate {
+                    step: step.clone(),
+                    score: ghost_utility_v3(course),
+                    tier,
+                    course: Some(course.course.clone()),
+                    course_start_cp: course.steps.first().and_then(checkpoint_id),
+                    origins: vec![origin],
+                    traits: course.interaction_traits,
+                    friction_trap: hints.friction_traps.contains(step) || tier == Tier::Discount,
+                    commit_guard: hints.commit_guards.contains(step),
+                },
+            );
+        }
+        if let Some(saved_ms) = live.as_ref().and_then(|g| g.upgrade_over_habit_ms) {
+            if let Some(step) = live.as_ref().and_then(|g| g.base.next.clone()) {
+                let public = live
+                    .as_ref()
+                    .and_then(|g| theirs_all.iter().find(|(c, _)| c.course == g.base.course).map(|(c, _)| *c));
+                let tier = public.map_or(Tier::Unrated, |c| tier(c.premium, c.discount));
+                offer_fork_candidate(
+                    &mut candidates,
+                    ForkCandidate {
+                        step: step.clone(),
+                        score: public.map_or(0.0, ghost_utility_v3),
+                        tier,
+                        course: public.map(|c| c.course.clone()),
+                        course_start_cp: public.and_then(|c| c.steps.first().and_then(checkpoint_id)),
+                        origins: vec![ChoiceOrigin::ShortcutUpgrade { saved_ms }],
+                        traits: public.map_or(0, |c| c.interaction_traits),
+                        friction_trap: hints.friction_traps.contains(&step) || tier == Tier::Discount,
+                        commit_guard: hints.commit_guards.contains(&step),
+                    },
+                );
+            }
+        }
+
+        if candidates.is_empty() {
+            if hints.explore.is_empty() {
+                return None;
+            }
+            let page = hints.bank_page as usize;
+            let start = page.saturating_mul(4);
+            let end = start.saturating_add(4).min(hints.explore.len());
+            let slice = hints.explore.get(start..end).unwrap_or(&[]);
+            if slice.is_empty() || cold_start_abstains(slice) {
+                return None;
+            }
+            for item in slice {
+                offer_fork_candidate(
+                    &mut candidates,
+                    ForkCandidate {
+                        step: item.step.clone(),
+                        score: item.score as f64,
+                        tier: Tier::Unrated,
+                        course: None,
+                        course_start_cp: None,
+                        origins: vec![ChoiceOrigin::ColdStartExplore { bank_page: hints.bank_page }],
+                        traits: 0,
+                        friction_trap: hints.friction_traps.contains(&item.step),
+                        commit_guard: hints.commit_guards.contains(&item.step),
+                    },
+                );
+            }
+        }
+
+        let primary = |c: &ForkCandidate| -> ChoiceOrigin {
+            c.origins
+                .iter()
+                .min_by_key(|o| origin_rank(o, hints.screen_reader))
+                .cloned()
+                .unwrap_or(ChoiceOrigin::PublicBest)
+        };
+        let trap_rank = |c: &ForkCandidate| -> u8 {
+            let pinned = c.origins.iter().any(|o| matches!(o, ChoiceOrigin::MyPinned));
+            u8::from(c.friction_trap && !pinned)
+        };
+        candidates.sort_by(|a, b| {
+            trap_rank(a)
+                .cmp(&trap_rank(b))
+                .then_with(|| origin_rank(&primary(a), hints.screen_reader).cmp(&origin_rank(&primary(b), hints.screen_reader)))
+                .then_with(|| b.score.total_cmp(&a.score))
+                .then_with(|| a.step.hash.cmp(&b.step.hash))
+                .then_with(|| a.step.kind.name().cmp(b.step.kind.name()))
+        });
+
+        let mut selected: Vec<ForkCandidate> = candidates.iter().take(4).cloned().collect();
+        if selected.len() == 4 && !selected.iter().any(|c| has_protected_traits(c.traits)) {
+            if let Some(rescue) = candidates.iter().skip(4).find(|c| has_protected_traits(c.traits)) {
+                selected[3] = rescue.clone();
+            }
+        }
+        if selected.is_empty() {
+            return None;
+        }
+        Some(
+            selected
+                .into_iter()
+                .enumerate()
+                .map(|(idx, c)| {
+                    let primary_origin = c
+                        .origins
+                        .iter()
+                        .min_by_key(|o| origin_rank(o, hints.screen_reader))
+                        .cloned()
+                        .unwrap_or(ChoiceOrigin::PublicBest);
+                    ForkChoice {
+                        slot: idx as u8 + 1,
+                        step: c.step,
+                        course: c.course,
+                        course_start_cp: c.course_start_cp,
+                        tier: c.tier,
+                        primary_origin,
+                        merged_origins: c.origins,
+                        interaction_traits: c.traits,
+                        friction_trap: c.friction_trap,
+                        commit_guard: c.commit_guard,
+                    }
+                })
+                .collect(),
+        )
     }
 }
 
@@ -2833,5 +3225,260 @@ mod tests {
             prefer_calm: true,
         };
         assert!(contextual_ghost_utility(&accessible_course, &prefs) > contextual_ghost_utility(&ghost, &prefs));
+    }
+
+    fn fork_public(steps: Vec<StepRef>, runs: u32, premium: u32, discount: u32, average: Vec<u32>, traits: u16) -> PublicCourse {
+        let mut c = public(steps, runs, premium, discount, average.clone(), average);
+        c.interaction_traits = traits;
+        c
+    }
+
+    #[test]
+    fn fork_choices_merge_same_step_and_preserve_origins_and_traits() {
+        let s0 = step(StepKind::Screen, &hash_n(0x100));
+        let shared = step(StepKind::Element, &hash_n(0x101));
+        let goal_a = step(StepKind::Screen, &hash_n(0x10a));
+        let goal_b = step(StepKind::Screen, &hash_n(0x10b));
+        let mouse = fork_public(vec![s0.clone(), shared.clone(), goal_a], 40, 30, 0, vec![0, 3_000, 6_000], 0);
+        let accessible = fork_public(
+            vec![s0.clone(), shared.clone(), goal_b],
+            10,
+            9,
+            0,
+            vec![0, 5_000, 9_000],
+            TRAIT_NO_FINE_GESTURE | TRAIT_TREE_ACCESSIBLE,
+        );
+        let progress = [pass(DAY * DAY_MS, &s0)];
+        let choices = Collection::default()
+            .guide_live_choices(APP, &progress, &[mouse, accessible], DAY * DAY_MS, &ReduceOptions::default(), &ForkHints::default())
+            .unwrap();
+        assert_eq!(choices.len(), 1, "같은 다음 스텝은 한 슬롯으로 병합");
+        let c = &choices[0];
+        assert_eq!(c.step, shared);
+        assert!(c.merged_origins.contains(&ChoiceOrigin::PublicBest));
+        assert!(c.merged_origins.contains(&ChoiceOrigin::AccessibleQuotaD));
+        assert_eq!(
+            c.interaction_traits & (TRAIT_NO_FINE_GESTURE | TRAIT_TREE_ACCESSIBLE),
+            TRAIT_NO_FINE_GESTURE | TRAIT_TREE_ACCESSIBLE
+        );
+        assert_eq!(c.primary_origin, ChoiceOrigin::PublicBest);
+
+        let sr = Collection::default()
+            .guide_live_choices(
+                APP,
+                &progress,
+                &[
+                    fork_public(vec![s0.clone(), shared.clone(), step(StepKind::Screen, &hash_n(0x10a))], 40, 30, 0, vec![0, 3_000, 6_000], 0),
+                    fork_public(
+                        vec![s0, shared, step(StepKind::Screen, &hash_n(0x10b))],
+                        10,
+                        9,
+                        0,
+                        vec![0, 5_000, 9_000],
+                        TRAIT_NO_FINE_GESTURE | TRAIT_TREE_ACCESSIBLE,
+                    ),
+                ],
+                DAY * DAY_MS,
+                &ReduceOptions::default(),
+                &ForkHints { screen_reader: true, ..ForkHints::default() },
+            )
+            .unwrap();
+        assert_eq!(sr[0].primary_origin, ChoiceOrigin::AccessibleQuotaD, "스크린리더는 접근성 검증 경로를 앞 번호로");
+    }
+
+    #[test]
+    fn fork_choices_rescue_quota_d_into_slot_four() {
+        let s0 = step(StepKind::Screen, &hash_n(0x200));
+        let goal = step(StepKind::Screen, &hash_n(0x2ff));
+        let mut others = Vec::new();
+        for i in 0..4u8 {
+            let next = step(StepKind::Element, &hash_n(0x210 + i as usize));
+            others.push(fork_public(
+                vec![s0.clone(), next, goal.clone()],
+                50 - i as u32,
+                40,
+                0,
+                vec![0, 2_000, 4_000],
+                0,
+            ));
+        }
+        let accessible_step = step(StepKind::Element, &hash_n(0x2a0));
+        others.push(fork_public(
+            vec![s0.clone(), accessible_step.clone(), goal],
+            5,
+            4,
+            0,
+            vec![0, 8_000, 12_000],
+            TRAIT_NO_FINE_GESTURE | TRAIT_TREE_ACCESSIBLE,
+        ));
+        let progress = [pass(DAY * DAY_MS, &s0)];
+        let choices = Collection::default()
+            .guide_live_choices(APP, &progress, &others, DAY * DAY_MS, &ReduceOptions::default(), &ForkHints::default())
+            .unwrap();
+        assert_eq!(choices.len(), 4);
+        assert!(choices[..3].iter().all(|c| c.interaction_traits & TRAIT_TREE_ACCESSIBLE == 0));
+        assert_eq!(choices[3].step, accessible_step, "4번 슬롯이 접근성 코스를 구출");
+        assert!(choices[3].merged_origins.contains(&ChoiceOrigin::AccessibleQuotaD));
+    }
+
+    #[test]
+    fn fork_choices_quota_d_survival_rate_is_one() {
+        let s0 = step(StepKind::Screen, &hash_n(0x250));
+        let goal = step(StepKind::Screen, &hash_n(0x25f));
+        let accessible_step = step(StepKind::Element, &hash_n(0x2a1));
+        let mut survived = 0usize;
+        let rounds = 200usize;
+        for i in 0..rounds {
+            let mut others = Vec::new();
+            for m in 0..4u8 {
+                let next = step(StepKind::Element, &hash_n(0x260 + m as usize));
+                // 마우스 코스 점수를 번갈아 높이고 낮춰 접근성 코스가 5위로 밀리는 경우를 만든다.
+                let fast = (i + m as usize) % 3 != 0;
+                others.push(fork_public(
+                    vec![s0.clone(), next, goal.clone()],
+                    if fast { 60 } else { 2 },
+                    if fast { 50 } else { 1 },
+                    0,
+                    if fast { vec![0, 1_000, 2_000] } else { vec![0, 20_000, 40_000] },
+                    0,
+                ));
+            }
+            others.push(fork_public(
+                vec![s0.clone(), accessible_step.clone(), goal.clone()],
+                3,
+                2,
+                0,
+                vec![0, 9_000, 15_000],
+                TRAIT_NO_FINE_GESTURE | TRAIT_TREE_ACCESSIBLE,
+            ));
+            let progress = [pass(DAY * DAY_MS, &s0)];
+            let choices = Collection::default()
+                .guide_live_choices(APP, &progress, &others, DAY * DAY_MS, &ReduceOptions::default(), &ForkHints::default())
+                .unwrap();
+            assert_eq!(choices.len(), 4);
+            if choices.iter().any(|c| c.step == accessible_step) {
+                survived += 1;
+            }
+        }
+        assert_eq!(survived as f64 / rounds as f64, 1.0, "Quota D survival");
+    }
+
+    #[test]
+    fn fork_choices_skip_deep_discount_and_keep_mild_faded_recall() {
+        let s0 = step(StepKind::Screen, &hash_n(0x300));
+        let goal = step(StepKind::Screen, &hash_n(0x3ff));
+        let deep = fork_public(
+            vec![s0.clone(), step(StepKind::Element, &hash_n(0x301)), goal.clone()],
+            20,
+            0,
+            20,
+            vec![0, 3_000, 6_000],
+            TRAIT_NO_FINE_GESTURE | TRAIT_TREE_ACCESSIBLE,
+        );
+        let mut mild = fork_public(
+            vec![s0.clone(), step(StepKind::Element, &hash_n(0x302)), goal],
+            20,
+            0,
+            5,
+            vec![0, 4_000, 8_000],
+            TRAIT_NO_FINE_GESTURE | TRAIT_TREE_ACCESSIBLE,
+        );
+        mild.verdict = Some(VerdictSummary {
+            tier: Tier::Discount,
+            grade: Some(-1),
+            rank: None,
+            evidence: 3.0,
+            reasons: vec![],
+            recipe: RECIPE_V2.to_string(),
+        });
+        let progress = [pass(DAY * DAY_MS, &s0)];
+        let choices = Collection::default()
+            .guide_live_choices(APP, &progress, &[deep, mild], DAY * DAY_MS, &ReduceOptions::default(), &ForkHints::default())
+            .unwrap();
+        assert_eq!(choices.len(), 1);
+        assert_eq!(choices[0].primary_origin, ChoiceOrigin::AccessibleFadedRecall);
+    }
+
+    #[test]
+    fn fork_ghost_pin_policy_replaces_only_same_start_course() {
+        let step_ref = step(StepKind::Element, &hash_n(0x401));
+        let mut choice = ForkChoice {
+            slot: 1,
+            step: step_ref,
+            course: Some("0xcourse".into()),
+            course_start_cp: Some("0xstart".into()),
+            tier: Tier::Premium,
+            primary_origin: ChoiceOrigin::PublicBest,
+            merged_origins: vec![ChoiceOrigin::PublicBest],
+            interaction_traits: 0,
+            friction_trap: false,
+            commit_guard: false,
+        };
+        assert_eq!(
+            ForkGhostPinPolicy::decide(Some("0xstart"), Some("0xold"), &choice),
+            ForkGhostPin::Replace("0xcourse".into())
+        );
+        assert_eq!(
+            ForkGhostPinPolicy::decide(Some("0xstart"), Some("0xcourse"), &choice),
+            ForkGhostPin::Keep
+        );
+        choice.course_start_cp = Some("0xmiddle".into());
+        assert_eq!(
+            ForkGhostPinPolicy::decide(Some("0xstart"), Some("0xold"), &choice),
+            ForkGhostPin::Keep,
+            "중간 진입 부분 코스는 기존 핀 보존"
+        );
+        assert_eq!(ForkGhostPinPolicy::decide(Some("0xstart"), None, &choice), ForkGhostPin::Clear);
+        choice.course = None;
+        choice.course_start_cp = None;
+        assert_eq!(
+            ForkGhostPinPolicy::decide(Some("0xstart"), Some("0xold"), &choice),
+            ForkGhostPin::Keep,
+            "콜드스타트·자유 우회도 핀 보존"
+        );
+    }
+
+    #[test]
+    fn fork_cold_start_two_unlabeled_tie_abstains_and_clear_pair_passes() {
+        let a = ExploreCandidate { step: step(StepKind::Element, &hash_n(0x501)), score: 0.50, placeholder_name: true };
+        let b = ExploreCandidate { step: step(StepKind::Element, &hash_n(0x502)), score: 0.49, placeholder_name: true };
+        assert!(cold_start_abstains(&[a.clone(), b.clone()]));
+        let clear = ExploreCandidate { score: 0.90, placeholder_name: false, ..a.clone() };
+        let clear_b = ExploreCandidate { score: 0.50, placeholder_name: false, ..b.clone() };
+        assert!(!cold_start_abstains(&[clear.clone(), clear_b.clone()]));
+        let flat = [
+            ExploreCandidate { score: 0.5, ..a.clone() },
+            ExploreCandidate { score: 0.5, ..b.clone() },
+            ExploreCandidate { score: 0.5, ..a.clone() },
+        ];
+        assert!(cold_start_abstains(&flat));
+
+        let progress: [Checkpoint; 0] = [];
+        assert!(Collection::default()
+            .guide_live_choices(
+                APP,
+                &progress,
+                &[],
+                0,
+                &ReduceOptions::default(),
+                &ForkHints { explore: &[a, b], ..ForkHints::default() }
+            )
+            .is_none());
+        let choices = Collection::default()
+            .guide_live_choices(
+                APP,
+                &progress,
+                &[],
+                0,
+                &ReduceOptions::default(),
+                &ForkHints { explore: &[clear, clear_b], bank_page: 0, ..ForkHints::default() },
+            )
+            .unwrap();
+        assert_eq!(choices.len(), 2);
+        assert_eq!(choices[0].slot, 1);
+        assert_eq!(choices[1].slot, 2);
+        assert!(choices
+            .iter()
+            .all(|c| matches!(c.primary_origin, ChoiceOrigin::ColdStartExplore { bank_page: 0 })));
     }
 }

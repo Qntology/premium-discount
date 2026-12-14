@@ -11,8 +11,9 @@ use std::path::{Path, PathBuf};
 
 use premium_discount_identity::{detect_seed_phrase_span, wipe_string};
 use premium_discount_nav::{
-    app_hash, checkpoint_id, element_hash, page_hash, region_hash, screen_hash, scrub_name, Checkpoint, Collection, Gesture, GhostSyncState,
-    MarkType, PublicCourse, ReduceOptions, Run, StepKind, StepRef, LABEL_SPACE, MAX_COURSES,
+    app_hash, checkpoint_id, element_hash, page_hash, region_hash, screen_hash, scrub_name, Checkpoint, ChoiceOrigin, Collection,
+    ForkChoice, ForkHints, Gesture, GhostSyncState, MarkType, PublicCourse, ReduceOptions, Run, StepKind, StepRef,
+    LABEL_SPACE, MAX_COURSES, PROTECTED_ACCESSIBLE_TRAITS, TRAIT_LOW_DENSITY_CALM,
 };
 use premium_discount_schema::normalize_cc;
 use premium_discount_verdict::Tier;
@@ -123,6 +124,12 @@ struct NavTrialPersisted {
     last_sync_ms: Option<i64>,
     #[serde(default)]
     vectorized_step_ids: BTreeSet<String>,
+    /// 기기 밖으로 나가지 않는 실행 로케이터 (5초 숙성 후 저장)
+    #[serde(default)]
+    locators: BTreeMap<String, LocalLocator>,
+    /// 앱 해시 → 사용자가 고정한 코스 해시 (CN-51, 서버 전송 격리)
+    #[serde(default)]
+    pinned_courses: BTreeMap<String, BTreeSet<String>>,
 }
 
 fn default_version() -> u32 {
@@ -223,14 +230,302 @@ pub struct NavSyncReport {
     pub error: Option<String>,
 }
 
+/// 시민 UI 에 노출하지 않는 내부·전문 용어 16종 (CN-11 / Calm Compass).
+pub const CITIZEN_FORBIDDEN_TERMS_16: [&str; 16] = [
+    "LatticeDB",
+    "LanceDB",
+    "고위험",
+    "확실",
+    "마스킹",
+    "암막",
+    "스포트라이트",
+    "고스트",
+    "해시",
+    "셀렉터",
+    "로케이터",
+    "에코 챔버",
+    "arm_seq",
+    "lease",
+    "프롬프트",
+    "임베딩",
+];
+
+/// 기기 밖으로 나가지 않는 실행 로케이터 (5초 숙성 후 로컬 저장).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LocalLocator {
+    pub kind: StepKind,
+    pub role: String,
+    pub automation_id: Option<String>,
+    pub selector_template: Option<String>,
+    /// 창 내부 정규화 사각형 [x, y, w, h] (0.0..=1.0)
+    pub norm_rect: Option<[f32; 4]>,
+    #[serde(default)]
+    pub virtualized_hint: bool,
+    #[serde(default)]
+    pub committed_hint: bool,
+}
+
+impl LocalLocator {
+    /// PS-08: 힙 문자열 버퍼를 즉시 0 으로 덮어써 post_abort_unwiped_bytes == 0 을 보장한다.
+    pub fn wipe(&mut self) {
+        wipe_string(&mut self.role);
+        if let Some(ref mut id) = self.automation_id {
+            wipe_string(id);
+        }
+        self.automation_id = None;
+        if let Some(ref mut sel) = self.selector_template {
+            wipe_string(sel);
+        }
+        self.selector_template = None;
+        self.norm_rect = Some([0.0; 4]);
+        self.virtualized_hint = false;
+        self.committed_hint = false;
+    }
+}
+
+#[derive(Debug, Clone)]
+struct StagedLocator {
+    step_id: String,
+    locator: LocalLocator,
+    recorded_at_ms: i64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GroundingState {
+    LiveBound,
+    OffscreenLocatable,
+    UnboundGhostHint,
+}
+
+/// 현재 화면에서 실시간 바인딩된 요소 (FocusProbeWorker / Tier 2 브리지 결과).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LiveForkBinding {
+    pub step_id: String,
+    pub label: String,
+    pub role: String,
+    pub screen_rect: Option<[i32; 4]>,
+    #[serde(default)]
+    pub needs_pre_scroll: bool,
+    #[serde(default)]
+    pub anchor_healed: bool,
+    /// W25: 인접 파괴적 버튼 감지 시 가드 펜스·포인터 잠금
+    #[serde(default)]
+    pub adjacent_destructive: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NavForkChoiceView {
+    pub slot: u8,
+    pub step_id: String,
+    /// CN-11 정제 완료 라벨 (0x 해시 절대 미포함)
+    pub display_label: String,
+    pub origin_badges: Vec<String>,
+    pub tts_preview: String,
+    pub role: String,
+    pub tier: String,
+    pub grounding: GroundingState,
+    pub armable: bool,
+    pub accessible_verified: bool,
+    pub calm_verified: bool,
+    pub faded_recall: bool,
+    pub anchor_healed: bool,
+    pub friction_trap: bool,
+    pub commit_guard: bool,
+    pub adjacent_destructive: bool,
+    pub needs_realize_or_scroll: bool,
+    pub screen_rect: Option<[i32; 4]>,
+    pub accept_window_ms: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ArmLease {
+    pub arm_seq: u64,
+    pub slot: u8,
+    pub step_id: String,
+    pub course: Option<String>,
+    pub course_start_cp: Option<String>,
+    pub surface_sig_hash: u64,
+    pub screen_rect: [i32; 4],
+    pub commit_guard: bool,
+    pub adjacent_destructive: bool,
+    pub armed_at_ms: i64,
+    pub expires_at_ms: i64,
+}
+
+fn contains_hex_hash(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    let mut i = 0;
+    while i + 42 <= bytes.len() {
+        if &bytes[i..i + 2] == b"0x" && bytes[i + 2..i + 42].iter().all(u8::is_ascii_hexdigit) {
+            return true;
+        }
+        i += 1;
+    }
+    false
+}
+
+fn safe_display_label(raw: &str, fallback: &str) -> String {
+    let label = scrub_local_label(raw, fallback);
+    if contains_hex_hash(&label) {
+        fallback.to_string()
+    } else {
+        label
+    }
+}
+
+fn origin_badge(origin: &ChoiceOrigin, tier: Tier) -> String {
+    match origin {
+        ChoiceOrigin::MyPinned => "내 고정 코스".into(),
+        ChoiceOrigin::MyHabit => "내 주행 코스".into(),
+        ChoiceOrigin::PublicBest => match tier {
+            Tier::Premium => "공개 추천 경로".into(),
+            Tier::Unrated => "[주행 기록-판정전] 공개 주행 경로".into(),
+            _ => "공개 주행 경로".into(),
+        },
+        ChoiceOrigin::AccessibleQuotaD => "접근성 검증 경로".into(),
+        ChoiceOrigin::AccessibleFadedRecall => "이전 접근성 기록".into(),
+        ChoiceOrigin::ShortcutUpgrade { .. } => "단축 경로".into(),
+        ChoiceOrigin::ColdStartExplore { .. } => "화면 탐색 후보".into(),
+    }
+}
+
+fn origin_phrase(origin: &ChoiceOrigin, tier: Tier) -> &'static str {
+    match origin {
+        ChoiceOrigin::MyPinned => "내가 고정한 코스입니다.",
+        ChoiceOrigin::MyHabit => "내가 주행한 코스입니다.",
+        ChoiceOrigin::PublicBest => match tier {
+            Tier::Premium => "공개 추천 경로입니다.",
+            Tier::Unrated => "공개 주행 경로입니다.",
+            _ => "공개 주행 경로입니다.",
+        },
+        ChoiceOrigin::AccessibleQuotaD => "접근성 검증 경로입니다.",
+        ChoiceOrigin::AccessibleFadedRecall => "이전에 접근성 검증을 받은 경로입니다.",
+        ChoiceOrigin::ShortcutUpgrade { .. } => "단축 경로입니다.",
+        ChoiceOrigin::ColdStartExplore { .. } => "화면에서 찾은 탐색 후보입니다.",
+    }
+}
+
+fn grounding_phrase(grounding: GroundingState) -> &'static str {
+    match grounding {
+        GroundingState::LiveBound => "현재 화면에서 실행할 수 있습니다.",
+        GroundingState::OffscreenLocatable => "스크롤 이동 후 실행합니다.",
+        GroundingState::UnboundGhostHint => "현재 화면 밖 이동 단계라 자동 실행하지 않습니다.",
+    }
+}
+
+/// 결정론적 TTS 문구 합성 (LLM 자유 생성 금지, CN-11 / Calm Compass).
+fn compose_fork_tts(choice: &ForkChoice, grounding: GroundingState) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    if choice.tier == Tier::Unrated {
+        parts.push("[주행 기록-판정전]".into());
+    }
+    if choice.commit_guard {
+        parts.push("최종 제출 주의.".into());
+    }
+    if choice.friction_trap {
+        parts.push("이전 주행에서 마찰이 기록된 단계입니다.".into());
+    }
+    parts.push(origin_phrase(&choice.primary_origin, choice.tier).into());
+    parts.push(grounding_phrase(grounding).into());
+    parts.join(" ")
+}
+
+/// ForkChoice + 실시간 바인딩/로케이터를 시민 UI DTO 로 변환한다 (3단 그라운딩).
+pub fn fork_choice_view(
+    choice: &ForkChoice,
+    binding: Option<&LiveForkBinding>,
+    locator: Option<&LocalLocator>,
+    _calm_compass: bool,
+    accept_window_ms: u32,
+) -> NavForkChoiceView {
+    let step_id = checkpoint_id(&choice.step).unwrap_or_default();
+    let (grounding, display_label, role, screen_rect, needs_pre_scroll, anchor_healed, adjacent_destructive) = match binding {
+        Some(b) => (
+            GroundingState::LiveBound,
+            safe_display_label(&b.label, "현재 화면 요소"),
+            b.role.clone(),
+            b.screen_rect,
+            b.needs_pre_scroll,
+            b.anchor_healed,
+            b.adjacent_destructive,
+        ),
+        None => match locator {
+            Some(loc) => {
+                let base = safe_display_label(&loc.role, "스크롤 아래 다음 단계 요소");
+                (
+                    GroundingState::OffscreenLocatable,
+                    format!("{base} (스크롤 이동 포함)"),
+                    loc.role.clone(),
+                    None,
+                    true,
+                    false,
+                    false,
+                )
+            }
+            None => (
+                GroundingState::UnboundGhostHint,
+                "현재 화면 밖 이동 단계".to_string(),
+                String::new(),
+                None,
+                false,
+                false,
+                false,
+            ),
+        },
+    };
+    let accessible_verified = choice.interaction_traits & PROTECTED_ACCESSIBLE_TRAITS == PROTECTED_ACCESSIBLE_TRAITS;
+    let calm_verified = choice.interaction_traits & TRAIT_LOW_DENSITY_CALM != 0;
+    let faded_recall = choice
+        .merged_origins
+        .iter()
+        .any(|o| matches!(o, ChoiceOrigin::AccessibleFadedRecall));
+    let mut origin_badges: Vec<String> = Vec::new();
+    for origin in &choice.merged_origins {
+        let badge = origin_badge(origin, choice.tier);
+        if !origin_badges.contains(&badge) {
+            origin_badges.push(badge);
+        }
+    }
+    if origin_badges.is_empty() {
+        origin_badges.push(origin_badge(&choice.primary_origin, choice.tier));
+    }
+    NavForkChoiceView {
+        slot: choice.slot,
+        step_id,
+        display_label,
+        origin_badges,
+        tts_preview: compose_fork_tts(choice, grounding),
+        role,
+        tier: tier_name(choice.tier).into(),
+        grounding,
+        armable: grounding != GroundingState::UnboundGhostHint,
+        accessible_verified,
+        calm_verified,
+        faded_recall,
+        anchor_healed,
+        friction_trap: choice.friction_trap,
+        commit_guard: choice.commit_guard,
+        adjacent_destructive,
+        needs_realize_or_scroll: needs_pre_scroll,
+        screen_rect,
+        accept_window_ms,
+    }
+}
+
 pub struct NavTrialStore {
     path: PathBuf,
     persisted: NavTrialPersisted,
     active: BTreeMap<String, ActiveTrace>,
     public_cache: BTreeMap<String, PublicCacheEntry>,
     staged_labels: VecDeque<StagedLabel>,
+    staged_locators: VecDeque<StagedLocator>,
     recent_finished: VecDeque<RecentFinishedRun>,
     last_sync_error: Option<String>,
+    fork_choices: Vec<ForkChoice>,
+    fork_views: Vec<NavForkChoiceView>,
+    arm_lease: Option<ArmLease>,
+    arm_seq: u64,
 }
 
 fn tier_name(t: Tier) -> &'static str {
@@ -277,8 +572,13 @@ impl NavTrialStore {
             active: BTreeMap::new(),
             public_cache: BTreeMap::new(),
             staged_labels: VecDeque::new(),
+            staged_locators: VecDeque::new(),
             recent_finished: VecDeque::new(),
             last_sync_error: None,
+            fork_choices: Vec::new(),
+            fork_views: Vec::new(),
+            arm_lease: None,
+            arm_seq: 0,
         }
     }
 
@@ -295,6 +595,208 @@ impl NavTrialStore {
             }
         }
         promoted
+    }
+
+    /// 새 로케이터를 5초 숙성 큐에 넣는다 (즉시 디스크 기록 금지, PS-08).
+    pub fn stage_locator(&mut self, step_id: String, locator: LocalLocator, now_ms: i64) {
+        let mut kept = VecDeque::with_capacity(self.staged_locators.len() + 1);
+        while let Some(mut old) = self.staged_locators.pop_front() {
+            if old.step_id == step_id {
+                old.locator.wipe();
+            } else {
+                kept.push_back(old);
+            }
+        }
+        kept.push_back(StagedLocator {
+            step_id,
+            locator,
+            recorded_at_ms: now_ms,
+        });
+        self.staged_locators = kept;
+    }
+
+    /// 5초가 지난 로케이터를 로컬 영속 저장소로 승격한다.
+    pub fn promote_matured_locators(&mut self, now_ms: i64) -> usize {
+        let mut promoted = 0;
+        while let Some(front) = self.staged_locators.front() {
+            if now_ms - front.recorded_at_ms < LABEL_MATURE_MS {
+                break;
+            }
+            if let Some(item) = self.staged_locators.pop_front() {
+                self.persisted.locators.insert(item.step_id, item.locator);
+                promoted += 1;
+            }
+        }
+        promoted
+    }
+
+    pub fn locator(&self, step_id: &str) -> Option<&LocalLocator> {
+        self.persisted.locators.get(step_id)
+    }
+
+    /// PS-08: 최근 window_ms 동안 숙성 중이던 로케이터를 힙에서 즉시 제로화한다.
+    pub fn purge_staged_locators(&mut self, now_ms: i64, window_ms: i64) -> bool {
+        let cutoff = now_ms.saturating_sub(window_ms.max(0));
+        let mut kept = VecDeque::with_capacity(self.staged_locators.len());
+        let mut changed = false;
+        while let Some(mut item) = self.staged_locators.pop_front() {
+            if item.recorded_at_ms >= cutoff {
+                item.locator.wipe();
+                changed = true;
+            } else {
+                kept.push_back(item);
+            }
+        }
+        self.staged_locators = kept;
+        changed
+    }
+
+    pub fn set_fork_choices(&mut self, choices: Vec<ForkChoice>) {
+        self.fork_choices = choices;
+    }
+
+    pub fn fork_choices(&self) -> &[ForkChoice] {
+        &self.fork_choices
+    }
+
+    /// 현재 활성 주행(또는 콜드스타트)에서 객관식 갈림길을 계산한다.
+    pub fn fork_choices_for(&self, cc_raw: &str, now_ms: i64, hints: &ForkHints<'_>) -> Option<Vec<ForkChoice>> {
+        let cc = canonical_cc_key(cc_raw)?;
+        let app = app_hash(&cc)?;
+        let trace = self.active.get(&app);
+        let empty: [Checkpoint; 0] = [];
+        let (progress, opts, committed) = match trace {
+            Some(t) => (
+                t.checkpoints.as_slice(),
+                ReduceOptions {
+                    frozen_spans: &t.frozen_spans,
+                    ..ReduceOptions::default()
+                },
+                t.checkpoints
+                    .iter()
+                    .filter(|c| c.committed)
+                    .map(|c| StepRef {
+                        kind: c.kind,
+                        hash: c.hash.clone(),
+                        gesture: c.gesture,
+                    })
+                    .collect::<Vec<_>>(),
+            ),
+            None => (&empty[..], ReduceOptions::default(), Vec::new()),
+        };
+        let effective_hints = ForkHints {
+            commit_guards: &committed,
+            ..*hints
+        };
+        self.persisted.collection.guide_live_choices(
+            &app,
+            progress,
+            self.public_for_app(&app),
+            now_ms,
+            &opts,
+            &effective_hints,
+        )
+    }
+
+    pub fn set_fork_views(&mut self, views: Vec<NavForkChoiceView>) {
+        self.fork_views = views;
+    }
+
+    pub fn fork_views(&self) -> &[NavForkChoiceView] {
+        &self.fork_views
+    }
+
+    /// ForkChoice + 바인딩을 시민 UI DTO 로 변환한다 (3단 그라운딩, CN-11).
+    pub fn fork_choice_views(
+        &self,
+        choices: &[ForkChoice],
+        bindings: &BTreeMap<String, LiveForkBinding>,
+        calm_compass: bool,
+        accept_window_ms: u32,
+    ) -> Vec<NavForkChoiceView> {
+        choices
+            .iter()
+            .map(|choice| {
+                let step_id = checkpoint_id(&choice.step).unwrap_or_default();
+                fork_choice_view(
+                    choice,
+                    bindings.get(&step_id),
+                    self.persisted.locators.get(&step_id),
+                    calm_compass,
+                    accept_window_ms,
+                )
+            })
+            .collect()
+    }
+
+    /// 1차 Armed: 단일 ArmLease 를 발급한다.
+    pub fn arm_choice(
+        &mut self,
+        slot: u8,
+        surface_sig_hash: u64,
+        screen_rect: [i32; 4],
+        adjacent_destructive: bool,
+        now_ms: i64,
+        ttl_ms: i64,
+    ) -> Result<ArmLease, AppError> {
+        let choice = self
+            .fork_choices
+            .iter()
+            .find(|c| c.slot == slot)
+            .cloned()
+            .ok_or_else(|| AppError::InvalidInput("invalid_slot".into()))?;
+        self.arm_seq = self.arm_seq.wrapping_add(1);
+        let lease = ArmLease {
+            arm_seq: self.arm_seq,
+            slot,
+            step_id: checkpoint_id(&choice.step).unwrap_or_default(),
+            course: choice.course,
+            course_start_cp: choice.course_start_cp,
+            surface_sig_hash,
+            screen_rect,
+            commit_guard: choice.commit_guard,
+            adjacent_destructive,
+            armed_at_ms: now_ms,
+            expires_at_ms: now_ms.saturating_add(ttl_ms.max(0)),
+        };
+        self.arm_lease = Some(lease.clone());
+        Ok(lease)
+    }
+
+    pub fn active_arm(&self) -> Option<&ArmLease> {
+        self.arm_lease.as_ref()
+    }
+
+    pub fn cancel_arm(&mut self) -> bool {
+        self.arm_lease.take().is_some()
+    }
+
+    /// 클릭 통과 직접 클릭 귀속: 활성 Lease 의 step_id 와 일치하면 동일하게 소비한다 (D-03 에코 챔버 차단).
+    /// 호출부는 이 Lease 를 UniversalChoiceBook::observe_pick_with_coaching(..., coach_lit=true) 로 기록한다.
+    pub fn take_arm_for_pass_through(&mut self, step_id: &str, now_ms: i64) -> Option<ArmLease> {
+        let lease = self.arm_lease.as_ref()?;
+        if lease.step_id == step_id && now_ms <= lease.expires_at_ms {
+            self.arm_lease.take()
+        } else {
+            None
+        }
+    }
+
+    /// 2차 Executed: arm_seq 와 만료를 검증하고 Lease 를 소비한다.
+    pub fn take_arm_for_execute(&mut self, arm_seq: u64, now_ms: i64) -> Result<ArmLease, AppError> {
+        let lease = self
+            .arm_lease
+            .clone()
+            .ok_or_else(|| AppError::InvalidInput("stale_arm_lease".into()))?;
+        if lease.arm_seq != arm_seq {
+            return Err(AppError::InvalidInput("stale_arm_lease".into()));
+        }
+        if now_ms > lease.expires_at_ms {
+            self.arm_lease = None;
+            return Err(AppError::InvalidInput("stale_arm_lease".into()));
+        }
+        self.arm_lease = None;
+        Ok(lease)
     }
 
     fn promote_labels_for_trace(&mut self, trace: &ActiveTrace) {
@@ -495,6 +997,7 @@ impl NavTrialStore {
         };
         let step_id = checkpoint_id(&step_ref)?;
         let promoted = self.promote_matured_labels(now_ms);
+        let promoted_locators = self.promote_matured_locators(now_ms);
         let fallback_label = format!("{} · {}", kind.name(), &step_id[..8.min(step_id.len())]);
         let label = if detect_seed_phrase_span(local_label).is_some() {
             fallback_label
@@ -554,7 +1057,7 @@ impl NavTrialStore {
         }
 
         let count = trace.checkpoints.len();
-        if auto_finished_course.is_some() || promoted > 0 {
+        if auto_finished_course.is_some() || promoted > 0 || promoted_locators > 0 {
             let _ = self.save();
         }
         Some(NavActionOutcome {
@@ -672,6 +1175,9 @@ impl NavTrialStore {
             }
         }
         self.staged_labels = kept_labels;
+        if self.purge_staged_locators(now_ms, window_ms) {
+            changed = true;
+        }
 
         let mut emptied = Vec::new();
         for (app, trace) in &mut self.active {
@@ -751,8 +1257,15 @@ impl NavTrialStore {
             .ok_or_else(|| AppError::InvalidInput("cc is required".into()))?;
         let app = app_hash(&cc)
             .ok_or_else(|| AppError::InvalidInput("cannot hash app cc".into()))?;
-        let ok = self.persisted.collection.pin_course(&app, course.trim(), pinned);
+        let course = course.trim();
+        let ok = self.persisted.collection.pin_course(&app, course, pinned);
         if ok {
+            let set = self.persisted.pinned_courses.entry(app).or_default();
+            if pinned {
+                set.insert(course.to_string());
+            } else {
+                set.remove(course);
+            }
             self.save()?;
         }
         Ok(ok)
@@ -1122,6 +1635,7 @@ mod tests {
         SearchRequest, SearchResponse, Session, StatusResponse,
     };
     use async_trait::async_trait;
+    use premium_discount_nav::UniversalChoiceBook;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, Mutex};
 
@@ -1320,5 +1834,274 @@ mod tests {
         assert_eq!(allowed.uploaded, 1);
         assert_eq!(allowed.remaining_pending, 0);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    fn sample_choice(slot: u8, tier: Tier, origin: ChoiceOrigin) -> ForkChoice {
+        ForkChoice {
+            slot,
+            step: StepRef {
+                kind: StepKind::Element,
+                hash: format!("0x{:040x}", slot as usize + 0xabc),
+                gesture: None,
+            },
+            course: Some(format!("0x{:040x}", slot as usize + 0xdef)),
+            course_start_cp: Some(format!("0x{:040x}", slot as usize + 0x123)),
+            tier,
+            primary_origin: origin.clone(),
+            merged_origins: vec![origin],
+            interaction_traits: PROTECTED_ACCESSIBLE_TRAITS | TRAIT_LOW_DENSITY_CALM,
+            friction_trap: false,
+            commit_guard: false,
+        }
+    }
+
+    #[test]
+    fn fork_copy_is_safe_across_168_combinations() {
+        let tiers = [Tier::Premium, Tier::Neutral, Tier::Discount, Tier::Unrated];
+        let origins = [
+            ChoiceOrigin::MyPinned,
+            ChoiceOrigin::MyHabit,
+            ChoiceOrigin::PublicBest,
+            ChoiceOrigin::AccessibleQuotaD,
+            ChoiceOrigin::AccessibleFadedRecall,
+            ChoiceOrigin::ShortcutUpgrade { saved_ms: 4_500 },
+            ChoiceOrigin::ColdStartExplore { bank_page: 0 },
+        ];
+        let locator = LocalLocator {
+            kind: StepKind::Element,
+            role: "결제 버튼".into(),
+            automation_id: Some("pay".into()),
+            selector_template: Some("button#pay".into()),
+            norm_rect: Some([0.1, 0.2, 0.3, 0.4]),
+            virtualized_hint: false,
+            committed_hint: false,
+        };
+        let mut checked = 0;
+        for tier in tiers {
+            for origin in &origins {
+                for grounding in 0..3 {
+                    for calm in [false, true] {
+                        let mut choice = sample_choice(1, tier, origin.clone());
+                        choice.commit_guard = true;
+                        choice.friction_trap = true;
+                        let binding = LiveForkBinding {
+                            step_id: checkpoint_id(&choice.step).unwrap(),
+                            label: "결제 계속".into(),
+                            role: "button".into(),
+                            screen_rect: Some([1, 2, 3, 4]),
+                            needs_pre_scroll: false,
+                            anchor_healed: false,
+                            adjacent_destructive: false,
+                        };
+                        let view = match grounding {
+                            0 => fork_choice_view(&choice, Some(&binding), None, calm, 35_000),
+                            1 => fork_choice_view(&choice, None, Some(&locator), calm, 35_000),
+                            _ => fork_choice_view(&choice, None, None, calm, 35_000),
+                        };
+                        let all_text = format!("{} {}", view.tts_preview, view.origin_badges.join(" "));
+                        assert!(!contains_hex_hash(&all_text), "{all_text}");
+                        assert!(!all_text.contains("0x"), "{all_text}");
+                        for term in CITIZEN_FORBIDDEN_TERMS_16 {
+                            assert!(
+                                !all_text.to_lowercase().contains(&term.to_lowercase()),
+                                "금지어 {term}: {all_text}"
+                            );
+                        }
+                        assert!(!all_text.contains("빠름") && !all_text.contains("느림"), "{all_text}");
+                        if tier == Tier::Unrated {
+                            assert!(view.tts_preview.contains("[주행 기록-판정전]"), "{}", view.tts_preview);
+                            assert!(!all_text.contains("추천"), "{all_text}");
+                        }
+                        if grounding == 2 {
+                            assert!(!view.armable);
+                            assert_eq!(view.grounding, GroundingState::UnboundGhostHint);
+                            assert_eq!(view.display_label, "현재 화면 밖 이동 단계");
+                        } else {
+                            assert!(view.armable);
+                        }
+                        if grounding == 1 {
+                            assert_eq!(view.grounding, GroundingState::OffscreenLocatable);
+                            assert!(view.needs_realize_or_scroll);
+                        }
+                        assert!(view.accessible_verified);
+                        assert!(view.calm_verified);
+                        assert_eq!(view.accept_window_ms, 35_000);
+                        checked += 1;
+                    }
+                }
+            }
+        }
+        assert_eq!(checked, 4 * 7 * 3 * 2);
+    }
+
+    #[test]
+    fn locator_matures_after_five_seconds_and_wipe_clears_buffers() {
+        let path = temp_store_path("locator-mature");
+        let mut store = NavTrialStore::open(&path);
+        let locator = LocalLocator {
+            kind: StepKind::Element,
+            role: "secret".into(),
+            automation_id: Some("auto-secret".into()),
+            selector_template: Some("div#secret".into()),
+            norm_rect: Some([0.1, 0.2, 0.3, 0.4]),
+            virtualized_hint: true,
+            committed_hint: true,
+        };
+        store.stage_locator("0xstep".into(), locator, 10_000);
+        assert!(store.locator("0xstep").is_none());
+        assert_eq!(store.promote_matured_locators(14_999), 0);
+        assert_eq!(store.promote_matured_locators(15_000), 1);
+        assert!(store.locator("0xstep").is_some());
+
+        let mut wiped = LocalLocator {
+            kind: StepKind::Element,
+            role: "secret".into(),
+            automation_id: Some("auto-secret".into()),
+            selector_template: Some("div#secret".into()),
+            norm_rect: Some([0.1, 0.2, 0.3, 0.4]),
+            virtualized_hint: true,
+            committed_hint: true,
+        };
+        wiped.wipe();
+        assert!(wiped.role.is_empty());
+        assert!(wiped.automation_id.is_none());
+        assert!(wiped.selector_template.is_none());
+        assert_eq!(wiped.norm_rect, Some([0.0; 4]));
+        assert!(!wiped.virtualized_hint && !wiped.committed_hint);
+
+        store.stage_locator("0xrecent".into(), wiped, 20_000);
+        assert!(store.purge_staged_locators(20_500, 5_000));
+        assert_eq!(store.promote_matured_locators(30_000), 0, "파기된 로케이터는 승격되지 않는다");
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn arm_lease_lifecycle_validates_seq_expiry_and_commit_guard() {
+        let path = temp_store_path("arm-lease");
+        let mut store = NavTrialStore::open(&path);
+        let mut choice = sample_choice(1, Tier::Premium, ChoiceOrigin::PublicBest);
+        choice.commit_guard = true;
+        store.set_fork_choices(vec![choice]);
+        let lease = store.arm_choice(1, 7, [1, 2, 3, 4], true, 1_000, 500).unwrap();
+        assert_eq!(lease.arm_seq, 1);
+        assert_eq!(lease.expires_at_ms, 1_500);
+        assert!(lease.commit_guard && lease.adjacent_destructive);
+        assert!(store.arm_choice(9, 7, [0; 4], false, 1_000, 500).is_err());
+        assert!(store.take_arm_for_execute(999, 1_100).is_err());
+        let taken = store.take_arm_for_execute(1, 1_100).unwrap();
+        assert_eq!(taken.step_id, lease.step_id);
+        assert!(store.active_arm().is_none());
+        assert!(store.take_arm_for_execute(1, 1_100).is_err());
+
+        let lease = store.arm_choice(1, 7, [0; 4], false, 2_000, 100).unwrap();
+        assert!(store.take_arm_for_execute(lease.arm_seq, 2_101).is_err(), "만료된 Lease 거부");
+        assert!(store.active_arm().is_none());
+
+        store.arm_choice(1, 7, [0; 4], false, 3_000, 1_000).unwrap();
+        assert!(store.cancel_arm());
+        assert!(!store.cancel_arm());
+
+        // 클릭 통과 직접 클릭도 같은 Lease 로 소비한다 (coach_lit=true 귀속용)
+        let lease = store.arm_choice(1, 7, [0; 4], false, 4_000, 1_000).unwrap();
+        assert!(store.take_arm_for_pass_through("0xother", 4_100).is_none());
+        let direct = store.take_arm_for_pass_through(&lease.step_id, 4_100).unwrap();
+        assert_eq!(direct.arm_seq, lease.arm_seq);
+        assert!(store.active_arm().is_none());
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn pass_through_execution_is_recorded_only_in_the_coaching_pool() {
+        let path = temp_store_path("coach-pool");
+        let mut store = NavTrialStore::open(&path);
+        let mut choice = sample_choice(1, Tier::Premium, ChoiceOrigin::PublicBest);
+        choice.commit_guard = false;
+        store.set_fork_choices(vec![choice]);
+        let lease = store.arm_choice(1, 1, [0; 4], false, 1_000, 1_000).unwrap();
+        let direct = store.take_arm_for_pass_through(&lease.step_id, 1_100).unwrap();
+        let mut book = UniversalChoiceBook::default();
+        let visible = [direct.step_id.as_str(), "0xother"];
+        assert!(book.observe_pick_with_coaching(&direct.step_id, &visible, false, true));
+        assert!(book.entries.is_empty(), "자발적 탐색 풀은 오염되지 않는다");
+        assert!(book.coach_entries.contains_key(&direct.step_id));
+        assert!((book.effective_credit(true) - 0.35).abs() < 1e-9);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn fork_views_bind_live_locator_and_unbound_ghost_hint() {
+        let path = temp_store_path("fork-views");
+        let mut store = NavTrialStore::open(&path);
+        let live_choice = sample_choice(1, Tier::Premium, ChoiceOrigin::PublicBest);
+        let off_choice = sample_choice(2, Tier::Neutral, ChoiceOrigin::MyHabit);
+        let ghost_choice = sample_choice(3, Tier::Unrated, ChoiceOrigin::PublicBest);
+        let live_id = checkpoint_id(&live_choice.step).unwrap();
+        let off_id = checkpoint_id(&off_choice.step).unwrap();
+        let locator = LocalLocator {
+            kind: StepKind::Element,
+            role: "스크롤 아래 버튼".into(),
+            automation_id: None,
+            selector_template: None,
+            norm_rect: None,
+            virtualized_hint: false,
+            committed_hint: false,
+        };
+        store.persisted.locators.insert(off_id.clone(), locator);
+        let mut bindings = BTreeMap::new();
+        bindings.insert(
+            live_id,
+            LiveForkBinding {
+                step_id: checkpoint_id(&live_choice.step).unwrap(),
+                label: "지금 실행".into(),
+                role: "button".into(),
+                screen_rect: Some([10, 20, 30, 40]),
+                needs_pre_scroll: false,
+                anchor_healed: true,
+                adjacent_destructive: true,
+            },
+        );
+        let views = store.fork_choice_views(&[live_choice, off_choice, ghost_choice], &bindings, true, 35_000);
+        assert_eq!(views[0].grounding, GroundingState::LiveBound);
+        assert_eq!(views[0].display_label, "지금 실행");
+        assert!(views[0].anchor_healed);
+        assert!(views[0].adjacent_destructive);
+        assert_eq!(views[0].screen_rect, Some([10, 20, 30, 40]));
+        assert_eq!(views[1].grounding, GroundingState::OffscreenLocatable);
+        assert!(views[1].display_label.contains("스크롤 이동 포함"));
+        assert_eq!(views[2].grounding, GroundingState::UnboundGhostHint);
+        assert!(!views[2].armable);
+        assert!(!views[2].display_label.contains("0x"));
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn persisted_locators_and_pins_are_backward_compatible() {
+        let mut persisted = NavTrialPersisted::default();
+        persisted.locators.insert(
+            "0xstep".into(),
+            LocalLocator {
+                kind: StepKind::Element,
+                role: "r".into(),
+                automation_id: None,
+                selector_template: None,
+                norm_rect: None,
+                virtualized_hint: false,
+                committed_hint: false,
+            },
+        );
+        persisted
+            .pinned_courses
+            .entry("0xapp".into())
+            .or_default()
+            .insert("0xcourse".into());
+        let json = serde_json::to_string(&persisted).unwrap();
+        let back: NavTrialPersisted = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.locators, persisted.locators);
+        assert_eq!(back.pinned_courses, persisted.pinned_courses);
+
+        // 예전 파일에는 두 필드가 없다 → 기본값으로 즉시 로드
+        let legacy: NavTrialPersisted = serde_json::from_str("{}").unwrap();
+        assert!(legacy.locators.is_empty());
+        assert!(legacy.pinned_courses.is_empty());
     }
 }
