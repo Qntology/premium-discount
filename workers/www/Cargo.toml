@@ -17,6 +17,10 @@ premium-discount-identity.workspace = true
 premium-discount-verdict.workspace = true
 # 4-쿼터 포트폴리오 (GET /nav/trials v2): 앱과 같은 규칙 (Quota C 에 대체 · discount 코스 없음)
 premium-discount-nav.workspace = true
+# 선택적 supersedes 증빙 원문: bcc 정규화 주소 대조와 배타 조건(ConditionDisjointGuard) 검증
+premium-discount-relay.workspace = true
+premium-discount-schema.workspace = true
+premium-discount-nms.workspace = true
 indexmap.workspace = true
 url.workspace = true
 hmac.workspace = true

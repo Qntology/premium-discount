@@ -131,6 +131,11 @@ pub struct WebEvent {
     pub rage: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dwell_ms: Option<u32>,
+    /// WS-4: 다음 화면(페이지 진입 사건)의 가독 접근성 노드 수. 0 이면 통이미지 등으로 보고
+    /// 깨끗한 즉시 복귀를 출발 선택지의 FrictionTrap 이 아닌 InaccessibleMediaGap 으로 분리한다.
+    /// 글자·노드 내용은 담지 않고 개수만 담는다 (AC-03).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_a11y_node_count: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub flips: Option<u32>,
     /// change: 칸의 종류 (`select` · `checkbox` · `radio` · `text` …)
@@ -290,6 +295,7 @@ impl WebEvent {
             related: Vec::new(),
             rage: false,
             dwell_ms: None,
+            target_a11y_node_count: None,
             flips: None,
             field: None,
             dirty: None,

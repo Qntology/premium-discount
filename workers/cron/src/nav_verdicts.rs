@@ -7,9 +7,16 @@
 
 use premium_discount_verdict::{
     effective_half_life_ms, judge_in, AdaptiveHalfLifeCfg, Baselines, Context, Level, Math, Params, Prev, TrackParams, Verdict, IMPLICIT, NAV, RECIPE_V2,
+    RECIPE_V3,
 };
+#[cfg(test)]
+use premium_discount_verdict::{evidence, Obs};
 
+/// 관측을 받는 쪽이 쓰는 규칙 태그 (`nav_counts.recipe`). 기기 · www 가 이 값으로 등록한다
 pub const NAV_RECIPE: &str = RECIPE_V2;
+/// 판정을 쓰는 규칙 태그 (`nav_verdicts.recipe`). v2 와 관측 형식이 같고 순위 기준선만 자기 제외로 달라진다
+/// (contracts/gen_verdict_v3.py): 같은 버킷을 v3 으로 판정하면 소표본 스코프의 순위가 바로잡힌다
+pub const NAV_JUDGE_RECIPE: &str = RECIPE_V3;
 pub const DAY_MS: f64 = 86_400_000.0;
 pub const NAV_BUCKET_LOOKBACK_DAYS: i64 = 90;
 pub const NAV_DRIFT_TRIGGER_Z: f64 = 1.5;
@@ -17,12 +24,59 @@ pub const NAV_DRIFT_GAMMA: f64 = 1.2;
 pub const NAV_MIN_HALF_LIFE_MS: f64 = 2.0 * DAY_MS;
 pub const BATCH_RECEIPT_TTL_MS: f64 = DAY_MS;
 
+/// `nav_counts.intra_*` 를 누적한 기준 반감기 (PD-Verdict v2 의 nav 트랙 = web = 14일). 스윕이 이 값과 같은
+/// 반감기로 감쇠할 때만 일내 보정이 개별 관측 전개와 정확히 일치한다 (TS `NAV_INTRA_HALF_LIFE_MS` 와 같다).
+pub const NAV_INTRA_HALF_LIFE_MS: f64 = 14.0 * DAY_MS;
+
 /// 일별 집계 버킷 하나 (`nav_counts` 의 같은 날짜 +1 / -1 합).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+///
+/// `intra_up` · `intra_down` 은 쓰기 순간에 누적한 일내 보정 계수 `sum credit · 2^((t − day_start) / H)`
+/// (기준 반감기 `NAV_INTRA_HALF_LIFE_MS`)이다. 0 이면 보정 이전의 행이라 정오 양자화를 쓴다.
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct DailyBucket {
     pub day: i64,
     pub up: u32,
     pub down: u32,
+    /// 일내 보정 계수가 대표하는 관측 수. `up + down` 과 같을 때만 intra_* 를 쓴다.
+    pub intra_n: u32,
+    pub intra_up: f64,
+    pub intra_down: f64,
+}
+
+impl DailyBucket {
+    /// 일내 보정이 없는 (옛 형식) 버킷.
+    pub fn counts(day: i64, up: u32, down: u32) -> Self {
+        Self {
+            day,
+            up,
+            down,
+            intra_n: 0,
+            intra_up: 0.0,
+            intra_down: 0.0,
+        }
+    }
+
+    /// ``at_ms`` 순간의 관측 하나를 담는다 (계수는 `workers/cron/src/navtrials.ts` 의 `intraFactor` 와 같은 식).
+    pub fn with_obs(day: i64, up: u32, down: u32, obs: &[(bool, i64)], math: &Math) -> Self {
+        let mut b = Self {
+            day,
+            up,
+            down,
+            intra_n: up.saturating_add(down),
+            intra_up: 0.0,
+            intra_down: 0.0,
+        };
+        for &(is_up, at_ms) in obs {
+            let offset = ((at_ms - day * DAY_MS as i64) as f64).clamp(0.0, DAY_MS);
+            let f = (math.pow)(2.0, offset / NAV_INTRA_HALF_LIFE_MS);
+            if is_up {
+                b.intra_up += f;
+            } else {
+                b.intra_down += f;
+            }
+        }
+        b
+    }
 }
 
 /// 스윕의 반감기 매개변수 ([`effective_half_life_ms`]): `|drift_z| ≥ 1.5` 이면 `H / (1 + 1.2 (|z| − 1.5))`, 하한 2일.
@@ -84,6 +138,9 @@ pub fn compressed_nav_evidence(
     let mut num = 0.0f64;
     let mut up_total = 0u32;
     let mut down_total = 0u32;
+    // 일내 보정은 기준 반감기로 감쇠할 때만 정확하다 (계수 자체가 그 반감기로 누적됐다). 드리프트로 압축된
+    // 스윕은 보정 계수를 재계산할 수 없어 옛 정오 양자화를 쓴다.
+    let intra_exact = (half_life_ms - NAV_INTRA_HALF_LIFE_MS).abs() <= f64::EPSILON * half_life_ms.max(1.0);
     for b in buckets {
         if b.day < min_day {
             continue;
@@ -95,12 +152,26 @@ pub fn compressed_nav_evidence(
         }
         up_total = up_total.saturating_add(n_up);
         down_total = down_total.saturating_add(n_down);
-        let day_noon_ms = (b.day as f64) * DAY_MS + DAY_MS * 0.5;
-        let age_ms = (now_ms as f64 - day_noon_ms).max(0.0);
-        let decay = (math.pow)(2.0, -age_ms / half_life_ms);
-        let w = weight * decay;
-        e += f64::from(n_up + n_down) * w;
-        num += (f64::from(n_up) - f64::from(n_down)) * w;
+        let (mass, signed) = if intra_exact
+            && b.intra_n == n_up.saturating_add(n_down)
+            && (b.intra_up > 0.0 || b.intra_down > 0.0)
+        {
+            let day_start = (b.day as f64) * DAY_MS;
+            let decay = (math.pow)(2.0, -((now_ms as f64 - day_start).max(0.0)) / half_life_ms);
+            (
+                decay * (b.intra_up + b.intra_down),
+                decay * (b.intra_up - b.intra_down),
+            )
+        } else {
+            let day_noon_ms = (b.day as f64) * DAY_MS + DAY_MS * 0.5;
+            let decay = (math.pow)(2.0, -((now_ms as f64 - day_noon_ms).max(0.0)) / half_life_ms);
+            (
+                f64::from(n_up + n_down) * decay,
+                (f64::from(n_up) - f64::from(n_down)) * decay,
+            )
+        };
+        e += weight * mass;
+        num += weight * signed;
     }
     let v = if e > 0.0 { num / (e + k) } else { 0.0 };
     (e, v, up_total, down_total)
@@ -138,8 +209,8 @@ pub fn judge_nav_buckets(
     use_drift_half_life: bool,
     math: &Math,
 ) -> (Verdict, u32, u32, f64) {
-    let params = Params::v2();
-    let track: &TrackParams = params.track(NAV).expect("pd-verdict/2 has nav track");
+    let params = Params::v3();
+    let track: &TrackParams = params.track(NAV).expect("pd-verdict/3 has nav track");
     let drift_z = if use_drift_half_life { daily_bucket_drift_z(buckets) } else { 0.0 };
     let h_eff = if use_drift_half_life {
         adaptive_nav_half_life_ms(track.half_life_ms, drift_z)
@@ -155,8 +226,24 @@ pub fn judge_nav_buckets(
         duel: None,
         superseded,
     };
-    let verdict = judge_in(math, e, v, &cx, &params);
+    let verdict = judge_nav_row(math, e, v, &cx, &params);
     (verdict, up, down, h_eff)
+}
+
+/// P0-3: 기준선 SQL 은 `evidence >= min_evidence` 행만 포함한다. 그 미만 행은 자기 값이 풀에 없으므로
+/// v3 자기 차감을 적용하지 않는다 (이중 차감으로 level/rank 가 왜곡되는 것을 막는다).
+pub fn judge_nav_row(
+    math: &Math,
+    evidence: f64,
+    value: f64,
+    cx: &Context<'_>,
+    params: &Params,
+) -> Verdict {
+    let mut row_params = params.clone();
+    if evidence < params.min_evidence {
+        row_params.self_exclusive = false;
+    }
+    judge_in(math, evidence, value, cx, &row_params)
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -179,12 +266,12 @@ pub mod wasm {
     const SQL_NAV_DIRTY: &str = "SELECT \"hash\", \"kind\", \"app\", \"scope_to\", \"at\" FROM nav_verdict_dirty ORDER BY \"at\" LIMIT ?1";
     const SQL_NAV_SWEEP: &str = "SELECT \"hash\", \"kind\", \"app\", \"scope_to\" FROM nav_verdicts ORDER BY \"updated_at\" LIMIT ?1";
     const SQL_NAV_CLEAR_MARK: &str = "DELETE FROM nav_verdict_dirty WHERE \"hash\" = ?1 AND \"at\" <= ?2";
-    const SQL_NAV_BUCKETS: &str = "SELECT \"day\", \"type\", SUM(\"n\") AS \"n\" FROM nav_counts WHERE \"recipe\" = ?1 AND \"hash\" = ?2 AND \"day\" >= ?3 GROUP BY \"day\", \"type\"";
+    const SQL_NAV_BUCKETS: &str = "SELECT \"day\", \"type\", SUM(\"n\") AS \"n\", SUM(\"intra_n\") AS \"intra_n\", SUM(\"intra_up\") AS \"intra_up\", SUM(\"intra_down\") AS \"intra_down\" FROM nav_counts WHERE \"recipe\" = ?1 AND \"hash\" = ?2 AND \"day\" >= ?3 GROUP BY \"day\", \"type\"";
     const SQL_NAV_UPSERT: &str = "INSERT INTO nav_verdicts (\"hash\", \"kind\", \"app\", \"scope_to\", \"evidence\", \"value\", \"up\", \"down\", \"level\", \"rank\", \"tier\", \"grade\", \"tier_since\", \"reasons\", \"recipe\", \"superseded\", \"updated_at\", \"judged_at\")\n\t\t VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, NULL, NULL, 'unrated', NULL, ?9, '[]', ?10, 0, ?9, ?9)\n\t\t ON CONFLICT (\"hash\") DO UPDATE SET \"evidence\" = excluded.\"evidence\", \"value\" = excluded.\"value\", \"up\" = excluded.\"up\", \"down\" = excluded.\"down\", \"scope_to\" = COALESCE(excluded.\"scope_to\", nav_verdicts.\"scope_to\"), \"updated_at\" = excluded.\"updated_at\"";
     const SQL_NAV_VALS_SECONDARY: &str = "SELECT \"value\" FROM nav_verdicts WHERE \"kind\" = ?1 AND \"app\" = ?2 AND \"scope_to\" = ?3 AND \"evidence\" >= ?4";
     const SQL_NAV_VALS_PRIMARY: &str = "SELECT \"value\" FROM nav_verdicts WHERE \"kind\" = ?1 AND \"app\" = ?2 AND \"evidence\" >= ?3";
     const SQL_NAV_VALS_GLOBAL: &str = "SELECT \"value\" FROM nav_verdicts WHERE \"kind\" = ?1 AND \"evidence\" >= ?2";
-    const SQL_NAV_SAVE_SCOPE: &str = "INSERT OR REPLACE INTO nav_verdict_scopes (\"scope_key\", \"n\", \"mean\", \"sd\", \"updated_at\") VALUES (?1, ?2, ?3, ?4, ?5)";
+    const SQL_NAV_SAVE_SCOPE: &str = "INSERT OR REPLACE INTO nav_verdict_scopes (\"scope_key\", \"n\", \"mean\", \"sd\", \"sum_v\", \"sum_v2\", \"updated_at\") VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)";
     const SQL_NAV_READ_SCOPES: &str = "SELECT \"scope_key\", \"n\", \"mean\", \"sd\" FROM nav_verdict_scopes WHERE \"scope_key\" IN (SELECT \"value\" FROM json_each(?1))";
     const SQL_NAV_JUDGE_ROWS: &str = "SELECT \"hash\", \"kind\", \"app\", \"scope_to\", \"evidence\", \"value\", \"tier\", \"tier_since\", \"superseded\" FROM nav_verdicts WHERE \"hash\" IN (SELECT \"value\" FROM json_each(?1))";
     const SQL_NAV_PEERS_SECONDARY: &str = "SELECT \"hash\", \"kind\", \"app\", \"scope_to\", \"evidence\", \"value\", \"tier\", \"tier_since\", \"superseded\" FROM nav_verdicts WHERE \"kind\" = ?1 AND \"app\" = ?2 AND \"scope_to\" = ?3 ORDER BY \"judged_at\" LIMIT ?4";
@@ -248,7 +335,7 @@ pub mod wasm {
             return Ok((0.0, 0.0));
         }
 
-        let params = Params::v2();
+        let params = Params::v3();
         let track = params.track(NAV).expect("nav track");
         let now_day = (now / DAY_MS).floor() as i64;
         let min_day = (now_day - NAV_BUCKET_LOOKBACK_DAYS) as f64;
@@ -261,12 +348,24 @@ pub mod wasm {
             for row in rs.g("results")?.items() {
                 let day = row.g("day")?.to_num() as i64;
                 let n = row.g("n")?.to_num().max(0.0) as u32;
-                let entry = by_day.entry(day).or_insert(DailyBucket { day, up: 0, down: 0 });
+                let entry = by_day.entry(day).or_insert(DailyBucket {
+                    day,
+                    up: 0,
+                    down: 0,
+                    intra_n: 0,
+                    intra_up: 0.0,
+                    intra_down: 0.0,
+                });
+                let intra_n = row.g("intra_n")?.to_num().max(0.0) as u32;
+                let (intra_up, intra_down) = (row.g("intra_up")?.to_num(), row.g("intra_down")?.to_num());
                 if strict_eq(&row.g("type")?, &V::Num(1.0)) {
                     entry.up = entry.up.saturating_add(n);
                 } else {
                     entry.down = entry.down.saturating_add(n);
                 }
+                entry.intra_n = entry.intra_n.saturating_add(intra_n);
+                entry.intra_up += intra_up;
+                entry.intra_down += intra_down;
             }
             let buckets: Vec<DailyBucket> = by_day.into_values().collect();
             let drift_z = daily_bucket_drift_z(&buckets);
@@ -286,7 +385,7 @@ pub mod wasm {
                     V::Num(f64::from(up)),
                     V::Num(f64::from(down)),
                     V::Num(now),
-                    V::from(NAV_RECIPE),
+                    V::from(NAV_JUDGE_RECIPE),
                 ],
             )?)
             .await?;
@@ -316,7 +415,15 @@ pub mod wasm {
             };
             let vals: Vec<f64> = rs.g("results")?.items().iter().map(|r| r.g("value").map(|v| v.to_num())).collect::<R<Vec<_>>>()?;
             let b = baseline_of(&vals);
-            js::run(&stmt(env, SQL_NAV_SAVE_SCOPE, &[V::from(s.key.as_str()), V::Num(b.n as f64), V::Num(b.mean), V::Num(b.sd), V::Num(now)])?).await?;
+            // 합계 · 제곱합도 같이 둔다 (workers/migrations/0017): pd-verdict/3 의 자기 차감을 값 다시 읽기 없이 되감는다
+            let sum_v: f64 = vals.iter().sum();
+            let sum_v2: f64 = vals.iter().map(|x| x * x).sum();
+            js::run(&stmt(
+                env,
+                SQL_NAV_SAVE_SCOPE,
+                &[V::from(s.key.as_str()), V::Num(b.n as f64), V::Num(b.mean), V::Num(b.sd), V::Num(sum_v), V::Num(sum_v2), V::Num(now)],
+            )?)
+            .await?;
             baselines.insert(s.key.clone(), b);
         }
 
@@ -399,7 +506,8 @@ pub mod wasm {
                 duel: None,
                 superseded: strict_eq(&r.g("superseded")?, &V::Num(1.0)),
             };
-            let v = judge_in(math(), r.g("evidence")?.to_num(), r.g("value")?.to_num(), &cx, &params);
+            let ev = r.g("evidence")?.to_num();
+            let v = judge_nav_row(math(), ev, r.g("value")?.to_num(), &cx, &params);
             let since = if known == Some(v.tier) { prev_since } else { V::Num(now) };
             let item = V::new_obj();
             item.put("id", r.g("hash")?);
@@ -413,7 +521,7 @@ pub mod wasm {
         }
         for chunk in judged.chunks(NAV_JUDGE_CHUNK) {
             let list = V::from(chunk.to_vec());
-            js::run(&stmt(env, SQL_NAV_WRITE, &[V::from(stringify_str(&list)), V::from(NAV_RECIPE), V::Num(now)])?).await?;
+            js::run(&stmt(env, SQL_NAV_WRITE, &[V::from(stringify_str(&list)), V::from(NAV_JUDGE_RECIPE), V::Num(now)])?).await?;
         }
         Ok((computed.len() as f64, judged.len() as f64))
     }
@@ -431,17 +539,17 @@ mod tests {
         let today = 20_800i64;
         let now_ms = today * DAY_MS as i64 + (DAY_MS as i64 / 2);
         let buckets = vec![
-            DailyBucket { day: today - 45, up: 20, down: 0 },
-            DailyBucket { day: today - 2, up: 0, down: 2 },
-            DailyBucket { day: today - 1, up: 0, down: 2 },
-            DailyBucket { day: today, up: 0, down: 2 },
+            DailyBucket::counts(today - 45, 20, 0),
+            DailyBucket::counts(today - 2, 0, 2),
+            DailyBucket::counts(today - 1, 0, 2),
+            DailyBucket::counts(today, 0, 2),
         ];
         // 최근 6표에 더해 반감기 보강이 충분하도록 최근 3일 -8표 시나리오도 함께 검증
         let buckets_decided = vec![
-            DailyBucket { day: today - 45, up: 20, down: 0 },
-            DailyBucket { day: today - 2, up: 0, down: 3 },
-            DailyBucket { day: today - 1, up: 0, down: 3 },
-            DailyBucket { day: today, up: 0, down: 3 },
+            DailyBucket::counts(today - 45, 20, 0),
+            DailyBucket::counts(today - 2, 0, 3),
+            DailyBucket::counts(today - 1, 0, 3),
+            DailyBucket::counts(today, 0, 3),
         ];
         let bs = Baselines {
             secondary: Some(Baseline { n: 10, mean: 0.15, sd: 0.25 }),
@@ -470,5 +578,133 @@ mod tests {
                 ("nav:course:*".to_string(), Level::Global),
             ]
         );
+    }
+
+    fn implicit_obs(at_ms: i64, sign: i32, weight: f64) -> Obs {
+        Obs { kind: IMPLICIT.to_string(), sign, weight, credit: 1.0, at_ms }
+    }
+
+    #[test]
+    fn cn268_intra_correction_matches_per_observation_evidence() {
+        // 교차 감사 취약점 D: 정오 양자화는 ±12 시간을 2^(±0.5/14) − 1 ≈ ±2.51 % 로 근거량에 옮겨 적는다.
+        // 일내 보정 계수를 누적한 버킷은 개별 관측 전개와 (부동소수 자리까지) 같은 값을 준다.
+        let params = Params::v2();
+        let track = params.track(NAV).expect("nav track");
+        assert_eq!(track.half_life_ms, NAV_INTRA_HALF_LIFE_MS, "nav = web = 14일");
+
+        let mut state: u64 = 0xC0FF_EE12_3456_789A;
+        let mut next = move || {
+            state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            ((state >> 11) as f64) / ((1u64 << 53) as f64)
+        };
+        let now_ms = 20_800i64 * DAY_MS as i64 + 5_400_000;
+        let w_implicit = params.weight(IMPLICIT);
+        let mut obs: Vec<Obs> = Vec::new();
+        let mut by_day: std::collections::BTreeMap<i64, (u32, u32, Vec<(bool, i64)>)> = Default::default();
+        for _ in 0..200 {
+            let age_days = next() * 60.0;
+            let at_ms = now_ms - (age_days * DAY_MS) as i64;
+            let sign = if next() < 0.5 { 1 } else { -1 };
+            obs.push(implicit_obs(at_ms, sign, w_implicit));
+            let day = at_ms.div_euclid(DAY_MS as i64);
+            let e = by_day.entry(day).or_default();
+            if sign > 0 {
+                e.0 += 1;
+            } else {
+                e.1 += 1;
+            }
+            e.2.push((sign > 0, at_ms));
+        }
+        let buckets: Vec<DailyBucket> = by_day
+            .into_iter()
+            .map(|(day, (up, down, o))| DailyBucket::with_obs(day, up, down, &o, &Math::STD))
+            .collect();
+
+        let (e_raw, v_raw) = evidence(&obs, now_ms, track, &params);
+        let (e_bucket, v_bucket, up, down) = compressed_nav_evidence(&buckets, now_ms, params.weight(IMPLICIT), track.half_life_ms, params.k, &Math::STD);
+        assert_eq!((up as usize, down as usize), (obs.iter().filter(|o| o.sign > 0).count(), obs.iter().filter(|o| o.sign < 0).count()));
+        let de = (e_raw - e_bucket).abs();
+        let dv = (v_raw - v_bucket).abs();
+        assert!(de <= 1e-9 * e_raw.max(1.0), "E differs by {de} (raw {e_raw}, bucket {e_bucket})");
+        assert!(dv <= 1e-9, "v differs by {dv} (raw {v_raw}, bucket {v_bucket})");
+
+        // 같은 버킷에서 일내 보정을 빼면 (옛 정오 계산) 계약 허용오차를 넘긴다 — 보정이 실제로 작동한다는 뜻.
+        let plain: Vec<DailyBucket> = buckets.iter().map(|b| DailyBucket::counts(b.day, b.up, b.down)).collect();
+        let (e_noon, _, _, _) = compressed_nav_evidence(&plain, now_ms, params.weight(IMPLICIT), track.half_life_ms, params.k, &Math::STD);
+        assert!((e_raw - e_noon).abs() > 1e-9, "the noon path must still miss: {}", e_raw - e_noon);
+    }
+
+    #[test]
+    fn cn269_noon_quantization_flips_the_min_evidence_boundary_and_intra_does_not() {
+        // 보고서의 경계 반례: D−1 일 00:05 UTC 의 implicit 긍정 7건을 정확히 24시간 뒤 D 일 00:05 에 판정하면
+        // 원본은 E = 7 · 0.3 · 2^(−24h05m / 14d) < 2.0 (unrated) 이지만, 정오 양자화는 나이를 12시간으로
+        // 줄여 E ≥ 2.0 으로 premium 경계를 넘긴다.
+        let params = Params::v2();
+        let track = params.track(NAV).expect("nav track");
+        let day = 20_800i64;
+        let at = day * DAY_MS as i64 - DAY_MS as i64 + 5 * 60 * 1000;
+        let now_ms = day * DAY_MS as i64 + 5 * 60 * 1000;
+        let obs: Vec<Obs> = (0..7).map(|_| implicit_obs(at, 1, params.weight(IMPLICIT))).collect();
+        let (e_raw, _) = evidence(&obs, now_ms, track, &params);
+        assert!(e_raw < params.min_evidence, "the per-observation evidence is under the bar: {e_raw}");
+
+        let w = params.weight(IMPLICIT);
+        let noon = vec![DailyBucket::counts(day - 1, 7, 0)];
+        let (e_noon, _, _, _) = compressed_nav_evidence(&noon, now_ms, w, track.half_life_ms, params.k, &Math::STD);
+        assert!(e_noon >= params.min_evidence, "the noon bucket crosses the bar: {e_noon}");
+
+        let fixed = vec![DailyBucket::with_obs(day - 1, 7, 0, &[(true, at); 7], &Math::STD)];
+        let (e_intra, _, _, _) = compressed_nav_evidence(&fixed, now_ms, w, track.half_life_ms, params.k, &Math::STD);
+        assert!((e_intra - e_raw).abs() < 1e-12, "the corrected bucket matches the raw evidence: {e_intra} vs {e_raw}");
+        assert!(e_intra < params.min_evidence, "and stays unrated: {e_intra}");
+    }
+
+    #[test]
+    fn legacy_and_partially_covered_intra_buckets_fall_back_to_noon() {
+        let params = Params::v2();
+        let track = params.track(NAV).expect("nav track");
+        let day = 20_800i64;
+        let at = day * DAY_MS as i64 + 3_600_000;
+        let obs = [(true, at), (true, at + 1_000), (false, at + 2_000), (false, at + 3_000), (true, at + 4_000)];
+        let full = DailyBucket::with_obs(day, 3, 2, &obs, &Math::STD);
+        let legacy = DailyBucket { intra_n: 0, ..full };
+        let partial = DailyBucket { intra_n: 4, ..full };
+        let plain = DailyBucket::counts(day, 3, 2);
+        let args = (day * DAY_MS as i64 + 7_200_000, params.weight(IMPLICIT), track.half_life_ms, params.k);
+        let legacy_got = compressed_nav_evidence(&[legacy], args.0, args.1, args.2, args.3, &Math::STD);
+        let partial_got = compressed_nav_evidence(&[partial], args.0, args.1, args.2, args.3, &Math::STD);
+        let plain_got = compressed_nav_evidence(&[plain], args.0, args.1, args.2, args.3, &Math::STD);
+        let full_got = compressed_nav_evidence(&[full], args.0, args.1, args.2, args.3, &Math::STD);
+        assert_eq!(legacy_got, plain_got);
+        assert_eq!(partial_got, plain_got);
+        assert_ne!(full_got, plain_got);
+    }
+
+    #[test]
+    fn low_evidence_rows_do_not_subtract_themselves_from_the_baseline() {
+        let params = Params::v3();
+        let track = params.track(NAV).expect("nav track");
+        let baselines = Baselines {
+            // nav = web: primary min_obs = 4. 기준선 SQL 에 포함되는 행이 4개뿐인 상태에서
+            // 실제 포함 행을 빼면 3개가 되어 단계가 사라진다.
+            primary: Some(Baseline { n: 4, mean: 0.0, sd: 1.0 }),
+            ..Baselines::default()
+        };
+        let cx = Context {
+            track,
+            baselines: &baselines,
+            prev: Prev { tier: Tier::Unrated, since_ms: 0 },
+            now_ms: 0,
+            duel: None,
+            superseded: false,
+        };
+        // 기준선 SQL 은 evidence >= min_evidence 행만 담는다. 1.0 < 2.0 인 이 행은 풀에 없으므로
+        // 자기를 빼면 안 되고, 빼면 min_obs 미만이 되어 level/rank 가 사라진다.
+        let got = judge_nav_row(&Math::STD, 1.0, 0.5, &cx, &params);
+        assert_eq!(got.level, Some(Level::Primary), "{got:?}");
+        assert!(got.rank.is_some(), "{got:?}");
+        let wrong = judge_in(&Math::STD, 1.0, 0.5, &cx, &params);
+        assert_eq!(wrong.level, None, "unconditional self-subtraction is the bug: {wrong:?}");
+        assert_eq!(wrong.rank, None, "{wrong:?}");
     }
 }

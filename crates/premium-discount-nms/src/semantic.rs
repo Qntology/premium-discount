@@ -9,9 +9,12 @@
 //! also counts how much of the alert's vocabulary the question contains (logis-center's D4
 //! containment rule), because a short label and a full sentence rarely have a high cosine.
 //!
-//! `τ` adapts like logis-center's EVIDENCE DEDUP floor: with ≥ 8 vectors in the pool it is
-//! `clamp(μ + 3σ, base_tau, 0.995)` over (up to 4000 sampled) pairwise cosines, so only pairs
-//! that are unusually similar *for this pool* count as duplicates.
+//! `τ` adapts like logis-center's EVIDENCE DEDUP floor: with ≥ 8 vectors in the pool it is a
+//! censored robust threshold — `clamp(median(P_bg) + 3 · 1.4826 · MAD⁻(P_bg), base_tau, 0.95)` over
+//! pairwise cosines restricted to the background band `< 0.88`, using only the left deviations of
+//! that band. Neither the mean nor a symmetric MAD survives a contaminated pool: the duplicates that
+//! must be flagged are the very values that inflate σ (old 0.995 saturation, suppression recall 0%),
+//! and a symmetric MAD is dragged once the duplicate cluster carries a quarter of the mass.
 
 use crate::embed::{cosine, fnv1a_64};
 use crate::normalize::normalize;
@@ -74,15 +77,18 @@ impl Default for SemanticNms {
     }
 }
 
-/// logis-center's adaptive duplicate floor (`clamp(mu + 3*sigma, base, 0.995)`), computed
-/// deterministically without random pair sampling via exact dual covariance / pairwise moments.
+/// logis-center's adaptive duplicate floor, computed deterministically over the pool's pairwise
+/// cosines: pairs at or above [`premium_discount_sds::ring_moments::DUPLICATE_CENSOR_COS`] are
+/// evident duplicates and stay out of the background, and the threshold is the background median
+/// plus three left-tail σ(`RingMomentTracker::adaptive_tau_robust`), capped at
+/// [`premium_discount_sds::ring_moments::CENSORED_TAU_CAP`] instead of the old 0.995 saturation.
 pub fn adaptive_tau(vecs: &[&[f32]], base: f32) -> f32 {
     if vecs.len() < 8 {
         return base;
     }
     let mut tracker = RingMomentTracker::new();
     tracker.exact_resync_from_vectors(vecs);
-    tracker.adaptive_tau(base)
+    tracker.adaptive_tau_robust(base)
 }
 
 fn polar_dist(a: Polar, b: Polar) -> f32 {
@@ -111,25 +117,107 @@ pub fn containment(inner: &str, outer: &str) -> f32 {
     if b.words.is_empty() {
         return 0.0;
     }
-    let bloom_a = word_bloom_u128(&a.words);
-    let bloom_b = word_bloom_u128(&b.words);
+    containment_of(&a.words, &b.words)
+}
+
+fn containment_of(inner: &[crate::normalize::Word], outer: &[crate::normalize::Word]) -> f32 {
+    if inner.is_empty() || outer.is_empty() {
+        return 0.0;
+    }
+    let bloom_a = word_bloom_u128(inner);
+    let bloom_b = word_bloom_u128(outer);
     if (bloom_a & bloom_b) == 0 {
         return 0.0;
     }
-    let hit = a
-        .words
+    let hit = inner
         .iter()
-        .filter(|w| b.words.iter().any(|v| v.lemma == w.lemma || v.stem == w.stem))
+        .filter(|w| outer.iter().any(|v| v.lemma == w.lemma || v.stem == w.stem))
         .count();
-    hit as f32 / a.words.len() as f32
+    hit as f32 / inner.len() as f32
+}
+
+/// One utterance read once: role-marked words, per-token negation counts, clauses, and the
+/// polarity of the clause that carries the conclusion.
+struct Read {
+    polarity: crate::analyze::Polarity,
+    words: Vec<crate::normalize::Word>,
+    neg: Vec<u8>,
+    clauses: Vec<crate::analyze::Clause>,
+}
+
+/// Read an utterance for the D4 guard (report 2 §2.1):
+///
+/// * polarity comes from the **head clause**, the last clause that is not concessive. Korean puts
+///   the conclusion last and the concession first; English marks `though · although` clauses as
+///   concessive, so taking the final clause unconditionally reads a subordinate clause as the claim.
+/// * token pairs are checked individually: a matching word inside a concessive clause or with a
+///   different negation parity vetoes the containment boost instead of being hidden by a global max.
+fn read(text: &str) -> Read {
+    let mut n = normalize(text);
+    crate::analyze::RuleAnalyzer::roles(&mut n.words);
+    crate::analyze::mark_negation(&mut n.words);
+    let clauses = crate::analyze::clauses(&n.words);
+    let neg = crate::analyze::negation_counts(&n.words);
+    let head = clauses
+        .iter()
+        .rev()
+        .find(|c| !c.concessive)
+        .or_else(|| clauses.last())
+        .map(|c| crate::analyze::Polarity::from_count(c.negators))
+        .unwrap_or(crate::analyze::Polarity::Affirmed);
+    Read {
+        polarity: head,
+        words: n.words,
+        neg,
+        clauses,
+    }
+}
+
+/// D4 token-pair containment: a matching token pair with different negation parity, or a match
+/// inside the question's concessive clause, hard-vetoes the boost. Otherwise the clean matched
+/// fraction of the alert vocabulary is returned (partial containment is preserved).
+fn d4_token_pair_containment(inner: &Read, outer: &Read) -> f32 {
+    if inner.words.is_empty() || outer.words.is_empty() {
+        return 0.0;
+    }
+    let in_concessive = |idx: usize| {
+        outer
+            .clauses
+            .iter()
+            .any(|c| c.concessive && c.contains(idx))
+    };
+    let mut clean_hits = 0usize;
+    for (ai, aw) in inner.words.iter().enumerate() {
+        let mut matched_clean = false;
+        for (bi, bw) in outer.words.iter().enumerate() {
+            let same_lemma = !aw.lemma.is_empty() && aw.lemma == bw.lemma;
+            let same_stem = !aw.stem.is_empty() && aw.stem == bw.stem;
+            if same_lemma || same_stem {
+                if in_concessive(bi) || (inner.neg[ai] & 1) != (outer.neg[bi] & 1) {
+                    return 0.0;
+                }
+                matched_clean = true;
+            }
+        }
+        if matched_clean {
+            clean_hits += 1;
+        }
+    }
+    clean_hits as f32 / inner.words.len() as f32
 }
 
 impl SemanticNms {
     #[inline]
     fn overlap_with_cosine(&self, a: &Item, b: &Item, cos_ab: f32) -> f32 {
         let mut s = cos_ab;
+        // D4 containment raises a Game alert as duplicate of a User question only while both sides
+        // assert the same polarity, and only from the vocabulary the question actually asserts
+        // (a concessive clause concedes the opposite of what it concludes).
         if a.source == Source::Game && b.source == Source::User {
-            s = s.max(containment(&a.text, &b.text));
+            let (ra, rb) = (read(&a.text), read(&b.text));
+            if ra.polarity == rb.polarity {
+                s = s.max(d4_token_pair_containment(&ra, &rb));
+            }
         }
         if a.key == b.key {
             if a.is_command && b.is_command {
@@ -205,7 +293,7 @@ impl SemanticNms {
                 }
                 tmp.push_with_existing_dots(&scratch);
             }
-            tmp.adaptive_tau(self.base_tau)
+            tmp.adaptive_tau_robust(self.base_tau)
         };
 
         let mut kept_indices: Vec<usize> = Vec::new();
@@ -433,6 +521,41 @@ mod tests {
     }
 
     #[test]
+    fn d4_containment_requires_matching_negation_parity() {
+        use crate::analyze::Polarity;
+        let nms = SemanticNms::default();
+        let mk = |id: u64, src: Source, text: &str| item(id, src, "Alarm", text, 0.7, 0, None, false);
+        assert_eq!(read("업데이트 완료").polarity, Polarity::Affirmed);
+        assert_eq!(read("업데이트 완료 안 됐어").polarity, Polarity::Negated);
+        // one long negator covers three words but is a single negation; a doubled one is a weak positive
+        assert_eq!(read("지연이 나쁘지 않아").polarity, Polarity::Negated);
+        assert_eq!(read("그거 안 좋아하지 않아").polarity, Polarity::DoubleNegated);
+        // the conclusion is the clause that is not concessive, in either word order
+        assert_eq!(read("업데이트 완료 됐긴 했는데 재시작은 별개야").polarity, Polarity::Affirmed);
+        assert_eq!(read("it worked although it was slow").polarity, Polarity::Affirmed);
+
+        let alert = mk(1, Source::Game, "업데이트 완료");
+        let q_same = mk(2, Source::User, "업데이트 완료 됐어");
+        let q_flip = mk(3, Source::User, "업데이트 완료 안 됐어");
+        let q_concede = mk(4, Source::User, "업데이트 완료 됐긴 했는데 재시작은 별개야");
+        let ov_same = nms.overlap_with_cosine(&alert, &q_same, 0.2);
+        assert!(ov_same >= 0.9, "same-polarity containment must keep boosting: {ov_same}");
+        let ov_flip = nms.overlap_with_cosine(&alert, &q_flip, 0.2);
+        assert!(ov_flip < 0.9, "polarity-flipped pair must not gain the containment boost: {ov_flip}");
+        let ov_concede = nms.overlap_with_cosine(&alert, &q_concede, 0.2);
+        assert!(
+            ov_concede < 0.9,
+            "vocabulary conceded inside an adversative clause must not cover the alert: {ov_concede}"
+        );
+
+        // 주절 극성이 같아도, 매칭 토큰이 양보·부정 절에 있으면 토큰 쌍 게이트가 억제를 막는다
+        let mixed_alert = mk(5, Source::Game, "보스 출현 업데이트");
+        let mixed_q = mk(6, Source::User, "보스 출현 안 했는데 업데이트는 됐어");
+        let ov_mixed = nms.overlap_with_cosine(&mixed_alert, &mixed_q, 0.2);
+        assert!(ov_mixed < 0.9, "token-pair concessive/negation veto: {ov_mixed}");
+    }
+
+    #[test]
     fn adaptive_tau_rises_for_homogeneous_pools() {
         let e = HashedNgramEmbedder::default();
         let texts = ["a", "b", "c", "d", "e", "f", "g", "h", "i"].map(|t| e.embed(t));
@@ -514,7 +637,7 @@ mod tests {
             if nms.history.len() >= 8 {
                 let refs: Vec<&[f32]> = nms.history.iter().map(|i| i.vec.as_slice()).collect();
                 let exact_tau = adaptive_tau(&refs, nms.base_tau);
-                let inc_tau = nms.moments.adaptive_tau(nms.base_tau);
+                let inc_tau = nms.moments.adaptive_tau_robust(nms.base_tau);
                 assert!(
                     (exact_tau - inc_tau).abs() < 1e-6,
                     "tick={tick} exact={exact_tau} inc={inc_tau} last_res={:?}",

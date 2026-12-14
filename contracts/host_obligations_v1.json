@@ -1,0 +1,61 @@
+{
+  "contract": "host_obligations_v1",
+  "title": "Tier 0 out.host() 위임 의무 크로스 레포지토리 CI 교차 검증 계약",
+  "pinned_pd_rev": "39fa4f31d5be69d1a4aac3fa2e8a7b88b1c78d93",
+  "obligations": [
+    {
+      "obligation_id": "HOST-BND03-BRIEF-IOU",
+      "scenario_id": "BN-D03",
+      "owner_repo": "raon-zena",
+      "owner_module": "crates/zena-core/src/brief.rs",
+      "metric_key": "overlay_iou",
+      "comparator": "lte",
+      "threshold": 0.05
+    },
+    {
+      "obligation_id": "HOST-BND03-TTS-SWITCH-LOCK",
+      "scenario_id": "BN-D03",
+      "owner_repo": "raon-zena",
+      "owner_module": "crates/zena-core/src/nav_target.rs",
+      "metric_key": "spoken_slot_lock_ms",
+      "comparator": "gte",
+      "threshold": 20000.0
+    },
+    {
+      "obligation_id": "HOST-BN140-QUOTA-D-SERVER",
+      "scenario_id": "BN-140",
+      "owner_repo": "premium-discount",
+      "owner_module": "workers/www/src/navtrials_v2.rs",
+      "metric_key": "quota_d_survival_rate",
+      "comparator": "eq",
+      "threshold": 1.0
+    },
+    {
+      "obligation_id": "HOST-BN146-POINTERCANCEL-ATOMIC",
+      "scenario_id": "BN-146",
+      "owner_repo": "louis-vision",
+      "owner_module": "crates/lv-screen/src/lib.rs",
+      "metric_key": "incomplete_pointer_friction_events",
+      "comparator": "eq",
+      "threshold": 0.0
+    },
+    {
+      "obligation_id": "HOST-WNN01-INERT-MODAL-SHIELD",
+      "scenario_id": "W-NN-01",
+      "owner_repo": "raon-zena",
+      "owner_module": "apps/raon-zena/src/browser_uia.rs",
+      "metric_key": "background_leaked_badges",
+      "comparator": "eq",
+      "threshold": 0.0
+    },
+    {
+      "obligation_id": "HOST-BN214-REVERSE-CDR-AST",
+      "scenario_id": "BN-214",
+      "owner_repo": "louis-vision",
+      "owner_module": "crates/lv-doc/src/writer/guard.rs",
+      "metric_key": "reverse_cdr_hidden_bytes",
+      "comparator": "eq",
+      "threshold": 0.0
+    }
+  ]
+}

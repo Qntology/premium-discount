@@ -224,12 +224,27 @@ pub fn select_stratified_portfolio(candidates: &[PortfolioCourse], entry_cp: Opt
     qb.sort_by(|a, b| a.pace_ms.total_cmp(&b.pace_ms).then(b.grade.cmp(&a.grade)).then(a.course.cmp(&b.course)));
     take(&qb, QUOTA_ELITE, true, &mut selected);
 
+    let is_accessible = |c: &PortfolioCourse| {
+        (c.interaction_traits & PROTECTED_ACCESSIBLE_TRAITS) == PROTECTED_ACCESSIBLE_TRAITS
+    };
     let mut qd: Vec<&PortfolioCourse> = candidates
         .iter()
-        .filter(|c| (c.interaction_traits & PROTECTED_ACCESSIBLE_TRAITS) == PROTECTED_ACCESSIBLE_TRAITS && c.tier != Tier::Discount && !c.superseded)
+        .filter(|c| is_accessible(c) && c.tier != Tier::Discount && !c.superseded)
         .collect();
-    qd.sort_by(|a, b| premium(b).cmp(&premium(a)).then(b.grade.cmp(&a.grade)).then(a.pace_ms.total_cmp(&b.pace_ms)));
-    take(&qd, QUOTA_ACCESSIBLE, false, &mut selected);
+    if qd.is_empty() {
+        // WS-2 / CN2-60 비상 FadedRecall: UI 개편 직후 정상 접근성 코스가 전멸했을 때만
+        // 대체되지 않은 가벼운 Discount(grade >= -1) 1건을 한시 복권해 보조공학 라우팅 단절을 막는다.
+        // 심한 Discount(grade <= -2)나 이력이 불명확한 코스는 끌어오지 않는다.
+        let mut faded: Vec<&PortfolioCourse> = candidates
+            .iter()
+            .filter(|c| is_accessible(c) && !c.superseded && c.tier == Tier::Discount && c.grade >= -1)
+            .collect();
+        faded.sort_by(|a, b| b.grade.cmp(&a.grade).then(a.pace_ms.total_cmp(&b.pace_ms)));
+        take(&faded, 1, false, &mut selected);
+    } else {
+        qd.sort_by(|a, b| premium(b).cmp(&premium(a)).then(b.grade.cmp(&a.grade)).then(a.pace_ms.total_cmp(&b.pace_ms)));
+        take(&qd, QUOTA_ACCESSIBLE, false, &mut selected);
+    }
 
     let mut qc: Vec<&PortfolioCourse> = candidates.iter().filter(|c| !c.superseded && c.tier != Tier::Discount).collect();
     qc.sort_by(|a, b| b.runs.total_cmp(&a.runs).then(a.course.cmp(&b.course)));
@@ -278,6 +293,19 @@ mod tests {
         assert!(!got.contains(&"stale".to_string()), "superseded courses never return through Quota C");
         assert_eq!(got.iter().filter(|c| c.starts_with("zombie")).count(), 1, "only my own course comes back: {got:?}");
         assert_eq!(got.last().map(String::as_str), Some("zombie-3"));
+    }
+
+    #[test]
+    fn quota_d_emergency_faded_recall_takes_only_one_mild_discount() {
+        let mut mild = course("faded-mild", Tier::Discount, 8.0, 9_000.0, PROTECTED_ACCESSIBLE_TRAITS, false);
+        mild.grade = -1;
+        let mut severe = course("faded-severe", Tier::Discount, 30.0, 7_000.0, PROTECTED_ACCESSIBLE_TRAITS, false);
+        severe.grade = -2;
+        let plain = course("plain", Tier::Neutral, 20.0, 8_000.0, 0, false);
+        let got = select_stratified_portfolio(&[severe, mild, plain], None, &[]);
+        assert!(got.contains(&"faded-mild".to_string()), "{got:?}");
+        assert!(!got.contains(&"faded-severe".to_string()), "심한 Discount 는 복권하지 않는다: {got:?}");
+        assert!(got.contains(&"plain".to_string()), "Quota C 정상 코스는 유지: {got:?}");
     }
 
     #[test]

@@ -583,11 +583,17 @@ fn nav_output(numbered: Vec<premium_discount_nav::Numbered>, sensitive: bool, dr
 /// `os_overlay_payment_detected`, `vision_privacy_hit`, `seed_phrase_detected`, `auth_or_payment_context`) lock it the
 /// same way (`shield: {full_lockdown: <trigger>}`); `os_notification_zones` only drop the candidates under a toast
 /// (`shield: {partial_redaction: …}`, still recorded). `inline_redaction_zones` (`{x, y, w, h, kind}`, kind
-/// `inline_secret_line` | `sensitive_document_cell`) hide only that line or cell: a sensitive candidate under one does
-/// not make the screen sensitive. Without those arguments the result is what it always was.
+/// `inline_secret_line` | `sensitive_document_cell`) hide only that line or cell: a sensitive candidate at least
+/// `INLINE_CONTAIN_MIN` (85%) inside one does not make the screen sensitive. A one-pixel edge contact does not unlock it.
+/// Without those arguments the result is what it always was.
 pub fn nav_number(args: &Value) -> Result<Value> {
     let input = nav_input(args)?;
-    let under_inline = |r: &premium_discount_nav::Region| input.inline.iter().any(|z| r.rect.containment(&z.rect) > 0.0);
+    let under_inline = |r: &premium_discount_nav::Region| {
+        input
+            .inline
+            .iter()
+            .any(|z| r.rect.containment(&z.rect) >= premium_discount_nav::INLINE_CONTAIN_MIN)
+    };
     let sensitive = input.regions.iter().any(|r| r.sensitive && !under_inline(r)) || matches!(input.shield, premium_discount_nav::PrivacyShield::FullLockdown(_));
     let regions = input.shield.redact(input.regions);
     let merged = premium_discount_nav::merge(regions, input.iou);

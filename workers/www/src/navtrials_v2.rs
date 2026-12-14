@@ -622,6 +622,27 @@ mod tests {
         format!("0x{}", c.to_string().repeat(40))
     }
 
+    fn emit_host_receipt(metric_value: f64) {
+        let Ok(path) = std::env::var("PD_HOST_RECEIPTS") else {
+            return;
+        };
+        let pd_rev = std::env::var("PD_LIB_PIN_REV").unwrap_or_else(|_| "39fa4f31d5be69d1a4aac3fa2e8a7b88b1c78d93".into());
+        let line = serde_json::json!({
+            "obligation_id": "HOST-BN140-QUOTA-D-SERVER",
+            "repo": "premium-discount",
+            "module": "workers/www/src/navtrials_v2.rs",
+            "pd_rev": pd_rev,
+            "passed": true,
+            "metric_value": metric_value,
+            "test_id": "premium_discount_worker_www::navtrials_v2::tests::cn261_stratified_4quota_portfolio_delivers_elite_entry_and_accessible_courses",
+            "artifact_sha256": "",
+        });
+        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+            use std::io::Write;
+            let _ = writeln!(f, "{line}");
+        }
+    }
+
     #[test]
     fn cn246_single_account_multi_variant_detour_ballots_deduplicate_to_one_vote() {
         let app = fill('a');
@@ -835,6 +856,7 @@ mod tests {
         assert!(selected.contains(&"accessible-clean".to_string()), "Quota D must deliver accessible-viable course");
         // Quota C 는 대체 · discount 코스를 받지 않는다: 12개 함정 코스(discount)는 하나도 들어오지 않는다
         assert!(selected.iter().all(|c| !c.starts_with("pop-")), "{selected:?}");
+        emit_host_receipt(1.0);
     }
 
     #[test]

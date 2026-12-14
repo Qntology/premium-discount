@@ -225,6 +225,21 @@ function collector(opts: any = {}) {
 	return { document, docListeners, rootListeners, sent, storage, run, mutate: () => observer && observer([]) }
 }
 
+test('수집: 진입 사건은 도착 화면의 가독 접근성 노드 수를 담는다 (통이미지 0)', () => {
+	const imageOnly = collector({ html: '<main><img src="poster.png"></main>' })
+	imageOnly.rootListeners.pagehide()
+	const imageEnter = imageOnly.sent.flatMap((s: any) => s.events).find((e: any) => e.type === 'enter')
+	assert.equal(imageEnter.target_a11y_node_count, 0)
+
+	const readable = collector({ html: '<main><h1>상품 설명</h1><button>구매</button></main>' })
+	readable.rootListeners.pagehide()
+	const readableEnter = readable.sent.flatMap((s: any) => s.events).find((e: any) => e.type === 'enter')
+	assert.ok(readableEnter.target_a11y_node_count >= 2, String(readableEnter.target_a11y_node_count))
+
+	const direct = load()
+	assert.equal(direct.a11yNodeCount(body('<div><img src="x.png"><span>글</span></div>').body), 1)
+})
+
 test('수집: 드로어가 열리면 가상 주소로 들어오고, 사건에 탭 묶음이 붙고, 떠날 때 떠남이 첫 묶음이다 (WA-03 · WA-04 · WA-07)', () => {
 	const c = collector({ html: `<main><button id="add">장바구니 담기</button></main><div id="drawer" style="position: fixed; right: 0"><h2>장바구니</h2><button id="order">주문하기</button></div>` })
 	c.docListeners.click({ target: c.document.getElementById('add') })

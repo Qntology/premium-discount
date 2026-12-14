@@ -15,6 +15,15 @@ export const TRIAL_SCHEMA = 'trial/1'
 // 런의 종류(SDS 결정)를 판정에 넣는 규칙. contracts/verdict_v2.json 의 recipe 와 같다
 export const NAV_RECIPE = 'pd-verdict/2'
 export const DAY_MS = 86_400_000
+// 압축 스윕의 기준 반감기 (PD-Verdict v2 의 nav 트랙 = web = 14일). nav_counts.intra_up · intra_down 누적에 쓴다
+export const NAV_INTRA_HALF_LIFE_MS = 14 * DAY_MS
+// 쓰기 순간(nowMs)의 일내 보정 계수 2^((t − day_start) / H). 관측 시각은 서버가 받은 순간이고 day 는 런이 밝힌
+// 날짜라 둘이 어긋날 수 있어 보폭은 [0, DAY_MS] 로 자른다. 스윕은 day_start 기준 감쇠와 이 계수를 곱해
+// 개별 관측을 전개한 것과 같은 값을 O(일) 로 얻는다 (지수함수의 반군 성질)
+export function intraFactor(nowMs: number, day: number): number {
+	const offset = Math.min(Math.max(nowMs - day * DAY_MS, 0), DAY_MS)
+	return 2 ** (offset / NAV_INTRA_HALF_LIFE_MS)
+}
 // 받는 날짜의 하한: 2026-01-01
 export const NAV_FIRST_DAY = 20454
 

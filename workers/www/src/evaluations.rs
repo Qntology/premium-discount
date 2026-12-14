@@ -172,6 +172,75 @@ pub fn sha256_hex(text: &str) -> String {
     hex(&Sha256::digest(text.as_bytes()))
 }
 
+/// 선택적 supersedes 증빙 원문용 최소 문장. D1 에 원문을 저장하지 않고 조건 한정자만 비교한다.
+/// `normalize` 로 구두점·조사를 정리하고 RuleAnalyzer 로 역할을 채워 `"1페이즈:"`, `"(모바일)"`
+/// 같은 실제 평가문에서도 ConditionDisjointGuard 가 한정자를 놓치지 않게 한다.
+fn witness_sentence(text: &str) -> premium_discount_relay::Sentence {
+    use premium_discount_nms::analyze::{mark_negation, RuleAnalyzer};
+    use premium_discount_nms::normalize::normalize;
+
+    let mut normalized = normalize(text);
+    RuleAnalyzer::roles(&mut normalized.words);
+    mark_negation(&mut normalized.words);
+    let tokens = normalized
+        .words
+        .iter()
+        .map(|w| {
+            let lemma = if !w.lemma.is_empty() {
+                w.lemma.clone()
+            } else if !w.stem.is_empty() {
+                w.stem.clone()
+            } else {
+                w.surface.clone()
+            };
+            let upos = if !w.upos.is_empty() {
+                w.upos.clone()
+            } else if w.surface.chars().any(|c| c.is_ascii_digit()) {
+                "NUM".into()
+            } else {
+                "NOUN".into()
+            };
+            premium_discount_relay::Token {
+                text: w.surface.clone(),
+                lemma,
+                upos,
+                deprel: if w.deprel.is_empty() { "dep".into() } else { w.deprel.clone() },
+                head: w.head.unwrap_or(0),
+            }
+        })
+        .collect();
+    premium_discount_relay::Sentence {
+        text: text.to_string(),
+        tokens,
+    }
+}
+
+/// ConditionDisjointGuard: 양쪽에 조건 한정자가 있고 서로 다르면 대체가 아니라 공존이다.
+pub fn supersede_witness_conditions_disjoint(old_text: &str, new_text: &str) -> bool {
+    use premium_discount_relay::{condition_qualifiers, Claim, ConditionDisjointGuard};
+    let (old_q, _) = condition_qualifiers(&witness_sentence(old_text));
+    let (new_q, _) = condition_qualifiers(&witness_sentence(new_text));
+    let old = Claim {
+        qualifiers: old_q,
+        ..Claim::default()
+    };
+    let new = Claim {
+        qualifiers: new_q,
+        ..Claim::default()
+    };
+    ConditionDisjointGuard::are_disjoint(&old, &new)
+}
+
+/// bcc 는 SHA-256 이 아니라 NFC·공백 정규화 뒤의 hashId 콘텐츠 주소다. 정규화 규칙을 재사용한다.
+pub fn supersede_witness_bcc_matches(stored_bcc: Option<&str>, text: &str) -> bool {
+    let Some(stored) = stored_bcc.filter(|b| !b.is_empty()) else {
+        return false;
+    };
+    premium_discount_schema::address::content_address(text)
+        .map(|addr| addr.eq_ignore_ascii_case(stored))
+        .unwrap_or(false)
+}
+
 /// `uuidv7()` 의 계산 — 앞 48비트는 밀리초(`Math.floor(ms / 2 ** k) & 0xff`), 버전 7, 변형 10
 pub fn uuidv7_from(ms: f64, mut b: [u8; 16]) -> String {
     let byte = |x: f64| (x.floor() as i64 & 0xff) as u8;
@@ -584,9 +653,25 @@ mod wasm {
             return Err(validation_error("old and new must be different evaluations"));
         }
 
+        // 무원문 원칙: 평소에는 UUID 만 받는다. 선택적 증빙이 있으면 bcc 대조·조건 가드에만
+        // 메모리에서 쓰고 저장·로그하지 않는다. UUID-only 경로의 SQL 은 기존과 동일하게 유지한다.
+        let witness = match (body.get("old_text"), body.get("new_text")) {
+            (o, n) if o.is_nullish() && n.is_nullish() => None,
+            (o, n) if o.as_str().is_some() && n.as_str().is_some() => {
+                Some((parse_text(&o)?, parse_text(&n)?))
+            }
+            _ => {
+                return Err(validation_error(
+                    "old_text and new_text must be provided together",
+                ))
+            }
+        };
+
         const HEAD: &str = r#"SELECT "from", "cc", "to", "created_at" FROM evaluations WHERE "id" = ?1"#;
-        let older = d1_first(env, HEAD, &[V::from(old_id.as_str())]).await?;
-        let newer = d1_first(env, HEAD, &[V::from(new_id.as_str())]).await?;
+        const HEAD_WITH_BCC: &str = r#"SELECT "from", "cc", "to", "bcc", "created_at" FROM evaluations WHERE "id" = ?1"#;
+        let head_sql = if witness.is_some() { HEAD_WITH_BCC } else { HEAD };
+        let older = d1_first(env, head_sql, &[V::from(old_id.as_str())]).await?;
+        let newer = d1_first(env, head_sql, &[V::from(new_id.as_str())]).await?;
         if !older.truthy() || !newer.truthy() {
             return Ok(json(error("evaluation not found"), 404, origin));
         }
@@ -604,6 +689,25 @@ mod wasm {
         let rep = V::from(reporter.as_str());
         if !strict_eq(&rep, &older.get("from")) && !strict_eq(&rep, &newer.get("from")) {
             return Ok(json(error("only an author of old or new can report it"), 403, origin));
+        }
+        if let Some((old_text, new_text)) = &witness {
+            if !supersede_witness_bcc_matches(older.get("bcc").as_str(), old_text) {
+                return Err(Throw {
+                    name: HASH_MISMATCH_ERROR,
+                    message: "old_text does not match stored bcc".into(),
+                });
+            }
+            if !supersede_witness_bcc_matches(newer.get("bcc").as_str(), new_text) {
+                return Err(Throw {
+                    name: HASH_MISMATCH_ERROR,
+                    message: "new_text does not match stored bcc".into(),
+                });
+            }
+            if supersede_witness_conditions_disjoint(old_text, new_text) {
+                return Err(validation_error(
+                    "old and new have disjoint conditions and must coexist",
+                ));
+            }
         }
         let record = obj! { "old_id" => old_id.as_str(), "new_id" => new_id.as_str(), "reporter" => reporter.as_str() };
 
@@ -1068,6 +1172,21 @@ mod tests {
         // T0 = 1763380800000 = 0x019a91afaa00
         let id = uuidv7_from(1763380800000.0, [0xff; 16]);
         assert_eq!(id, "019a91af-aa00-7fff-bfff-ffffffffffff");
+    }
+
+    #[test]
+    fn supersede_witness_checks_bcc_and_disjoint_conditions_without_plaintext_storage() {
+        let old = "  SurfaceError:\n\tOutdated  ";
+        let bcc = premium_discount_schema::address::content_address(old).unwrap();
+        assert!(supersede_witness_bcc_matches(Some(&bcc), old));
+        assert!(!supersede_witness_bcc_matches(Some(&bcc), "다른 문장"));
+        assert!(!supersede_witness_bcc_matches(None, old), "bcc 없는 과거 행은 증빙 검증을 통과하지 않는다");
+
+        assert!(supersede_witness_conditions_disjoint("1페이즈 피해 20%", "2페이즈 피해 15%"));
+        assert!(supersede_witness_conditions_disjoint("1페이즈: 피해 20%", "2페이즈: 피해 15%"));
+        assert!(supersede_witness_conditions_disjoint("(모바일) 피해 20%", "(PC) 피해 15%"));
+        assert!(!supersede_witness_conditions_disjoint("1페이즈 피해 20%", "1페이즈 피해 15%"));
+        assert!(!supersede_witness_conditions_disjoint("피해 20%", "피해 15%"));
     }
 
     #[test]

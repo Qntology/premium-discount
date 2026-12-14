@@ -13,6 +13,10 @@
 //!
 //! v2(`pd-verdict/2`)는 규칙이 같고 매개변수만 넓다: 관측 종류 [`IMPLICIT`](접근성 행동 로그, 가중치 0.3)와
 //! 트랙 [`NAV`](화면 · 영역, web 과 같은 값)가 더해졌다. 판정 행은 recipe 를 남기고, recipe 가 다른 판정끼리는 비교하지 않는다.
+//!
+//! v3(`pd-verdict/3`)는 3번의 기준선을 동료 풀에서만 만든다: 판정 대상 자신의 값을 빼고([`Baseline::without_value`])
+//! `|v − μ|` · `sd` 를 다시 묶는다. 로컬 원장(`premium-discount-sds` 의 `Moments::without`)이 이미 쓰는 자기 배제를
+//! 서버 스코프 기준선에도 같은 규칙으로 적용한다. v1 · v2 는 같은 코드가 `self_exclusive = false` 로 지나간다.
 
 use std::collections::BTreeMap;
 
@@ -20,6 +24,8 @@ use serde::{Deserialize, Serialize};
 
 pub const RECIPE_V1: &str = "pd-verdict/1";
 pub const RECIPE_V2: &str = "pd-verdict/2";
+/// `pd-verdict/3`: v2 의 매개변수에 순위 기준선의 자기 제외를 더한다 (교차 감사 취약점 E). v1 · v2 판정은 그대로 재현된다.
+pub const RECIPE_V3: &str = "pd-verdict/3";
 
 /// 접근성 내비게이션의 행동 로그가 에피소드마다 남기는 관측 종류 (v2)
 pub const IMPLICIT: &str = "implicit";
@@ -87,6 +93,30 @@ pub struct Baseline {
     pub sd: f64,
 }
 
+impl Baseline {
+    /// 동료 풀에서 판정 대상 하나를 뺀 기준선 ([`crate::mechanics`](premium_discount_sds) 의 `Moments::without` 와 같은 뜻).
+    ///
+    /// (n, mean, sd) 가 충분히 통계량을 담고 있어 O(1) 이다: `sum = n·mean`, `sum² = n·(sd² + mean²)`
+    /// (모집단 표준편차)에서 항 하나를 빼고 다시 묶는다. 크론이 스코프마다 전체 값을 다시 읽지 않고도
+    /// 자기 제외를 정확히 되풀이할 수 있도록, D1 은 `verdict_scopes` 에 합계 두 개를 같이 둔다
+    /// (workers/migrations/0017).
+    pub fn without_value(&self, v: f64) -> Baseline {
+        if self.n == 0 {
+            return *self;
+        }
+        let n = self.n as f64;
+        let rest = self.n - 1;
+        if rest == 0 {
+            return Baseline { n: 0, mean: 0.0, sd: 0.0 };
+        }
+        let sum = n * self.mean - v;
+        let sum_sq = n * (self.sd * self.sd + self.mean * self.mean) - v * v;
+        let mean = sum / rest as f64;
+        let var = (sum_sq / rest as f64 - mean * mean).max(0.0);
+        Baseline { n: rest, mean, sd: var.sqrt() }
+    }
+}
+
 /// 스코프 단계마다 판정된 값의 분포 (판정하는 항목 자신도 포함)
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
 pub struct Baselines {
@@ -145,6 +175,10 @@ pub struct Params {
     pub tracks: BTreeMap<String, TrackParams>,
     /// 관측 종류별 기본 가중치 (관측을 만드는 쪽이 `Obs::weight` 에 넣는다. 판정 함수는 weight 만 본다)
     pub weights: BTreeMap<String, f64>,
+    /// `pd-verdict/3` 만 true: 순위 기준선을 만들 때 판정 대상 자기를 뺀다 ([`Baseline::without_value`]).
+    /// 계약 파일 v1 · v2 는 이 필드가 없어 기본값(false)으로 읽히고, 그대로 판정된다.
+    #[serde(default)]
+    pub self_exclusive: bool,
 }
 
 impl Params {
@@ -160,6 +194,7 @@ impl Params {
         };
         Params {
             k: 2.0,
+            self_exclusive: false,
             eps: 0.05,
             enter: 0.5,
             exit: 0.3,
@@ -200,11 +235,21 @@ impl Params {
         p
     }
 
+    /// `pd-verdict/3`: v2 + 순위 기준선에서 판정 대상 자기를 뺀다 ([`Baseline::without_value`]).
+    /// 소표본 스코프(secondary min_obs 5, primary 3 …)에서는 자기 하나가 평균에 섞여 `|v − μ|` 를
+    /// 20 %(5표) · 33 %(3표)까지 줄여 등급 진입 장벽을 왜곡한다.
+    pub fn v3() -> Params {
+        let mut p = Params::v2();
+        p.self_exclusive = true;
+        p
+    }
+
     /// recipe 이름의 매개변수. 모르는 이름은 None
     pub fn for_recipe(recipe: &str) -> Option<Params> {
         match recipe {
             RECIPE_V1 => Some(Params::v1()),
             RECIPE_V2 => Some(Params::v2()),
+            RECIPE_V3 => Some(Params::v3()),
             _ => None,
         }
     }
@@ -301,9 +346,13 @@ pub fn judge(evidence: f64, value: f64, cx: &Context<'_>, params: &Params) -> Ve
 /// [`judge`] 를 주어진 초월 함수로
 pub fn judge_in(math: &Math, evidence: f64, value: f64, cx: &Context<'_>, params: &Params) -> Verdict {
     let (e, v) = (evidence, value);
-    let base = Level::ALL
-        .into_iter()
-        .find_map(|lv| cx.baselines.get(lv).filter(|b| b.n >= cx.track.min_obs.get(lv)).map(|b| (lv, b)));
+    // v3: 판정 대상 자신을 뺀 동료 풀로 순위를 매긴다. 빼고 남는 표가 min_obs 보다 적으면 그 단계는 쓰지
+    // 않는다 — 자기 한 표가 채운 자릿수로 기준선을 인정하던 것을 바로잡는다.
+    let base = Level::ALL.into_iter().find_map(|lv| {
+        let b = cx.baselines.get(lv)?;
+        let peer = if params.self_exclusive { b.without_value(value) } else { b };
+        (peer.n >= cx.track.min_obs.get(lv)).then_some((lv, peer))
+    });
     let level = base.map(|(lv, _)| lv);
     let r = base.map(|(_, b)| (math.tanh)((v - b.mean) / (b.sd + params.eps)));
     let (win, loss) = match cx.duel {
@@ -534,6 +583,7 @@ mod tests {
     // 계약은 이 저장소의 contracts/ 에 있다 (crates/premium-discount-verdict/src 에서 세 단계 위)
     const CONTRACT_V1: &str = include_str!("../../../contracts/verdict_v1.json");
     const CONTRACT_V2: &str = include_str!("../../../contracts/verdict_v2.json");
+    const CONTRACT_V3: &str = include_str!("../../../contracts/verdict_v3.json");
 
     #[derive(Deserialize)]
     struct Contract {
@@ -592,6 +642,48 @@ mod tests {
             assert_eq!(same.expect, old.expect, "{} 기대값", old.name);
         }
         assert!(v2.cases.iter().any(|n| n.case.track == NAV && n.case.obs.iter().any(|o| o.kind == IMPLICIT)));
+    }
+
+    #[test]
+    fn v3_params_and_every_case_match_the_contract() {
+        let v3 = check(CONTRACT_V3, RECIPE_V3, Params::v3(), 30);
+        // 같은 입력에서 자기 제외가 결과를 움직인 사례가 실제로 있다 (규칙이 문서와 일치한다는 증거)
+        let v2 = check(CONTRACT_V2, RECIPE_V2, Params::v2(), 25);
+        let moved = v2
+            .cases
+            .iter()
+            .filter(|old| {
+                let same = v3.cases.iter().find(|n| n.name == old.name).expect("v3 는 v2 사례를 그대로 담는다");
+                same.expect.rank != old.expect.rank || same.expect.tier != old.expect.tier
+            })
+            .count();
+        assert!(moved >= 10, "자기 제외가 {moved}개의 순위 · 등급을 움직였다 — 계약이 실제로 갈려야 한다");
+        // v3 는 v1 · v2 의 규칙을 지운다: 근거 · 값 계산은 그대로이고 기준선만 다르다
+        for old in &v2.cases {
+            let same = v3.cases.iter().find(|n| n.name == old.name).unwrap();
+            assert_eq!(same.case, old.case, "{} 입력", old.name);
+            assert!((same.expect.evidence - old.expect.evidence).abs() <= 1e-12, "{} 근거량", old.name);
+            assert!((same.expect.value - old.expect.value).abs() <= 1e-12, "{} 값", old.name);
+        }
+    }
+
+    #[test]
+    fn without_value_matches_a_baseline_rebuilt_from_the_peer_values() {
+        // (n, mean, sd) 로 되감는 자기 제외가 전체 풀을 다시 읽은 것과 같아야 한다 (모집단 표준편차)
+        let values = [0.42f64, -0.11, 0.93, 0.07, -0.55, 0.28, 0.61, -0.02];
+        let all = baseline_of(&values);
+        for (i, &v) in values.iter().enumerate() {
+            let peers: Vec<f64> = values.iter().copied().enumerate().filter(|(j, _)| *j != i).map(|(_, x)| x).collect();
+            let want = baseline_of(&peers);
+            let got = all.without_value(v);
+            assert_eq!(got.n, want.n);
+            assert!((got.mean - want.mean).abs() < 1e-12, "{i} mean: {} vs {}", got.mean, want.mean);
+            assert!((got.sd - want.sd).abs() < 1e-12, "{i} sd: {} vs {}", got.sd, want.sd);
+        }
+        // 한 표뿐인 스코프는 빼면 남는 게 없다
+        let lone = Baseline { n: 1, mean: 0.7, sd: 0.0 };
+        assert_eq!(lone.without_value(0.7), Baseline { n: 0, mean: 0.0, sd: 0.0 });
+        assert_eq!(Baseline { n: 0, mean: 0.0, sd: 0.0 }.without_value(0.3).n, 0);
     }
 
     #[test]

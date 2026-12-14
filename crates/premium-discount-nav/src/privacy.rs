@@ -21,6 +21,10 @@ pub const NAME_MAX_CHARS: usize = 40;
 /// 숫자가 이만큼 이상 든 낱말은 개인정보로 본다 (전화 · 카드 · 계좌 · 주민등록번호 조각)
 const PRIVATE_DIGITS: usize = 4;
 
+/// WS-3: 인라인 가림 영역이 민감 후보를 이 비율 이상 덮을 때만 그 후보를 전체 화면 잠금 판정에서 뺀다.
+/// 1픽셀 스침(구 `overlaps`)으로 비밀번호·결제 칸의 잠금이 풀리지 않도록 하는 Fail-Closed 하한이다.
+pub const INLINE_CONTAIN_MIN: f32 = 0.85;
+
 /// 이 말 바로 앞뒤의 2 ~ 3자리 숫자는 보안코드로 본다
 const SECURITY_CODE_WORDS: [&str; 5] = ["cvc", "cvv", "otp", "인증번호", "보안코드"];
 
@@ -249,14 +253,21 @@ pub struct InlineRedactionZone {
     pub kind: RedactionKind,
 }
 
-/// [`evaluate_privacy`] 에 인라인 가림 영역을 더한 판정: 인라인 영역과 겹친 후보는 트리 · 키패드 · 시드 구문 판정에서 빼고(비밀
-/// 한 줄 · 민감한 칸 하나로 창 전체를 잠그지 않는다), 그 영역을 토스트와 함께 가린다. 창 · 시드 구문(제목) · 비전 신호의 잠금은
-/// 그대로다. 영역이 없으면 [`evaluate_privacy`] 와 같다
+/// [`evaluate_privacy`] 에 인라인 가림 영역을 더한 판정: 민감 후보가 인라인 영역 안에
+/// [`INLINE_CONTAIN_MIN`] 이상 포괄될 때만 그 후보를 트리 · 키패드 · 시드 구문 판정에서 뺀다
+/// (비밀 한 줄 · 민감한 칸 하나로 창 전체를 잠그지 않되, 1픽셀 접촉으로는 잠금을 풀지 않는다).
+/// 그 영역을 토스트와 함께 가린다. 창 · 시드 구문(제목) · 비전 신호의 잠금은 그대로다.
+/// 영역이 없으면 [`evaluate_privacy`] 와 같다.
 pub fn evaluate_privacy_inline(input: &PrivacyProbeInput<'_>, inline: &[InlineRedactionZone]) -> PrivacyShield {
     if inline.is_empty() {
         return evaluate_privacy(input);
     }
-    let outside: Vec<Region> = input.regions.iter().filter(|r| !inline.iter().any(|z| overlaps(&z.rect, &r.rect))).cloned().collect();
+    let outside: Vec<Region> = input
+        .regions
+        .iter()
+        .filter(|r| !inline.iter().any(|z| r.rect.containment(&z.rect) >= INLINE_CONTAIN_MIN))
+        .cloned()
+        .collect();
     let narrowed = PrivacyProbeInput { regions: &outside, ..*input };
     if let Some(trigger) = privacy_triggers(&narrowed).first() {
         return PrivacyShield::FullLockdown(*trigger);
@@ -1204,6 +1215,35 @@ mod tests {
         assert_eq!(evaluate_privacy_inline(&protected, &zone).trigger(), Some(PrivacyTrigger::DisplayAffinityProtected));
         assert_eq!(evaluate_privacy_inline(&plain, &[]), evaluate_privacy(&plain));
         assert_eq!(serde_json::to_value(RedactionKind::SensitiveDocumentCell).unwrap(), "sensitive_document_cell");
+    }
+
+    #[test]
+    fn inline_mask_needs_85_percent_containment_not_one_pixel_contact() {
+        let mut password = region("form>input#pw", Role::Input, "비밀번호", (0.10, 0.10, 0.20, 0.10), Source::Tree);
+        password.sensitive = true;
+        let screen = [password];
+        let probe = regions_only(&screen);
+        let mask = |w| [InlineRedactionZone { rect: Rect::new(0.10, 0.10, w, 0.10).unwrap(), kind: RedactionKind::InlineSecretLine }];
+
+        // 1픽셀·80% 스침은 잠금을 풀지 못한다 (Fail-Closed)
+        let one_pixel = [InlineRedactionZone {
+            rect: Rect::new(0.299, 0.10, 0.001, 0.10).unwrap(),
+            kind: RedactionKind::InlineSecretLine,
+        }];
+        assert_eq!(
+            evaluate_privacy_inline(&probe, &one_pixel),
+            PrivacyShield::FullLockdown(PrivacyTrigger::TreeSensitiveField)
+        );
+        assert_eq!(
+            evaluate_privacy_inline(&probe, &mask(0.16)),
+            PrivacyShield::FullLockdown(PrivacyTrigger::TreeSensitiveField),
+            "80% containment is below INLINE_CONTAIN_MIN"
+        );
+
+        // 90% 포괄은 인라인 가림만 허용한다
+        let shield = evaluate_privacy_inline(&probe, &mask(0.18));
+        assert_eq!(shield, PrivacyShield::PartialRedaction { zones: vec![mask(0.18)[0].rect] });
+        assert!(shield.record());
     }
 
     #[test]

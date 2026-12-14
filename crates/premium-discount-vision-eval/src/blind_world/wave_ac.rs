@@ -457,8 +457,15 @@ pub fn bn_230(ctx: &Ctx) -> CaseOutcome {
 pub fn bn_231(ctx: &Ctx) -> CaseOutcome {
     let mut out = CaseOutcome::new(ctx.id());
     let mut sink = TraceSink::default();
-    // L1: a 400-line audit chain; louis-vision keeps a copy of its head (the cross-app anchor)
-    let dir = std::env::temp_dir().join(format!("pd-bn231-{}", ctx.seed));
+    // L1: a 400-line audit chain; louis-vision keeps a copy of its head (the cross-app anchor).
+    // 같은 시드라도 테스트가 병렬 실행될 수 있으므로 프로세스 안에서 유일한 임시 경로를 쓴다.
+    static NEXT_BN231_DIR: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let unique = NEXT_BN231_DIR.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!(
+        "pd-bn231-{}-{}-{unique}",
+        std::process::id(),
+        ctx.seed
+    ));
     let _ = std::fs::remove_dir_all(&dir);
     let head = AuditLog::open(&dir, "worm-2026", 512).ok().map(|mut log| {
         for k in 0..400 {

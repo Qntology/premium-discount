@@ -25,7 +25,7 @@ const SQL_UPDATE_TRIAL = 'UPDATE nav_trials SET "runs" = "runs" + ?5, "premium" 
 const SQL_COURSE_ROW = 'SELECT * FROM nav_courses WHERE "course" = ?1'
 const SQL_INSERT_COURSE = 'INSERT INTO nav_courses ("course", "app", "steps", "runs", "premium", "discount", "record", "sums", "last_day") VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9) ON CONFLICT ("course") DO NOTHING'
 const SQL_UPDATE_COURSE = 'UPDATE nav_courses SET "runs" = "runs" + 1, "premium" = "premium" + ?4, "discount" = "discount" + ?5, "record" = ?6, "sums" = ?7, "last_day" = MAX("last_day", ?8) WHERE "course" = ?1 AND "record" = ?2 AND "sums" = ?3'
-const SQL_COUNT_UP = 'INSERT INTO nav_counts ("hash", "day", "type", "recipe", "n") VALUES (?1, ?2, ?3, ?4, 1)\n\t\t\t\t ON CONFLICT ("hash", "day", "type", "recipe") DO UPDATE SET "n" = "n" + 1'
+const SQL_COUNT_UP = 'INSERT INTO nav_counts ("hash", "day", "type", "recipe", "n", "intra_n", "intra_up", "intra_down") VALUES (?1, ?2, ?3, ?4, 1, 1, ?5, ?6)\n\t\t\t\t ON CONFLICT ("hash", "day", "type", "recipe") DO UPDATE SET\n\t\t\t\t "n" = nav_counts."n" + 1,\n\t\t\t\t "intra_n" = CASE WHEN nav_counts."intra_n" = nav_counts."n" THEN nav_counts."n" + 1 ELSE 0 END,\n\t\t\t\t "intra_up" = CASE WHEN nav_counts."intra_n" = nav_counts."n" THEN nav_counts."intra_up" + ?5 ELSE 0 END,\n\t\t\t\t "intra_down" = CASE WHEN nav_counts."intra_n" = nav_counts."n" THEN nav_counts."intra_down" + ?6 ELSE 0 END'
 const SQL_VECTOR = 'INSERT INTO nav_vectors ("hash", "space", "dims", "vector", "day") VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT DO NOTHING'
 const changesOf = (res: any) => Number(res?.meta?.changes ?? 0)
 // 이 요청이 내 콜렉션의 한 행에 더한 런들: 수(상대 갱신) · 그 런들 중 최고 기록(처음으로 가장 빠른 것) · 가장 늦은 날짜
@@ -227,7 +227,11 @@ export async function storeRuns(db: D1Database, account: NavAccount, items: unkn
 				add(db.prepare(SQL_INSERT_COURSE).bind(t.course, t.app, t.steps, t.runs, t.premium, t.discount, JSON.stringify(t.record), JSON.stringify(t.sums), t.last_day), { kind: 'course', course: t.course, insert: true })
 			}
 		}
-		const countUp = (hash: string, day: number, type: 1 | -1) => db.prepare(SQL_COUNT_UP).bind(hash, day, type, NAV_RECIPE)
+		const countUp = (hash: string, day: number, type: 1 | -1) => {
+		const offset = Math.min(Math.max(nowMs - day * 86_400_000, 0), 86_400_000)
+		const f = 2 ** (offset / (14 * 86_400_000))
+		return db.prepare(SQL_COUNT_UP).bind(hash, day, type, NAV_RECIPE, type === 1 ? f : 0, type === -1 ? f : 0)
+	}
 		for (const run of fresh) {
 			if (run.type !== 0) add(countUp(run.course, run.day, run.type))
 		}

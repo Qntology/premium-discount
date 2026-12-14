@@ -49,6 +49,7 @@ fn ev(kind: EventKind, href: &str, sid: &str, seq: u32, t_ms: i64) -> WebEvent {
         related: vec![],
         rage: false,
         dwell_ms: None,
+        target_a11y_node_count: None,
         flips: None,
         field: None,
         dirty: None,
@@ -502,6 +503,34 @@ fn a_screen_reader_peek_and_return_is_not_a_friction_trap() {
     // a rage click in the dialog, or leaving after coming back, is still friction
     assert_eq!(run(Some(tts), true, false), (WebElementKind::FrictionTrap, 0));
     assert_eq!(run(Some(tts), false, true), (WebElementKind::FrictionTrap, 0));
+}
+
+#[test]
+fn inaccessible_media_gap_does_not_charge_the_origin_choice() {
+    use premium_discount_analytic::funnel::{canonical_of, post_pick_windows_v2, AbandonPolicy, DebiasedChoiceBook};
+    use premium_discount_nav::BehaviorParams;
+    let params = BehaviorParams::default();
+    let peek_btn = button("spec-image", "통이미지 상세");
+    let other = button("basic", "기본 설정");
+    let next_btn = button("save", "저장");
+    let key = canonical_of(&page_hash("https://app.example/settings").unwrap(), &peek_btn).stable_key;
+
+    let mut clean = options_peek_session("empty", &peek_btn, &[other.clone()], &next_btn, false, false);
+    clean[2].target_a11y_node_count = Some(0);
+    let windows = post_pick_windows_v2(&clean, &params, AbandonPolicy::Always);
+    let w = windows.iter().find(|w| w.choice.stable_key == key).expect("선택 구간");
+    assert!(w.inaccessible_media_gap, "{w:?}");
+    assert!(!w.abandoned && w.friction == 0.0, "출발 선택지에 마찰·이탈을 귀속하지 않는다: {w:?}");
+    let mut book = DebiasedChoiceBook::default();
+    assert!(book.observe_window(w, params.eps).is_none(), "FrictionTrap 기준선에도 넣지 않는다");
+
+    // 같은 통이미지 페이지라도 광클 등 교란 신호가 있으면 대상 페이지 결함으로 덮지 않는다
+    let mut dirty = options_peek_session("dirty", &peek_btn, &[other], &next_btn, true, false);
+    dirty[2].target_a11y_node_count = Some(0);
+    let windows = post_pick_windows_v2(&dirty, &params, AbandonPolicy::Always);
+    let w = windows.iter().find(|w| w.choice.stable_key == key).expect("선택 구간");
+    assert!(!w.inaccessible_media_gap, "{w:?}");
+    assert!(w.abandoned && w.friction > 0.0, "{w:?}");
 }
 
 #[test]

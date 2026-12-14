@@ -427,9 +427,15 @@ async function refreshScope(env: Env, s: Scope, now: number): Promise<Baseline> 
 	} else {
 		rs = await env.DB.prepare(`SELECT "value" FROM eval_verdicts WHERE "evidence" >= ?1`).bind(min).all<{ value: number }>()
 	}
-	const b = baselineOf(rs.results.map((r) => r.value))
-	await env.DB.prepare(`INSERT OR REPLACE INTO verdict_scopes ("scope_key", "n", "mean", "sd", "updated_at") VALUES (?1, ?2, ?3, ?4, ?5)`)
-		.bind(s.key, b.n, b.mean, b.sd, now)
+	const values = rs.results.map((r) => r.value)
+	const b = baselineOf(values)
+	// (n, mean, sd) 와 함께 합계 · 제곱합을 둔다 (workers/migrations/0017). pd-verdict/3 은 판정 대상 자기를
+	// 뺀 동료 풀로 순위를 매기는데, 이 두 수로 그 차감을 값 다시 읽기 없이 O(1) 로 되감을 수 있다
+	// (로컬 원장 premium-discount-sds 의 Moments::without 도 같은 충분통계량을 쓴다)
+	const sumV = values.reduce((a, x) => a + x, 0)
+	const sumV2 = values.reduce((a, x) => a + x * x, 0)
+	await env.DB.prepare(`INSERT OR REPLACE INTO verdict_scopes ("scope_key", "n", "mean", "sd", "sum_v", "sum_v2", "updated_at") VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)`)
+		.bind(s.key, b.n, b.mean, b.sd, sumV, sumV2, now)
 		.run()
 	return b
 }
