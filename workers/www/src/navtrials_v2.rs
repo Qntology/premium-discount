@@ -626,7 +626,7 @@ mod tests {
         let Ok(path) = std::env::var("PD_HOST_RECEIPTS") else {
             return;
         };
-        let pd_rev = std::env::var("PD_LIB_PIN_REV").unwrap_or_else(|_| "c5564f4d38643d9f7709e72b88f1025f8bf63756".into());
+        let pd_rev = std::env::var("PD_LIB_PIN_REV").unwrap_or_else(|_| "39fa4f31d5be69d1a4aac3fa2e8a7b88b1c78d93".into());
         let line = serde_json::json!({
             "obligation_id": "HOST-BN140-QUOTA-D-SERVER",
             "repo": "premium-discount",

@@ -178,7 +178,7 @@ mod tests {
     fn contract() -> HostObligationContract {
         HostObligationContract {
             contract: "host_obligations_v1".into(),
-            pinned_pd_rev: "c5564f4d38643d9f7709e72b88f1025f8bf63756".into(),
+            pinned_pd_rev: "39fa4f31d5be69d1a4aac3fa2e8a7b88b1c78d93".into(),
             obligations: vec![HostObligationSpec {
                 obligation_id: "HOST-BND03-BRIEF-IOU".into(),
                 scenario_id: "BN-D03".into(),
@@ -196,7 +196,7 @@ mod tests {
             obligation_id: "HOST-BND03-BRIEF-IOU".into(),
             repo: "raon-zena".into(),
             module: "crates/zena-core/src/brief.rs".into(),
-            pd_rev: "c5564f4d38643d9f7709e72b88f1025f8bf63756".into(),
+            pd_rev: "39fa4f31d5be69d1a4aac3fa2e8a7b88b1c78d93".into(),
             passed: true,
             metric_value: 0.04,
             test_id: "brief::high_magnification_overlay_iou".into(),
