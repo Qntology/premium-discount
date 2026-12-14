@@ -88,6 +88,53 @@ pub fn double_center_guarded(raw: &[Vec<f32>]) -> Vec<Vec<f32>> {
     double_center(raw)
 }
 
+/// Default null-similarity of the virtual `NONE_CLASS` dustbin (report 1 §3.4, report 2 §2.2):
+/// the corrected-granite background cosine a span sits at when it names nothing.
+pub const NONE_CLASS_TAU_NULL: f32 = 0.48;
+
+/// [`double_center`] over the matrix augmented with a virtual `NONE_CLASS` row and column filled
+/// with `tau_null`, returned in the original shape with every cell that the abstention beats masked
+/// to [`ABSENT`]: a field keeps a line only when its residual clears both its own `NONE` column and
+/// that line's `NONE` row.
+///
+/// The augmentation is what the degenerate shapes cannot survive on their own. A 2×2 centering is
+/// exactly `R = (s11+s22-s12-s21)/4 · [[+1,-1],[-1,+1]]`, so a pure-noise row earns the same residual
+/// and the same margin as a genuine one, whatever its raw score. The dustbin stays *outside* the
+/// assignment: a single shared `NONE` column could be claimed by one row only, leaving the other
+/// noise rows to fight over real lines, and it would report those claims as held ties.
+pub fn double_center_with_none(raw: &[Vec<f32>], tau_null: f32) -> Vec<Vec<f32>> {
+    let line_count = raw.iter().map(Vec::len).max().unwrap_or(0);
+    if raw.is_empty() || line_count == 0 {
+        return Vec::new();
+    }
+    let mut aug: Vec<Vec<f32>> = Vec::with_capacity(raw.len() + 1);
+    for row in raw {
+        let mut r = row.clone();
+        r.resize(line_count, ABSENT);
+        r.push(tau_null);
+        aug.push(r);
+    }
+    aug.push(vec![tau_null; line_count + 1]);
+    let c = double_center(&aug);
+    let none_row = c[raw.len()].clone();
+    c.into_iter()
+        .take(raw.len())
+        .map(|row| {
+            let abstain = row[line_count];
+            (0..line_count)
+                .map(|l| {
+                    let v = row[l];
+                    if v != ABSENT && v > abstain && v > none_row[l] {
+                        v
+                    } else {
+                        ABSENT
+                    }
+                })
+                .collect()
+        })
+        .collect()
+}
+
 /// Shape of one line's competition.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TieKind {
@@ -572,6 +619,57 @@ mod tests {
             exclusive_assign(&c, 0.0, 0.0).iter().map(|r| r.map(|x| x.0)).collect::<Vec<_>>(),
             vec![Some(1), Some(0), Some(2)]
         );
+    }
+
+    #[test]
+    fn none_class_dustbin_absorbs_the_pure_noise_row_of_a_two_by_two() {
+        // Cross-audit 취약점 C counter-example: span 0 matches slot A at 0.88, span 1 is pure
+        // footer noise at 0.29/0.31. Plain 2×2 centring is exactly (s11+s22-s12-s21)/4 · [[+1,-1],[-1,+1]],
+        // so both rows earn the same residual and the same margin, and the noise row takes slot B.
+        let raw = vec![vec![0.88, 0.42], vec![0.29, 0.31]];
+        let plain = double_center(&raw);
+        assert!(near(plain[0][0], plain[1][1]) && near(plain[0][1], plain[1][0]), "{plain:?}");
+        let (m0, m1) = (plain[0][0] - plain[0][1], plain[1][1] - plain[1][0]);
+        assert!(near(m0, m1) && m0 > 0.0, "identical margins: {m0} vs {m1}");
+        assert_eq!(
+            exclusive_assign(&plain, 0.0, 0.0).iter().map(|x| x.map(|y| y.0)).collect::<Vec<_>>(),
+            vec![Some(0), Some(1)],
+            "the noise span is misassigned to slot B"
+        );
+
+        // With a tau_null = 0.48 dustbin: the matching span keeps slot A by a clear margin over NONE,
+        // and the noise span's only cell is masked, so it abstains.
+        let c = double_center_with_none(&raw, 0.48);
+        assert_eq!((c.len(), c[0].len()), (2, 2), "the dustbin stays outside the assignment");
+        assert!(near(c[0][0], 0.2144), "span 0 vs slot A: {:?}", c[0]);
+        assert!(c[1].iter().all(|&v| v == ABSENT), "the noise row must be fully masked: {:?}", c[1]);
+        let a = exclusive_assign(&c, 0.0, 0.0);
+        assert_eq!(a[0].map(|x| x.0), Some(0), "span 0 keeps slot A");
+        assert_eq!(a[1], None, "span 1 abstains");
+
+        // Several noise rows at once: a single shared dustbin slot would let only the first abstain,
+        // the rest would still occupy real lines. Masking abstains every one of them.
+        let many = vec![
+            vec![0.88, 0.42],
+            vec![0.29, 0.31],
+            vec![0.30, 0.28],
+            vec![0.27, 0.33],
+        ];
+        let cm = double_center_with_none(&many, 0.48);
+        let am = exclusive_assign(&cm, 0.0, 0.0);
+        assert_eq!(am[0].map(|x| x.0), Some(0), "the matching row keeps its line: {am:?}");
+        assert!(
+            am[1..].iter().all(Option::is_none),
+            "every noise row abstains, none steals a leftover line: {am:?}"
+        );
+
+        // Ragged input is padded before augmentation, and absent cells stay absent.
+        let ragged = vec![vec![0.9, ABSENT], vec![0.1, 0.2], vec![0.5]];
+        let r = double_center_with_none(&ragged, 0.48);
+        assert_eq!((r.len(), r[0].len()), (3, 2));
+        assert_eq!(r[0][1], ABSENT);
+        assert!(double_center_with_none(&[], 0.48).is_empty());
+        assert!(double_center_with_none(&[vec![]], 0.48).is_empty());
     }
 
     #[test]

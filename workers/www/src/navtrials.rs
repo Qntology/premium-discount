@@ -59,6 +59,15 @@ pub const TRIAL_SCHEMA: &str = "trial/1";
 pub const NAV_RECIPE: &str = "pd-verdict/2";
 /// `DAY_MS`
 pub const DAY_MS: f64 = 86_400_000.0;
+/// `nav_counts.intra_*` 누적 기준 반감기 (PD-Verdict v2 nav 트랙 = 14일)
+pub const NAV_INTRA_HALF_LIFE_MS: f64 = 14.0 * DAY_MS;
+
+/// 쓰기 순간 `now_ms` 의 일내 보정 계수 `2^((now_ms - day_start) / H)`.
+pub fn intra_factor(now_ms: f64, day: f64) -> f64 {
+    let offset = (now_ms - day * DAY_MS).clamp(0.0, DAY_MS);
+    2f64.powf(offset / NAV_INTRA_HALF_LIFE_MS)
+}
+
 /// `NAV_FIRST_DAY` — 받는 날짜의 하한: 2026-01-01
 pub const NAV_FIRST_DAY: f64 = 20454.0;
 /// `TRIAL_POLICY.maxSteps`
@@ -574,8 +583,9 @@ mod wasm {
     const SQL_INSERT_COURSE: &str = "INSERT INTO nav_courses (\"course\", \"app\", \"steps\", \"runs\", \"premium\", \"discount\", \"record\", \"sums\", \"last_day\", \"start_cp\", \"goal_cp\", \"pace_ms\", \"interaction_traits\", \"ema_splits\", \"era_record\", \"era_record_day\") VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16) ON CONFLICT (\"course\") DO NOTHING";
     const SQL_UPDATE_COURSE: &str = "UPDATE nav_courses SET \"runs\" = \"runs\" + 1, \"premium\" = \"premium\" + ?4, \"discount\" = \"discount\" + ?5, \"record\" = ?6, \"sums\" = ?7, \"last_day\" = MAX(\"last_day\", ?8), \"start_cp\" = CASE WHEN \"start_cp\" = '' THEN ?9 ELSE \"start_cp\" END, \"goal_cp\" = CASE WHEN \"goal_cp\" = '' THEN ?10 ELSE \"goal_cp\" END, \"pace_ms\" = ?11, \"interaction_traits\" = ?12, \"ema_splits\" = ?13, \"era_record\" = ?14, \"era_record_day\" = ?15 WHERE \"course\" = ?1 AND \"record\" = ?2 AND \"sums\" = ?3";
     const SQL_SWAP_COURSE_REP: &str = "UPDATE nav_courses SET \"record\" = ?4, \"sums\" = ?5, \"pace_ms\" = ?6, \"ema_splits\" = ?7, \"last_day\" = MAX(\"last_day\", ?8) WHERE \"course\" = ?1 AND \"record\" = ?2 AND \"sums\" = ?3";
-    const SQL_COUNT_UP: &str = "INSERT INTO nav_counts (\"hash\", \"day\", \"type\", \"recipe\", \"n\") VALUES (?1, ?2, ?3, ?4, 1)\n\t\t\t\t ON CONFLICT (\"hash\", \"day\", \"type\", \"recipe\") DO UPDATE SET \"n\" = \"n\" + 1";
-    const SQL_COUNT_DEC: &str = "UPDATE nav_counts SET \"n\" = MAX(0, \"n\" - 1) WHERE \"hash\" = ?1 AND \"type\" = ?2 AND \"recipe\" = ?3 AND \"n\" > 0 AND \"day\" = (SELECT MAX(\"day\") FROM nav_counts WHERE \"hash\" = ?1 AND \"type\" = ?2 AND \"recipe\" = ?3 AND \"n\" > 0)";
+    const SQL_COUNT_UP: &str = "INSERT INTO nav_counts (\"hash\", \"day\", \"type\", \"recipe\", \"n\", \"intra_n\", \"intra_up\", \"intra_down\") VALUES (?1, ?2, ?3, ?4, 1, 1, ?5, ?6)\n\t\t\t\t ON CONFLICT (\"hash\", \"day\", \"type\", \"recipe\") DO UPDATE SET\n\t\t\t\t \"n\" = nav_counts.\"n\" + 1,\n\t\t\t\t \"intra_n\" = CASE WHEN nav_counts.\"intra_n\" = nav_counts.\"n\" THEN nav_counts.\"n\" + 1 ELSE 0 END,\n\t\t\t\t \"intra_up\" = CASE WHEN nav_counts.\"intra_n\" = nav_counts.\"n\" THEN nav_counts.\"intra_up\" + ?5 ELSE 0 END,\n\t\t\t\t \"intra_down\" = CASE WHEN nav_counts.\"intra_n\" = nav_counts.\"n\" THEN nav_counts.\"intra_down\" + ?6 ELSE 0 END";
+    // 표 뒤집기로 한 표를 뺄 때는 원래 일내 계수를 알 수 없으므로 버킷 전체를 안전한 정오 폴백으로 되돌린다.
+    const SQL_COUNT_DEC: &str = "UPDATE nav_counts SET \"n\" = MAX(0, \"n\" - 1), \"intra_n\" = 0, \"intra_up\" = 0, \"intra_down\" = 0 WHERE \"hash\" = ?1 AND \"type\" = ?2 AND \"recipe\" = ?3 AND \"n\" > 0 AND \"day\" = (SELECT MAX(\"day\") FROM nav_counts WHERE \"hash\" = ?1 AND \"type\" = ?2 AND \"recipe\" = ?3 AND \"n\" > 0)";
     const SQL_ROUTE_FIT_UP: &str = "INSERT INTO nav_route_fit_counts (\"hash\", \"goal\", \"day\", \"type\", \"recipe\", \"n\") VALUES (?1, ?2, ?3, ?4, ?5, 1) ON CONFLICT (\"hash\", \"goal\", \"day\", \"type\", \"recipe\") DO UPDATE SET \"n\" = \"n\" + 1";
     const SQL_ROUTE_FIT_DEC: &str = "UPDATE nav_route_fit_counts SET \"n\" = MAX(0, \"n\" - 1) WHERE \"hash\" = ?1 AND \"goal\" = ?2 AND \"type\" = ?3 AND \"recipe\" = ?4 AND \"n\" > 0 AND \"day\" = (SELECT MAX(\"day\") FROM nav_route_fit_counts WHERE \"hash\" = ?1 AND \"goal\" = ?2 AND \"type\" = ?3 AND \"recipe\" = ?4 AND \"n\" > 0)";
     const SQL_BALLOT_GET: &str = "SELECT \"sign\" FROM nav_route_ballots WHERE \"id\" = ?1";
@@ -721,6 +731,30 @@ mod wasm {
 
     fn stmt(env: &Env, sql: &str, args: &[V]) -> R<V> {
         js::bind_exact(&env.prepare("DB", sql)?, args)
+    }
+
+    /// nav_counts 쓰기: `n` 과 함께 그 관측을 대표하는 일내 보정 계수(intra_n/up/down)를 누적한다.
+    fn count_up_stmt(env: &Env, hash: V, day: f64, kind: i32, now_ms: f64) -> R<V> {
+        let f = intra_factor(now_ms, day);
+        let (up, down) = if kind == 1 {
+            (f, 0.0)
+        } else if kind == -1 {
+            (0.0, f)
+        } else {
+            (0.0, 0.0)
+        };
+        stmt(
+            env,
+            SQL_COUNT_UP,
+            &[
+                hash,
+                V::Num(day),
+                V::Num(kind as f64),
+                V::from(NAV_RECIPE),
+                V::Num(up),
+                V::Num(down),
+            ],
+        )
     }
 
     /// `(await db.prepare(sql).bind(...args).all()).results`
@@ -1171,7 +1205,7 @@ mod wasm {
                     checks.push(Some(Check::Course { course: course.to_str(), insert: false }));
                 }
             }
-            let count_up = |hash: V, day: f64, kind: i32| stmt(env, SQL_COUNT_UP, &[hash, V::Num(day), V::Num(kind as f64), V::from(NAV_RECIPE)]);
+            let count_up = |hash: V, day: f64, kind: i32| count_up_stmt(env, hash, day, kind, now_ms);
             for (i, run) in runs.iter().enumerate() {
                 let Some(run) = run else { continue };
                 let goal_cp = run.steps.last().map(|s| s.id.as_str()).unwrap_or("");
@@ -1689,7 +1723,14 @@ mod wasm {
                 .await?;
                 if changes_of(&pulse_res) > 0.0 {
                     let goal_cp = run.steps.last().map(|s| s.id.as_str()).unwrap_or("");
-                    let _ = js::run(&stmt(env, SQL_COUNT_UP, &[V::from(run.course.as_str()), V::Num(run.day), V::Num(run.kind as f64), V::from(NAV_RECIPE)])?).await;
+                    let _ = js::run(&count_up_stmt(
+                        env,
+                        V::from(run.course.as_str()),
+                        run.day,
+                        run.kind,
+                        now_ms,
+                    )?)
+                    .await;
                     let _ = js::run(&stmt(
                         env,
                         SQL_DIRTY_MARK,
@@ -1712,7 +1753,14 @@ mod wasm {
                 continue;
             }
             js::run(&stmt(env, SQL_BALLOT_UPSERT, &[V::from(bid.as_str()), V::Num(-1.0), V::Num(m.day)])?).await?;
-            js::run(&stmt(env, SQL_COUNT_UP, &[V::from(m.checkpoint_id.as_str()), V::Num(m.day), V::Num(-1.0), V::from(NAV_RECIPE)])?).await?;
+            js::run(&count_up_stmt(
+                env,
+                V::from(m.checkpoint_id.as_str()),
+                m.day,
+                -1,
+                now_ms,
+            )?)
+            .await?;
             js::run(&stmt(
                 env,
                 SQL_DIRTY_MARK,

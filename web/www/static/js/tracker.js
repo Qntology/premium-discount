@@ -649,6 +649,45 @@
 		return ev
 	}
 
+	// 가독 접근성 노드 수. 통이미지·빈 그림만 있는 도착 화면은 0 이고, 보이는 글·상호작용 요소는 센다.
+	// 글자·노드 내용은 보내지 않고 개수만 보낸다 (AC-03).
+	function a11yNodeCount(rootEl) {
+		if (!rootEl || !rootEl.querySelectorAll) return 0
+		var skip = { SCRIPT: 1, STYLE: 1, NOSCRIPT: 1, TEMPLATE: 1, HEAD: 1, META: 1, LINK: 1 }
+		var interactive = { A: 1, BUTTON: 1, INPUT: 1, SELECT: 1, TEXTAREA: 1, SUMMARY: 1, AUDIO: 1, VIDEO: 1 }
+		var count = 0
+		var all = toArray(rootEl.querySelectorAll('*'))
+		if (rootEl.nodeType === 1) all.unshift(rootEl)
+		for (var i = 0; i < all.length; i++) {
+			var el = all[i]
+			var tag = tagOf(el).toUpperCase()
+			if (skip[tag]) continue
+			if (el.closest && el.closest('[hidden], [aria-hidden="true"]')) continue
+			var style = String((el.getAttribute && el.getAttribute('style')) || '').toLowerCase()
+			if (style.indexOf('display:none') >= 0 || style.indexOf('display: none') >= 0 ||
+				style.indexOf('visibility:hidden') >= 0 || style.indexOf('visibility: hidden') >= 0) continue
+			if (root.getComputedStyle) {
+				try {
+					var cs = root.getComputedStyle(el)
+					if (cs && (cs.display === 'none' || cs.visibility === 'hidden' || Number(cs.opacity) === 0)) continue
+				} catch (e) {}
+			}
+			var role = el.getAttribute && el.getAttribute('role')
+			var tabindex = el.getAttribute && el.getAttribute('tabindex')
+			var hasDirectText = false
+			for (var n = el.firstChild; n; n = n.nextSibling) {
+				if (n.nodeType === 3 && String(n.nodeValue || '').trim()) { hasDirectText = true; break }
+			}
+			var labelledImage = tag === 'IMG' && String((el.getAttribute && el.getAttribute('alt')) || '').trim()
+			if (interactive[tag] || role || (tabindex !== null && tabindex !== undefined) || hasDirectText || labelledImage) count++
+		}
+		return count
+	}
+	function enterExtra() {
+		return { target_a11y_node_count: a11yNodeCount(modal ? modal.el : doc.body) }
+	}
+
+	api.a11yNodeCount = a11yNodeCount
 	api.VERSION = VERSION
 	api.toPug = toPug
 	api.domChain = domChain
@@ -800,8 +839,8 @@
 		else if (!timer) timer = setTimeout(function () { flush(false) }, FLUSH_MS)
 	}
 
-	// 페이지에 들어옴
-	push('enter', null, {})
+	// 페이지에 들어옴: 도착 화면의 가독 접근성 노드 수를 함께 보낸다 (WS-4)
+	push('enter', null, enterExtra())
 
 	// 누름. 같은 요소를 700 ms 안에 세 번 이상 누르면 광클 (premium-discount-nav 의 rage_presses 처럼 같은 곳만 센다.
 	// tracker-logis-center 는 아무 곳이나 세어, 다른 버튼을 연달아 눌러도 광클이 됐다)
@@ -905,10 +944,10 @@
 		var el = activeModal(doc)
 		if (el && (!modal || modal.el !== el)) {
 			modal = { el: el, href: modalHref(docHref(), modalSlug(el)) }
-			push('enter', null, {})
+			push('enter', null, enterExtra())
 		} else if (!el && modal) {
 			modal = null
-			push('enter', null, {})
+			push('enter', null, enterExtra())
 		}
 	}
 	var modalTimer = null

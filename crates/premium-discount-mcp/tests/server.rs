@@ -563,6 +563,20 @@ fn nav_number_hides_only_an_inline_sensitive_cell() {
     assert!(!anchors.contains(&"pw"), "{anchors:?}");
     assert!(anchors.contains(&"link:help") && anchors.contains(&"btn:login"), "{anchors:?}");
     assert!(n["shield"]["partial_redaction"]["zones"].is_array());
+
+    // WS-3 Fail-Closed: 1픽셀 접촉이나 80% 포괄로는 민감 칸 잠금이 풀리지 않는다
+    for partial in [
+        json!([{"x": 0.399, "y": 0.50, "w": 0.001, "h": 0.08, "kind": "sensitive_document_cell"}]),
+        json!([{"x": 0.10, "y": 0.50, "w": 0.24, "h": 0.08, "kind": "sensitive_document_cell"}]),
+    ] {
+        args["inline_redaction_zones"] = partial;
+        let n = premium_discount_mcp::server::nav_number(&args).unwrap();
+        assert_eq!((n["sensitive"].as_bool(), n["record"].as_bool()), (Some(true), Some(false)), "{n}");
+        assert_eq!(n["shield"]["full_lockdown"], "tree_sensitive_field", "{n}");
+        let anchors: Vec<&str> = n["regions"].as_array().unwrap().iter().map(|r| r["region"]["anchor"].as_str().unwrap()).collect();
+        assert!(anchors.contains(&"pw") && !anchors.contains(&"vis:icon"), "tree only: {anchors:?}");
+    }
+
     // a window-level signal still locks everything
     args["os_capture_protected"] = json!(true);
     assert_eq!(premium_discount_mcp::server::nav_number(&args).unwrap()["shield"]["full_lockdown"], "display_affinity_protected");

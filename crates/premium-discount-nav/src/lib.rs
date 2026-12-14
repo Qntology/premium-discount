@@ -41,8 +41,9 @@ mod trial;
 
 pub use behavior::{
     reading_grace_ms, split_episodes, split_episodes_with_freezes, BehaviorParams, Decision, Episode, Event, FrictionAlertStage, FrictionBaselines, Judgement, LiveEpisodeWindow, LiveFrictionReading,
-    LiveParams, LiveProbeContext, ReadingGrace, Signal, UniversalChoiceBook, UniversalChoiceEntry, UniversalChoiceKind, Welford, CROSS_BOUNDARY_BOUNCE_WINDOW_MS, CROSS_BOUNDARY_HOP_DECAY, IDLE_AFK_CUTOFF_MS,
-    PEEK_RETURN_MAX_MS, PRIVACY_PURGE_MS, READING_MS_PER_CHAR, STALLED_WAIT_FACTOR, STALLED_WAIT_MIN_MS,
+    LiveParams, LiveProbeContext, PostPickExit, PostPickVector, ReadingGrace, Signal, UniversalChoiceBook, UniversalChoiceEntry, UniversalChoiceKind, Welford,
+    CROSS_BOUNDARY_BOUNCE_WINDOW_MS, CROSS_BOUNDARY_HOP_DECAY, IDLE_AFK_CUTOFF_MS, PEEK_RETURN_MAX_MS, PRIVACY_PURGE_MS, READING_MS_PER_CHAR,
+    STALLED_WAIT_FACTOR, STALLED_WAIT_MIN_MS,
 };
 pub use capture::{black_frame, CaptureGuard, CaptureVerdict, BLACKOUT_FRAMES, BLACK_FRAME_RATIO, BLACK_LUMA_MAX};
 pub use credit::{
@@ -76,7 +77,7 @@ pub use portfolio::{
 pub use privacy::{
     bidi_spoofed_extension, check_clipboard, clean_paste, evaluate_privacy, evaluate_privacy_inline, homoglyph_of, identity_leaks, paste_hazards, PasteFinding, PasteHazard, PastedRun, PASTE_INVISIBLE_CONTRAST,
     PASTE_MIN_SIZE_PT, privacy_triggers, IdentityLeak, scrub_anchor, scrub_name, secret_spans, secret_zones, split_pin_fields, virtual_keypad, ClipboardCheck,
-    InlineRedactionZone, CREDENTIAL_TABLE_MIN,
+    InlineRedactionZone, CREDENTIAL_TABLE_MIN, INLINE_CONTAIN_MIN,
     PrivacyProbeInput, PrivacyShield,
     PrivacyTrigger, RedactionKind, NAME_MAX_CHARS,
 };
@@ -99,8 +100,9 @@ pub use resume::{
 };
 pub use speech::{group_repeats, repeat_template, CoalesceOutcome, RepeatGroup, SpeechChunkMerger, SpeechCoalescer, SPEECH_COALESCE_WINDOW_MS};
 pub use trial::{
-    checkpoint_id, compute_interaction_traits, contextual_ghost_utility, course_chain, course_hash, dead_end_mark_if_eligible, ghost_utility, ghost_utility_v3, is_course_superseded,
-    reduce_course_points, route_marks, route_marks_v2, selection_gesture, shortcut_wins, shortcut_wins_v2, tier, AbandonContext, AccessibilityRoutePrefs, Added, Checkpoint, CheckpointTally,
+    checkpoint_id, compute_interaction_traits, compute_interaction_traits_with_access, contextual_ghost_utility, course_chain, course_hash, dead_end_mark_if_eligible,
+    ghost_utility, ghost_utility_v3, is_course_superseded, reduce_course_points, route_marks, route_marks_v2, selection_gesture, shortcut_wins, shortcut_wins_v2, tier,
+    verify_accessible_trait_purity, AbandonContext, AccessibilityRoutePrefs, Added, Checkpoint, CheckpointTally,
     Collection, CourseEntry, DeadEndMark, GhostSyncState, Guide, LiveGuide, MarkOutcome, PersonalPaceProfile, PublicCourse, ReduceOptions, RouteEvalContext, Run, ShortcutKind, ShortcutWin,
     ShortcutWinV2, Step, StepKind, StepRef, TrialError, VerdictSummary, DEAD_END_MIN_FRICTION_Z, MAX_COURSES, MAX_DETOUR_LOOP_MS, MAX_RUN_MS, MAX_STEPS, MIN_SHORTCUT_MARGIN,
     MIN_SHORTCUT_SAVED_MS, SCROLL_REWIND_MS, SELECTION_SWIPE_MIN_PX, SLRU_MAX_PINNED, SLRU_PROTECTED_MIN_RUNS, SPLIT_UNIT_MS, TIER_MIN_DECIDED, TRAIT_LOW_DENSITY_CALM, TRAIT_NO_FINE_GESTURE,

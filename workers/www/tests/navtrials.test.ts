@@ -10,7 +10,7 @@ import { handleNavTrials, accountKey, checkpointId, courseChain, courseHash, has
 import { walletRequestMessage, addressFromEmail } from '../src/auth.ts'
 import { authorKey } from '../src/projection.ts'
 import type { EvalEnv } from '../src/evaluations.ts'
-import { DAY_MS, TRIAL_POLICY, dayOf, expireWalletTrials, tier } from '../../cron/src/navtrials.ts'
+import { DAY_MS, TRIAL_POLICY, dayOf, expireWalletTrials, intraFactor, tier } from '../../cron/src/navtrials.ts'
 import { FakeD1 } from '../../../test-support/fakes.ts'
 
 const ORIGIN = 'tauri://localhost'
@@ -146,6 +146,29 @@ test('체크포인트 id · 코스 id 는 기기(crates/premium-discount-nav)와
 	assert.deepEqual(branch.slice(0, 2), CHAIN.slice(0, 2))
 	assert.notEqual(branch[2], COURSE)
 	assert.equal(lap(1000, 3000).course, COURSE)
+})
+
+test('nav_counts 는 쓰기 순간의 일내 보정 계수를 누적한다 (취약점 D, migrations/0016)', async () => {
+	const { db, env } = setup()
+	const a = ethers.Wallet.createRandom()
+	const b = ethers.Wallet.createRandom()
+	await postWallet(env, a, [lap(2000, 4000, { type: 'premium' })])
+	await postWallet(env, b, [lap(2000, 4000, { type: 'premium' })], NOW + 6 * MINUTE)
+	const rows = db.rows(`SELECT "day", "type", "n", "intra_up", "intra_down" FROM nav_counts WHERE "hash" = ?1`, COURSE)
+	assert.equal(rows.length, 1)
+	const r = rows[0]
+	assert.deepEqual({ day: r.day, type: r.type, n: r.n }, { day: TODAY, type: 1, n: 2 })
+	// 계수는 런이 밝힌 날짜가 아니라 서버가 받은 순간의 것이다: 두 번의 쓰기가 각각 보정돼 합산된다
+	const want = intraFactor(NOW, TODAY) + intraFactor(NOW + 6 * MINUTE, TODAY)
+	assert.ok(Math.abs((r.intra_up as number) - want) < 1e-12, `${r.intra_up} vs ${want}`)
+	assert.equal(r.intra_down, 0)
+	// 날을 넘어 들어온 어제 런은 어제 버킷에 그 순간만큼 보정돼 들어간다
+	const c = ethers.Wallet.createRandom()
+	await postWallet(env, c, [lap(2000, 4000, { type: 'discount', day: TODAY - 1 })], NOW - MINUTE)
+	const y = db.rows(`SELECT "intra_up", "intra_down", "n" FROM nav_counts WHERE "hash" = ?1 AND "day" = ?2`, COURSE, TODAY - 1)[0]
+	assert.ok(Math.abs((y.intra_down as number) - intraFactor(NOW - MINUTE, TODAY - 1)) < 1e-12, `${y.intra_down}`)
+	assert.equal(y.intra_up, 0)
+	assert.equal(y.n, 1)
 })
 
 test('코스 등급은 결정이 난 런 3개부터, 2/3 이상이 한쪽이면 그 등급이다 (Rust tier 와 같은 표)', () => {

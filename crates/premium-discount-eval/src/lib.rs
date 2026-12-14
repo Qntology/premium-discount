@@ -5,6 +5,7 @@ pub mod accel_tol;
 pub mod biomech_audit;
 pub mod calib;
 pub mod gate_ab;
+pub mod host_gate;
 #[cfg(feature = "hygiene")]
 pub mod hygiene;
 pub mod physical_rule;
@@ -27,6 +28,9 @@ pub use calib::{
     CalibrationAuditReport, LabelCalib, LabelRank, MultilabelRankBook, ECE_BINS,
 };
 pub use gate_ab::{compare_gate_arms, ArmRunSummary, DetectionCounters, GateAbVerdict};
+pub use host_gate::{
+    verify_host_obligations, HostGateReport, HostObligationContract, HostObligationSpec, HostReceiptLine,
+};
 pub use physical_rule::{
     dual_rate_verdict, judge_safety, safety_rule, DualRateVerdictReport, FastReflexSample, SafetyDirection, COGNITIVE_BRIEF_TARGET_HZ,
     GMO_DETECTION_MAX_MS, REFLEX_HARD_GATE_MS,

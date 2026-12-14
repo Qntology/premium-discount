@@ -985,7 +985,7 @@ impl DebiasedChoiceBook {
     /// 고른 뒤 구간 하나를 [`observe_post_pick`](Self::observe_post_pick) 으로 쌓는다. 확인 뒤 복귀(`peek`) 구간은 sign 0 이라
     /// 마찰 기준선에도 이탈 분모에도 넣지 않는다 (쌓지 않으면 None)
     pub fn observe_window(&mut self, w: &PostPick, eps: f64) -> Option<f64> {
-        if w.peek {
+        if w.peek || w.inaccessible_media_gap {
             return None;
         }
         self.observe_post_pick(&w.choice.stable_key, &w.page, w.friction, w.completed, w.abandoned, eps)
@@ -1047,6 +1047,9 @@ pub struct PostPick {
     /// 닫은 뒤 부모 화면에서 이어 간 구간. 마찰도 이탈도 아니며(sign 0) 이탈 분모에서 빠진다
     /// ([`DebiasedChoiceBook::observe_window`])
     pub peek: bool,
+    /// WS-4: 도착 페이지의 가독 접근성 노드가 0개(통이미지 상세 등)여서 교란 없이 되돌아온 구간.
+    /// 출발 선택지의 마찰·이탈로 세지 않고 대상 페이지의 InaccessibleMediaGap 으로 분리한다.
+    pub inaccessible_media_gap: bool,
 }
 
 /// 고른 뒤 다음 화면에 다녀온 한 번의 맥락: 확인하고 돌아온 정상 행동인지 가린다
@@ -1109,6 +1112,7 @@ pub fn post_pick_windows(events: &[WebEvent], params: &BehaviorParams, policy: A
             completed: sorted[i + 1..].iter().any(|f| f.kind == EventKind::Submit),
             abandoned: left_for_good || signals.events.iter().any(|s| matches!(s.signal, Signal::Abandoned)),
             peek: false,
+            inaccessible_media_gap: false,
         });
     }
     out
@@ -1160,10 +1164,12 @@ pub fn post_pick_windows_v2_with(events: &[WebEvent], params: &BehaviorParams, p
         let mut friction = signals.friction(params);
         let mut abandoned = left_for_good || signals.events.iter().any(|s| matches!(s.signal, Signal::Abandoned));
         let mut peek = false;
+        let mut inaccessible_media_gap = false;
 
         // 1-Hop 역추적: 직후 다른 페이지 S_2 로 전이된 경우 도착 초기 8초 이내의 즉발 역류·이탈·광클을 역귀속한다.
         if let Some(first_next) = sorted.get(end) {
             if let Some(next_page) = nav::page_hash(&first_next.href).filter(|p| p != &page) {
+                let target_a11y_empty = first_next.target_a11y_node_count == Some(0);
                 let transition_dt = first_next.t_ms - e.t_ms;
                 if (0..=CROSS_BOUNDARY_TRANSITION_MS).contains(&transition_dt) {
                     let arrive_t = first_next.t_ms;
@@ -1208,6 +1214,8 @@ pub fn post_pick_windows_v2_with(events: &[WebEvent], params: &BehaviorParams, p
                         events: hop_trace.events.into_iter().filter(|s| !matches!(s.signal, Signal::Searched { .. })).collect(),
                     };
                     let mut arrival_friction = hop_ep.friction(params);
+                    // 즉시 복귀(Backtracked) · 이탈 가산 전의 순수 도착 교란 마찰. 통이미지 판별에만 쓴다.
+                    let arrival_dirty_before_return = arrival_friction;
                     let has_hop_rage = hop_ep.events.iter().any(|s| matches!(s.signal, Signal::RageClick));
                     if immediate_backtrack && !forward_progress {
                         arrival_friction += params.backtracked;
@@ -1240,8 +1248,19 @@ pub fn post_pick_windows_v2_with(events: &[WebEvent], params: &BehaviorParams, p
                     if benign {
                         peek = true;
                     } else if bounced {
-                        friction += CROSS_BOUNDARY_HOP_DECAY * arrival_friction;
-                        abandoned = true;
+                        // 통이미지·무텍스트 도착 페이지로 교란 없이 깨끗이 돌아온 경우는
+                        // 출발 링크의 함정이 아니라 대상 페이지의 접근성 결함으로 분리한다.
+                        let clean_empty_media_return = target_a11y_empty
+                            && immediate_backtrack
+                            && !forward_progress
+                            && !immediate_leave
+                            && arrival_dirty_before_return <= 0.0;
+                        if clean_empty_media_return {
+                            inaccessible_media_gap = true;
+                        } else {
+                            friction += CROSS_BOUNDARY_HOP_DECAY * arrival_friction;
+                            abandoned = true;
+                        }
                     }
                 }
             }
@@ -1254,6 +1273,7 @@ pub fn post_pick_windows_v2_with(events: &[WebEvent], params: &BehaviorParams, p
             completed: sorted[i + 1..].iter().any(|f| f.kind == EventKind::Submit),
             abandoned,
             peek,
+            inaccessible_media_gap,
         });
     }
     out

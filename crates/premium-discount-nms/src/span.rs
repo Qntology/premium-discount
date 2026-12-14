@@ -70,6 +70,12 @@ pub struct AssignConfig {
     /// to the semantic one before centring, so shared words break semantic near-ties (dense + sparse).
     pub lexical_weight: f32,
     pub lexical_floor: f32,
+    /// Null similarity of the virtual `NONE_CLASS` dustbin column added before centring
+    /// (`premium_discount_sds::matrix::double_center_with_none`). A domain whose best residual is the
+    /// dustbin abstains rather than taking a slot it does not match: on a 2×2 matrix the plain
+    /// centring is algebraically symmetric, so a pure-noise span earns the same margin as a real one.
+    /// `None` keeps the old centring.
+    pub none_class: Option<f32>,
 }
 
 /// Characters of a span's content words (vector hits need at least two: a bare "이", "뭐" names nothing).
@@ -401,8 +407,10 @@ fn candidates<M: Clone, E: TextEmbedder>(
 ///
 /// 1. every span with a content word (up to `max_len` words) is scored against every domain in one batch;
 /// 2. exact / prefix hits are kept as in v1 (they decide before vectors);
-/// 3. the vector scores are **double-centred** (`premium_discount_sds::matrix::double_center`): a domain that scores high on
-///    every span, or a span that scores high on every domain (a bare "봐"), loses its pull;
+/// 3. the vector scores are **double-centred** (`premium_discount_sds::matrix::double_center`, or with
+///    `cfg.none_class` its dustbin form `double_center_with_none`): a domain that scores high on every
+///    span, or a span that scores high on every domain (a bare "봐"), loses its pull — and a domain that
+///    only stands out against the virtual NONE_CLASS column gives up instead of taking a span;
 /// 4. each domain claims at most one span and each span one domain, largest residual first, only with a lead of
 ///    `margin` over the runner-up (`exclusive_assign_adaptive`; near ties go to `allow_tie`, e.g. the SDS
 ///    confusion ledger) and a raw score of at least `accept`;
@@ -476,7 +484,10 @@ pub fn span_assign_with<M: Clone, E: TextEmbedder, L: TextEmbedder>(
             }
         }
     }
-    let centred = premium_discount_sds::matrix::double_center(&matrix);
+    let centred = match cfg.none_class {
+        Some(tau_null) => premium_discount_sds::matrix::double_center_with_none(&matrix, tau_null),
+        None => premium_discount_sds::matrix::double_center(&matrix),
+    };
     let (assigned, diags) = premium_discount_sds::matrix::exclusive_assign_adaptive(&centred, cfg.residual, cfg.margin, allow_tie);
     for d in diags.iter().filter(|d| !d.accepted) {
         out.held.push((d.field, d.rival));
@@ -682,7 +693,7 @@ mod tests {
     }
 
     fn cfg() -> AssignConfig {
-        AssignConfig { max_len: 5, accept: 0.6, margin: 0.0, residual: -0.99, lexical_weight: 0.0, lexical_floor: 0.0 }
+        AssignConfig { max_len: 5, accept: 0.6, margin: 0.0, residual: -0.99, lexical_weight: 0.0, lexical_floor: 0.0, none_class: None }
     }
 
     fn dodge_hit(a: &Assigned, bank: &DomainBank<&'static str, HashedNgramEmbedder>) -> Option<SpanHit> {

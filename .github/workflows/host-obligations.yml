@@ -1,0 +1,44 @@
+name: host-obligations
+
+# Tier 0 cross-repository gate: each owner module emits a quantitative receipt and
+# premium_discount_eval::host_gate verifies repo + module + PD_LIB_PIN_REV + threshold.
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - "crates/**"
+      - "workers/**"
+      - "contracts/host_obligations_v1.json"
+      - "scripts/host_receipts.py"
+      - ".github/workflows/host-obligations.yml"
+
+jobs:
+  host-obligations:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: premium-discount
+      # Pin-synchronized host revisions. A release branch updates these refs together
+      # with the PD_LIB_PIN_REV in the host manifests.
+      - uses: actions/checkout@v4
+        with:
+          repository: Qntology/raon-zena
+          ref: main
+          path: raon-zena
+      - uses: actions/checkout@v4
+        with:
+          repository: Qntology/louis-vision
+          ref: main
+          path: louis-vision
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            premium-discount -> target
+            raon-zena -> target
+            louis-vision -> target
+      - name: Generate receipts and verify the six obligations
+        working-directory: premium-discount
+        run: python3 scripts/host_receipts.py

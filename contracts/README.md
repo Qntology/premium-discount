@@ -77,16 +77,26 @@ v2(`pd-verdict/2`)는 규칙(위 1 ~ 7)이 v1 과 같고, 매개변수 두 가�
 
 서버는 아직 v1 로 판정합니다. 타임트라이얼을 받는 곳(`/nav/trials`, `nav_trials` · `nav_courses` · `nav_counts` · `nav_vectors` 표)은 있고, `nav_counts`(코스 해시마다 결정이 난 런의 날짜별 개수)를 v2 `implicit` 관측으로 바꿔 판정하는 cron 은 다음 단계입니다.
 
+## PD-Verdict v3: 순위 기준선에서 자기 제외
+
+v3(`pd-verdict/3`)는 v2 의 매개변수 · 관측 형식 그대로 **순위 기준선만** 바꾼다: 판정 대상 자신의 값을 뺀 동료 풀로 `r = tanh((v − μ') / (σ' + ε))` 를 만든다 (교차 감사 취약점 E).
+
+- 스코프에 자기 하나가 섞이면 `|v − μ|` 가 `(n−1)/n` 으로 줄어든다. 5표 스코프에서 20 %, 3표 스코프에서 33 % — 소표본 단계(secondary · primary)의 등급 진입 장벽이 실제로 왜곡된다.
+- 자기를 빼고 남는 표가 `min_obs` 보다 적으면 그 단계는 쓰지 않는다. 옛 규칙보다 엄격하다 (완화 아님).
+- 로컬 원장 `crates/premium-discount-sds` 의 `CovariateMoments::without` 이 이미 같은 규칙을 쓴다. v3 는 서버 스코프를 그 규칙에 맞춘다.
+- `(n, mean, sd)` 로 합계 · 제곱합을 되감아 O(1) 로 차감한다 (`Baseline::without_value`, TS `withoutValue`). D1 은 감사와 로컬 대조를 위해 `verdict_scopes` · `nav_verdict_scopes` 에 `sum_v` · `sum_v2` 를 함께 둔다 (`workers/migrations/0017_scope_sufficient_stats.sql`).
+- `nav_counts` 는 계속 `pd-verdict/2` 태그로 받는다 (기기가 보내는 관측 형식은 v2 와 같다). 판정 행 `nav_verdicts.recipe` 만 `pd-verdict/3` 으로 남긴다 (`workers/cron/src/nav_verdicts.rs` 의 `NAV_JUDGE_RECIPE`).
+
 ## 매개변수를 바꿀 때
 
 값을 하나라도 바꾸면 `RECIPE` 를 올리고(`pd-verdict/2`) 새 파일로 냅니다. 판정 행은 recipe 를 남기므로, recipe 가 다른 판정끼리는 비교하지 않습니다. 구현들은 자기 상수가 `params` 와 같은지 시험합니다.
 
 | 구현 | 위치 | 시험 |
 | --- | --- | --- |
-| 참조 (Python) | `contracts/gen_verdict_v1.py`, `gen_verdict_v2.py` | 이 파일이 기대값을 만듭니다 |
-| 서버 cron (TypeScript) | `workers/cron/src/verdict.ts` | `workers/cron/test/verdict.test.ts`(v1), `workers/cron/test/verdict_v2.test.ts`(v2, 계약의 `params` 를 넘겨서) |
+| 참조 (Python) | `contracts/gen_verdict_v1.py`, `gen_verdict_v2.py`, `gen_verdict_v3.py` | 이 파일이 기대값을 만듭니다 |
+| 서버 cron (TypeScript) | `workers/cron/src/verdict.ts` | `workers/cron/test/verdict.test.ts`(v1), `workers/cron/test/verdict_v2.test.ts`(v2, 계약의 `params` 를 넘겨서), `workers/cron/test/verdict_v3.test.ts`(v3 + `withoutValue` 대조) |
 | 앱 E2E 가짜 서버 | `apps/core/tests/e2e/mock_server.py` | 참조 구현을 그대로 import |
-| Rust 라이브러리 | `crates/premium-discount-verdict` (`Params::v1()`, `Params::v2()`) | `cargo test -p premium-discount-verdict` (premium-discount 폴더에서): 두 계약의 매개변수와 사례 전부, v2 가 v1 사례를 그대로 담는지 |
+| Rust 라이브러리 | `crates/premium-discount-verdict` (`Params::v1()`, `Params::v2()`, `Params::v3()`) | `cargo test -p premium-discount-verdict` (premium-discount 폴더에서): 세 계약의 매개변수와 사례 전부, v2 가 v1 사례를 그대로 담는지, v3 의 자기 차감이 풀을 다시 읽은 값과 같은지 |
 | raon-zena (Rust) | `crates/zena-verdict` | 사본(`contracts/verdict_v1.json`)의 해시, 옆 저장소 원본과의 대조, 사례 전부. `premium-discount-verdict` 로 옮길 예정 |
 
 ## 관측 종류별 기본 가중치

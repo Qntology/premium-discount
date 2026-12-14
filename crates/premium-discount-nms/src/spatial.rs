@@ -371,7 +371,22 @@ pub fn assign_table_cells(
     residual: f32,
     margin: f32,
 ) -> (Vec<Option<(usize, f32, f32)>>, Vec<premium_discount_sds::AssignDiag>) {
-    assign_table_cells_inner(requests, None, cells, embedder, residual, margin)
+    assign_table_cells_inner(requests, None, cells, embedder, residual, margin, 0.0)
+}
+
+/// `assign_table_cells` with the NONE_CLASS raw floor (report 2 §2.2): a request whose best cell sits
+/// at or below `null_floor` cosine abstains instead of taking a leftover cell. Pass the embedder's own
+/// null level (`premium_discount_sds::matrix::NONE_CLASS_TAU_NULL` for corrected granite-scale dense
+/// vectors; hashed n-gram banks sit far lower).
+pub fn assign_table_cells_with_null_floor(
+    requests: &[Vec<f32>],
+    cells: &[TableCellContext],
+    embedder: &dyn crate::embed::TextEmbedder,
+    residual: f32,
+    margin: f32,
+    null_floor: f32,
+) -> (Vec<Option<(usize, f32, f32)>>, Vec<premium_discount_sds::AssignDiag>) {
+    assign_table_cells_inner(requests, None, cells, embedder, residual, margin, null_floor)
 }
 
 /// [`assign_table_cells`] where each request names the cell role it asks for (`""` or `"value"` for the plain value, else
@@ -387,7 +402,35 @@ pub fn assign_table_cells_by_role(
     margin: f32,
 ) -> (Vec<Option<(usize, f32, f32)>>, Vec<premium_discount_sds::AssignDiag>) {
     assert_eq!(roles.len(), requests.len(), "one role per request");
-    assign_table_cells_inner(requests, Some(roles), cells, embedder, residual, margin)
+    assign_table_cells_inner(requests, Some(roles), cells, embedder, residual, margin, 0.0)
+}
+
+/// `assign_table_cells_by_role` with the NONE_CLASS raw floor.
+pub fn assign_table_cells_by_role_with_null_floor(
+    requests: &[Vec<f32>],
+    roles: &[&str],
+    cells: &[TableCellContext],
+    embedder: &dyn crate::embed::TextEmbedder,
+    residual: f32,
+    margin: f32,
+    null_floor: f32,
+) -> (Vec<Option<(usize, f32, f32)>>, Vec<premium_discount_sds::AssignDiag>) {
+    assert_eq!(roles.len(), requests.len(), "one role per request");
+    assign_table_cells_inner(requests, Some(roles), cells, embedder, residual, margin, null_floor)
+}
+
+/// PD-Verdict's floor principle on a centred assignment: a claim whose raw (pre-centring) cosine
+/// does not beat the null similarity `null_floor` recommends nothing, however clearly it out-leads
+/// the pool. Centring is relative by design, so a noise request can out-lead a weak cell pool; the
+/// raw re-check is what stops it taking a cell. `0.0` (the inherited default) keeps the old shape:
+/// the null level belongs to the embedder's scale, not to this module.
+fn drop_below_null(out: Vec<Option<(usize, f32, f32)>>, null_floor: f32) -> Vec<Option<(usize, f32, f32)>> {
+    if null_floor <= 0.0 {
+        return out;
+    }
+    out.into_iter()
+        .map(|a| a.filter(|(_, raw, _)| *raw >= null_floor))
+        .collect()
 }
 
 fn assign_table_cells_inner(
@@ -397,6 +440,7 @@ fn assign_table_cells_inner(
     embedder: &dyn crate::embed::TextEmbedder,
     residual: f32,
     margin: f32,
+    null_floor: f32,
 ) -> (Vec<Option<(usize, f32, f32)>>, Vec<premium_discount_sds::AssignDiag>) {
     use premium_discount_sds::matrix::{double_center_guarded, exclusive_assign_adaptive, ABSENT};
     use premium_discount_sds::TieKind;
@@ -434,11 +478,14 @@ fn assign_table_cells_inner(
     };
     let margin = margin.max(1e-6);
     let (assigned, diags) = exclusive_assign_adaptive(&centred, residual, margin, |_, _, tie| tie != TieKind::Flat);
-    let out = assigned
-        .into_iter()
-        .enumerate()
-        .map(|(i, a)| a.map(|(j, _, m)| (j, raw[i][j], m)))
-        .collect();
+    let out = drop_below_null(
+        assigned
+            .into_iter()
+            .enumerate()
+            .map(|(i, a)| a.map(|(j, _, m)| (j, raw[i][j], m)))
+            .collect(),
+        null_floor,
+    );
     (out, diags)
 }
 
@@ -450,6 +497,31 @@ pub fn assign_table_cells_lapjv(
     embedder: &dyn crate::embed::TextEmbedder,
     residual: f32,
     margin: f32,
+) -> Vec<Option<(usize, f32, f32)>> {
+    assign_table_cells_lapjv_inner(requests, roles, cells, embedder, residual, margin, 0.0)
+}
+
+/// `assign_table_cells_lapjv` with the NONE_CLASS raw floor.
+pub fn assign_table_cells_lapjv_with_null_floor(
+    requests: &[Vec<f32>],
+    roles: Option<&[&str]>,
+    cells: &[TableCellContext],
+    embedder: &dyn crate::embed::TextEmbedder,
+    residual: f32,
+    margin: f32,
+    null_floor: f32,
+) -> Vec<Option<(usize, f32, f32)>> {
+    assign_table_cells_lapjv_inner(requests, roles, cells, embedder, residual, margin, null_floor)
+}
+
+fn assign_table_cells_lapjv_inner(
+    requests: &[Vec<f32>],
+    roles: Option<&[&str]>,
+    cells: &[TableCellContext],
+    embedder: &dyn crate::embed::TextEmbedder,
+    residual: f32,
+    margin: f32,
+    null_floor: f32,
 ) -> Vec<Option<(usize, f32, f32)>> {
     use premium_discount_sds::lapjv::lapjv_exclusive_assign;
     use premium_discount_sds::matrix::{double_center_guarded, ABSENT};
@@ -497,11 +569,14 @@ pub fn assign_table_cells_lapjv(
     };
     let margin = margin.max(1e-6);
     let assigned = lapjv_exclusive_assign(&centred, residual, margin);
-    assigned
-        .into_iter()
-        .enumerate()
-        .map(|(i, a)| a.map(|(j, _, m)| (j, raw[i][j], m)))
-        .collect()
+    drop_below_null(
+        assigned
+            .into_iter()
+            .enumerate()
+            .map(|(i, a)| a.map(|(j, _, m)| (j, raw[i][j], m)))
+            .collect(),
+        null_floor,
+    )
 }
 
 
@@ -639,6 +714,36 @@ mod tests {
         let (kept, sup) = greedy_nms(&c, 0.5);
         assert_eq!(kept.len(), 3);
         assert_eq!(sup.len(), 1);
+    }
+
+    #[test]
+    fn the_null_floor_abstains_a_request_that_only_leads_a_weak_pool() {
+        // 취약점 C's PD-Verdict floor in the table path: centring is relative, so with the floor off the
+        // noise request still wins a leftover cell. With the floor at the null level it abstains and the
+        // naming request keeps its cell.
+        let e = HashedNgramEmbedder::default();
+        let cells = table_4x5("total", true);
+        let asking = e.embed("row b / col 3: total");
+        let noise = e.embed("창 닫고 게임 종료하자");
+        let cos = |q: &[f32]| {
+            let texts: Vec<String> = cells.iter().map(TableCellContext::embed_text).collect();
+            let vs = e.embed(&texts[7]);
+            cosine(q, &vs)
+        };
+        let asking_cos = cos(&asking);
+        let noise_cos = cos(&noise);
+        assert!(asking_cos > noise_cos, "the naming request must score higher: {asking_cos} vs {noise_cos}");
+        let floor = (asking_cos + noise_cos) / 2.0;
+
+        let (open, _) = assign_table_cells(&[asking.clone(), noise.clone()], &cells, &e, 0.0, 0.0);
+        assert!(open[1].is_some(), "without a floor the noise request takes a cell: {open:?}");
+        let (gated, _) = assign_table_cells_with_null_floor(&[asking.clone(), noise.clone()], &cells, &e, 0.0, 0.0, floor);
+        assert_eq!(gated[0].map(|x| x.0), Some(7), "the naming request clears the floor: {gated:?}");
+        assert_eq!(gated[1], None, "the noise request abstains: {gated:?}");
+
+        let lap = assign_table_cells_lapjv_with_null_floor(&[asking, noise], None, &cells, &e, 0.0, 0.0, floor);
+        assert_eq!(lap[0].map(|x| x.0), Some(7), "lapjv keeps the match: {lap:?}");
+        assert_eq!(lap[1], None, "lapjv applies the same floor: {lap:?}");
     }
 
     #[test]

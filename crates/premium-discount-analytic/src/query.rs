@@ -404,6 +404,7 @@ impl QueryParser {
                 residual: 0.0,
                 lexical_weight: 0.0,
                 lexical_floor: 0.0,
+                none_class: Some(premium_discount_sds::matrix::NONE_CLASS_TAU_NULL),
             };
             for cat in [Category::Event, Category::Page, Category::Action, Category::Insight] {
                 if hits.iter().any(|h| h.0 == cat) {

@@ -82,6 +82,13 @@ premium-discount-identity    = { path = "../crates/premium-discount-identity" }
 premium-discount-nav         = { path = "../crates/premium-discount-nav" }
 premium-discount-window      = { path = "../crates/premium-discount-window" }
 premium-discount-distill     = { path = "../crates/premium-discount-distill" }
+# WS-1: 전이 의존성까지 로컬 단일 인스턴스로 묶는다. filter 는 apps/core 가 직접 쓰고,
+# schema · analytic 는 vision-eval/app 이, mcp · mcp-protocol 은 앱 브리지 소비처가 쓴다.
+premium-discount-schema      = { path = "../crates/premium-discount-schema" }
+premium-discount-analytic    = { path = "../crates/premium-discount-analytic" }
+premium-discount-filter      = { path = "../crates/premium-discount-filter" }
+premium-discount-mcp         = { path = "../crates/premium-discount-mcp" }
+premium-discount-mcp-protocol = { path = "../crates/premium-discount-mcp-protocol" }
 
 [patch.crates-io]
 candle-core       = { git = "https://github.com/Qntology/candle-rocm-vulkan", rev = "15275278fb45b73f38e32f9ea6c300cc45d64295" }

@@ -971,6 +971,41 @@ pub fn compute_interaction_traits(steps: &[StepRef], splits: &[u32], has_vision_
     traits
 }
 
+/// WS-2: 일부 키보드·탭 스텝이 섞여 있어도 호버 전용 메뉴(WCAG 1.4.13)나 등가 우회로 없는
+/// 미세 드래그(WCAG 2.5.7)가 포함된 혼합 코스에는 보호 접근성 비트를 주지 않는다.
+///
+/// `StepRef` 에는 호버·드래그 대체 경로 정보가 없으므로, 이 두 플래그는 호스트가 코스 구조에서
+/// 관측해 넘겨야 한다 (장애·건강 정보가 아닌 UI 조작 요구사항이다).
+pub fn verify_accessible_trait_purity(
+    raw_traits: u16,
+    has_hover_only_step: bool,
+    has_unpaired_fine_drag: bool,
+) -> u16 {
+    let mut cleaned = raw_traits;
+    if has_hover_only_step {
+        cleaned &= !TRAIT_TREE_ACCESSIBLE;
+    }
+    if has_unpaired_fine_drag {
+        cleaned &= !TRAIT_NO_FINE_GESTURE;
+    }
+    cleaned
+}
+
+/// [`compute_interaction_traits`] 에 호스트가 관측한 조작 요구사항을 결합한 확장형.
+/// 기존 호출자는 [`compute_interaction_traits`] 를 그대로 쓰면 된다 (기본 플래그 = false).
+pub fn compute_interaction_traits_with_access(
+    steps: &[StepRef],
+    splits: &[u32],
+    has_vision_only: bool,
+    discount: u32,
+    runs: u32,
+    has_hover_only_step: bool,
+    has_unpaired_fine_drag: bool,
+) -> u16 {
+    let raw = compute_interaction_traits(steps, splits, has_vision_only, discount, runs);
+    verify_accessible_trait_purity(raw, has_hover_only_step, has_unpaired_fine_drag)
+}
+
 /// 기기 로컬 전용 접근성 라우팅 선호 (서버 전송 0바이트, Phase 7 Part 4).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AccessibilityRoutePrefs {
@@ -2728,6 +2763,34 @@ mod tests {
             assert!(c.courses(APP).iter().any(|e| &e.course == cid), "practiced core course {cid} must never be evicted");
         }
         assert!(c.courses(APP).iter().any(|e| e.course == pinned_run.course && e.pinned), "pinned course must never be evicted");
+    }
+
+    #[test]
+    fn accessible_trait_purity_rejects_hover_and_unpaired_fine_drag_mixed_courses() {
+        let steps = [
+            step(StepKind::Screen, &hash_n(0xb0)),
+            step(StepKind::Element, &hash_n(0xb1)),
+            step(StepKind::Screen, &hash_n(0xbf)),
+        ];
+        let raw = compute_interaction_traits(&steps, &[0, 1_000, 3_000], false, 0, 3);
+        assert_eq!(
+            raw & crate::portfolio::PROTECTED_ACCESSIBLE_TRAITS,
+            crate::portfolio::PROTECTED_ACCESSIBLE_TRAITS
+        );
+
+        let hover = compute_interaction_traits_with_access(&steps, &[0, 1_000, 3_000], false, 0, 3, true, false);
+        assert_eq!(hover & TRAIT_TREE_ACCESSIBLE, 0, "호버 전용 메뉴가 있으면 트리 접근 비트를 박탈");
+        assert_ne!(hover & TRAIT_NO_FINE_GESTURE, 0);
+
+        let drag = compute_interaction_traits_with_access(&steps, &[0, 1_000, 3_000], false, 0, 3, false, true);
+        assert_eq!(drag & TRAIT_NO_FINE_GESTURE, 0, "대체 경로 없는 미세 드래그가 있으면 비트를 박탈");
+        assert_ne!(drag & TRAIT_TREE_ACCESSIBLE, 0);
+
+        assert_eq!(
+            verify_accessible_trait_purity(raw, false, false),
+            raw,
+            "순수 키보드·탭 코스는 그대로 보존"
+        );
     }
 
     #[test]

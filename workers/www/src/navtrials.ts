@@ -40,7 +40,7 @@ import { ethers } from 'ethers'
 import { readSessionCredentials, verifiedAddress, verifyWalletRequest } from './auth'
 import { corsHeaders, type EvalEnv } from './evaluations'
 import { isRateLimited, RETRY_AFTER_SECONDS } from './ratelimit'
-import { NAV_FIRST_DAY, NAV_RECIPE, TRIAL_POLICY, TRIAL_SCHEMA, dayOf, tier, walletOldestDay } from '../../cron/src/navtrials'
+import { NAV_FIRST_DAY, NAV_RECIPE, TRIAL_POLICY, TRIAL_SCHEMA, dayOf, intraFactor, tier, walletOldestDay } from '../../cron/src/navtrials'
 
 export const NAV_TRIALS_PATH = '/nav/trials'
 // 한 요청에 담는 런 수 (콜렉션 하나 크기)
@@ -493,13 +493,21 @@ export async function storeRuns(db: D1Database, account: NavAccount, items: unkn
 				.bind(t.course, t.app, t.steps, t.runs, t.premium, t.discount, JSON.stringify(t.record), JSON.stringify(t.sums), t.last_day)
 		)
 	}
-	const countUp = (hash: string, day: number, type: 1 | -1) =>
-		db
+	// n 과 함께 일내 보정 계수를 누적한다 (기준 반감기 14일, workers/migrations/0016). 계수는 쓰기 순간의 것이라
+	// 같은 날짜에 여러 번 세어도 각각 그 순간만큼 보정된다
+	const countUp = (hash: string, day: number, type: 1 | -1) => {
+		const f = intraFactor(nowMs, day)
+		return db
 			.prepare(
-				`INSERT INTO nav_counts ("hash", "day", "type", "recipe", "n") VALUES (?1, ?2, ?3, ?4, 1)
-				 ON CONFLICT ("hash", "day", "type", "recipe") DO UPDATE SET "n" = "n" + 1`
+				`INSERT INTO nav_counts ("hash", "day", "type", "recipe", "n", "intra_n", "intra_up", "intra_down") VALUES (?1, ?2, ?3, ?4, 1, 1, ?5, ?6)
+				 ON CONFLICT ("hash", "day", "type", "recipe") DO UPDATE SET
+				 "n" = nav_counts."n" + 1,
+				 "intra_n" = CASE WHEN nav_counts."intra_n" = nav_counts."n" THEN nav_counts."n" + 1 ELSE 0 END,
+				 "intra_up" = CASE WHEN nav_counts."intra_n" = nav_counts."n" THEN nav_counts."intra_up" + ?5 ELSE 0 END,
+				 "intra_down" = CASE WHEN nav_counts."intra_n" = nav_counts."n" THEN nav_counts."intra_down" + ?6 ELSE 0 END`
 			)
-			.bind(hash, day, type, NAV_RECIPE)
+			.bind(hash, day, type, NAV_RECIPE, type === 1 ? f : 0, type === -1 ? f : 0)
+	}
 	for (const run of fresh) {
 		statements.push(db.prepare(`INSERT INTO nav_registrations ("id", "day") VALUES (?1, ?2) ON CONFLICT DO NOTHING`).bind(registrationOf(run), run.day))
 		if (run.type !== 0) statements.push(countUp(run.course, run.day, run.type))

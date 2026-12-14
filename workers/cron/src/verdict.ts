@@ -51,6 +51,19 @@ export interface Params {
 	duel_min: number
 	tracks: Record<string, TrackParams>
 	weights: Record<string, number>
+	// pd-verdict/3: 순위 기준선에서 판정 대상 자신을 뺀다 (contracts/gen_verdict_v3.py). v1 · v2 는 없다
+	self_exclusive?: boolean
+}
+
+// 기준선 (n, mean, sd) 에서 값 하나를 뺀 동료 풀. 모집단 표준편차라 합계 · 제곱합으로 되감는다
+export function withoutValue(b: Baseline, v: number): Baseline {
+	if (b.n === 0) return b
+	const rest = b.n - 1
+	if (rest === 0) return { n: 0, mean: 0, sd: 0 }
+	const mean = (b.n * b.mean - v) / rest
+	const sumSq = b.n * (b.sd * b.sd + b.mean * b.mean) - v * v
+	const variance = Math.max(0, sumSq / rest - mean * mean)
+	return { n: rest, mean, sd: Math.sqrt(variance) }
 }
 
 const DAY = 86_400_000
@@ -146,9 +159,12 @@ export function judge(input: JudgeInput, params: Params = PARAMS): Verdict {
 	let base: Baseline | null = null
 	for (const lv of LEVELS) {
 		const b = input.baselines[lv]
-		if (b && b.n >= t.min_obs[lv]) {
+		if (!b) continue
+		// v3: 자기를 빼고 남는 표가 min_obs 이상이어야 그 단계를 쓴다 (더 엄격하다)
+		const peer = params.self_exclusive ? withoutValue(b, v) : b
+		if (peer.n >= t.min_obs[lv]) {
 			level = lv
-			base = b
+			base = peer
 			break
 		}
 	}

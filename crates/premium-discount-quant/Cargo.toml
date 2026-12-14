@@ -16,12 +16,11 @@ serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 unicode-normalization.workspace = true
+# 순수 파서/양자화 모듈은 wasm 에서도 컴파일된다 (mmap I/O 는 호출하지 않는다).
+memmap2.workspace = true
 tokenizers = { workspace = true, optional = true }
 candle-core = { workspace = true, optional = true }
 candle-nn = { workspace = true, optional = true }
-
-[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-memmap2.workspace = true
 
 [features]
 default = []

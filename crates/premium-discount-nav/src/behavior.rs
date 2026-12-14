@@ -14,7 +14,7 @@
 //! 자리 비움 · 개인정보 잠금 동안 멈추고, 전투 중 연타는 광클로 넣지 않는다. 기준선이 아직 없으면 절대 임계값으로 경보
 //! 단계를 정한다([`FrictionAlertStage`]). 개인정보 잠금이 시작되면 지난 5초 사건을 지우고, 잠금을 걸친 에피소드는 기록하지 않는다.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use premium_discount_identity::wipe_string;
 use premium_discount_verdict::{Level, MinObs, Params, Tier, NAV};
@@ -74,6 +74,13 @@ pub struct BehaviorParams {
     pub band: f64,
     /// 표준편차가 0 에 가까울 때 z 가 튀지 않게 더하는 값 (마찰 점수 단위)
     pub eps: f64,
+    /// WS-2: 기준선 평균에 비례하는 최소 표준편차 하한. 콜드스타트 직후 σ_pop → 0 이어도
+    /// 자연스러운 인간 반응 지터(+3%)가 거짓 Discount 로 폭주하지 않게 한다 (기본 0.05)
+    #[serde(default = "default_sd_floor")]
+    pub rel_sd_floor: f64,
+    /// WS-2: 평균이 0 근처일 때 작동하는 절대 최소 표준편차 하한 (기본 0.05)
+    #[serde(default = "default_sd_floor")]
+    pub abs_sd_floor: f64,
     /// 이보다 긴 간격에서는 늘 에피소드를 자른다
     pub max_gap_ms: i64,
     /// 간격 z 규칙은 사건이 이만큼 이상일 때만 쓴다 (logis-center U-1)
@@ -89,6 +96,10 @@ fn default_rescroll() -> f64 {
     0.5
 }
 
+fn default_sd_floor() -> f64 {
+    0.05
+}
+
 impl Default for BehaviorParams {
     fn default() -> Self {
         BehaviorParams {
@@ -101,6 +112,8 @@ impl Default for BehaviorParams {
             rescroll: default_rescroll(),
             band: 1.0,
             eps: 0.25,
+            rel_sd_floor: default_sd_floor(),
+            abs_sd_floor: default_sd_floor(),
             max_gap_ms: 300_000,
             min_events_to_split: 4,
             min_obs: Params::v2().track(NAV).expect("pd-verdict/2 의 nav 트랙").min_obs,
@@ -350,7 +363,15 @@ pub struct Decision {
 fn judge(friction: f64, succeeded: bool, levels: &[(Level, Welford)], p: &BehaviorParams) -> Judgement {
     let base = premium_discount_sds::backoff(levels, |lv| p.min_obs.get(lv));
     let level = base.map(|(lv, _)| lv);
-    let z = base.map(|(_, w)| (friction - w.mean) / (w.population_sd() + p.eps));
+    let z = base.map(|(_, w)| {
+        // 저분산 페이스메이커 구간: σ_pop 가 0 으로 수렴해도 평균 비례·절대 하한 아래로는
+        // 분모를 줄이지 않는다. PF-01 peek_live 불변식은 levels 를 읽기만 하므로 그대로 보존된다.
+        let eff_sd = w
+            .population_sd()
+            .max(p.rel_sd_floor * w.mean.abs())
+            .max(p.abs_sd_floor);
+        (friction - w.mean) / (eff_sd + p.eps)
+    });
     let mark = match z {
         Some(z) if succeeded && z <= -p.band => Some(MarkType::Premium),
         Some(z) if z >= p.band => Some(MarkType::Discount),
@@ -871,6 +892,32 @@ pub const CROSS_BOUNDARY_HOP_DECAY: f64 = 0.85;
 /// `PostPickContext::is_benign_peek_and_return` 의 8초, 화면 전환 1-hop 창과 같은 값)
 pub const PEEK_RETURN_MAX_MS: i64 = CROSS_BOUNDARY_BOUNCE_WINDOW_MS;
 
+/// WS-4: 1-Hop 사후 마찰을 교란·탐색·도착지 접근성 공백으로 나눈 입력.
+/// `ρ_u` 등 개인 페이스 값은 이 구조체에 담지 않는다 (AC-03, 외부 송출 0 B).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+pub struct PostPickVector {
+    /// 출발 화면에서 발생한 광클·재시도·무음 오류 재제출 (감쇠 없음)
+    pub same_screen_dirty: f64,
+    /// 다음 화면 도착 직후의 교란 마찰 (페이지 경계를 넘은 경우에만 0.85 감쇠)
+    pub arrival_dirty: f64,
+    /// 단일 검색·스크롤·뒤로가기 등 비파괴 탐색량 (FrictionTrap 근거가 아니다)
+    pub clean_explore: f64,
+    /// 도착 화면의 가독 접근성 노드가 0개인지 (통이미지 상세 등)
+    pub target_a11y_empty: bool,
+}
+
+/// WS-4: 선택 후 종료 상태. 예전 `arrival_bounce_or_defeat` 불리언의 의미를 분리한다.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PostPickExit {
+    /// 도착 화면에 머묾
+    Stayed,
+    /// 부모 화면으로 정상 복귀 (깨끗하면 PeekAndReturn)
+    ReturnedToParent,
+    /// 창 닫기·세션 이탈·패배 (FrictionTrap 후보)
+    AbandonedOrDefeated,
+}
+
 /// 비DOM(무확장 UIA · 데스크톱 앱 · 인게임 배지) 범용 선택-마찰 교차 분류 (Phase 4 Part 3).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -939,6 +986,10 @@ pub struct UniversalChoiceBook {
     /// no mixing between organic picks and coachmark-induced picks).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub coach_entries: BTreeMap<String, UniversalChoiceEntry>,
+    /// WS-4: 통이미지 등 가독 접근성 노드가 0개인 도착 페이지. 출발 선택지의 FrictionTrap 이 아니라
+    /// 대상 페이지의 InaccessibleMediaGap 으로 분리 기록한다.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub inaccessible_media_pages: BTreeSet<String>,
 }
 
 impl UniversalChoiceBook {
@@ -1015,6 +1066,88 @@ impl UniversalChoiceBook {
         e.post_windows += 1;
         e.post_friction_sum += total_friction;
         if hop_triggered {
+            e.abandon_or_defeat += 1;
+        }
+        self.post_baseline.push(total_friction);
+    }
+
+    /// WS-4 확장형: 교란 마찰과 정상 탐색을 분리하고, 개인 페이스(ρ_u)는 온디바이스에서만 써서
+    /// 복귀 창을 늘린다. 통이미지 도착 페이지로의 깨끗한 복귀는 출발 선택지가 아니라
+    /// [`Self::inaccessible_media_pages`] 에 InaccessibleMediaGap 으로 기록한다.
+    ///
+    /// 호환용 래퍼: 예전의 `arrival_bounce_or_defeat == true` 는 이탈·패배로 보수적으로 해석한다.
+    /// 정상 부모 복귀를 면책하려면 [`Self::observe_post_pick_1hop_vec_ex`] 에
+    /// [`PostPickExit::ReturnedToParent`] 를 명시한다.
+    pub fn observe_post_pick_1hop_vec(
+        &mut self,
+        chosen: &str,
+        target_page_hash: Option<&str>,
+        vec: PostPickVector,
+        arrival_dwell_ms: Option<i64>,
+        arrival_bounce_or_defeat: bool,
+        on_device_pace_scale: f64,
+    ) {
+        let exit = if arrival_bounce_or_defeat {
+            PostPickExit::AbandonedOrDefeated
+        } else {
+            PostPickExit::Stayed
+        };
+        self.observe_post_pick_1hop_vec_ex(
+            chosen,
+            target_page_hash,
+            vec,
+            arrival_dwell_ms,
+            exit,
+            on_device_pace_scale,
+        );
+    }
+
+    /// 명시적 종료 상태版 1-Hop 판정.
+    /// - `ReturnedToParent`: 깨끗하면 PeekAndReturn / InaccessibleMediaGap 으로 면책
+    /// - `AbandonedOrDefeated`: 즉시 이탈·패배로 `abandon_or_defeat` 에 기록
+    /// - `Stayed`: 도착 화면에 머묾 (도착 마찰은 귀속하지 않음)
+    pub fn observe_post_pick_1hop_vec_ex(
+        &mut self,
+        chosen: &str,
+        target_page_hash: Option<&str>,
+        vec: PostPickVector,
+        arrival_dwell_ms: Option<i64>,
+        exit: PostPickExit,
+        on_device_pace_scale: f64,
+    ) {
+        let pace = if on_device_pace_scale.is_finite() {
+            on_device_pace_scale.clamp(1.0, 5.0)
+        } else {
+            1.0
+        };
+        let bounce_window_ms = ((CROSS_BOUNDARY_BOUNCE_WINDOW_MS as f64) * pace).round() as i64;
+        let within_window = arrival_dwell_ms.is_some_and(|d| (0..=bounce_window_ms).contains(&d));
+        let hop_triggered = exit != PostPickExit::Stayed && within_window;
+        let has_dirty = vec.same_screen_dirty > 0.0 || vec.arrival_dirty > 0.0;
+        let clean_return = exit == PostPickExit::ReturnedToParent && within_window && !has_dirty;
+
+        if vec.target_a11y_empty && clean_return {
+            if let Some(page) = target_page_hash {
+                self.inaccessible_media_pages.insert(page.to_string());
+            }
+            return;
+        }
+        // 정상 PeekAndReturn: 교란 신호 없이 부모 화면으로 돌아왔으면 마찰·이탈 분모에서 뺀다.
+        if clean_return {
+            return;
+        }
+
+        // 0.85 감쇠는 페이지 경계를 넘은 arrival_dirty 에만 적용한다 (동일 화면 광클은 그대로).
+        let total_friction = vec.same_screen_dirty.max(0.0)
+            + if hop_triggered {
+                CROSS_BOUNDARY_HOP_DECAY * vec.arrival_dirty.max(0.0)
+            } else {
+                0.0
+            };
+        let e = self.entries.entry(chosen.to_string()).or_default();
+        e.post_windows += 1;
+        e.post_friction_sum += total_friction;
+        if exit == PostPickExit::AbandonedOrDefeated && hop_triggered {
             e.abandon_or_defeat += 1;
         }
         self.post_baseline.push(total_friction);
@@ -1471,7 +1604,9 @@ mod tests {
     #[test]
     fn behavior_params_without_live_thresholds_still_load() {
         let mut json = serde_json::to_value(BehaviorParams::default()).unwrap();
-        json.as_object_mut().unwrap().remove("live");
+        for key in ["live", "rel_sd_floor", "abs_sd_floor"] {
+            json.as_object_mut().unwrap().remove(key);
+        }
         let p: BehaviorParams = serde_json::from_value(json).unwrap();
         assert_eq!(p, BehaviorParams::default());
         let stage = serde_json::to_value(FrictionAlertStage::CoachReady).unwrap();
@@ -1573,6 +1708,35 @@ mod tests {
     }
 
     #[test]
+    fn low_variance_pace_maker_jitter_does_not_explode_into_discount() {
+        // CN2-57 / WS-2: 평균 10 s, σ_pop ≈ 0.0008 s 인 초저분산 기준선에서도
+        // +3% 인간 지터(10.3 s)는 z = 0.60 으로 안정되고, 진짜 병목(+25%)은 z = 5.00 으로 잡힌다.
+        let mut w = Welford::default();
+        for x in [9.999, 10.001, 10.0] {
+            w.push(x);
+        }
+        let p = BehaviorParams {
+            band: 2.0,
+            eps: 1e-9,
+            min_obs: MinObs {
+                secondary: 1,
+                primary: 1,
+                global: 1,
+            },
+            ..BehaviorParams::default()
+        };
+        let jitter = judge(10.3, true, &[(Level::Primary, w)], &p);
+        let z = jitter.z.expect("기준선이 있다");
+        assert!((z - 0.6).abs() < 1e-6, "z={z}");
+        assert_ne!(jitter.mark, Some(MarkType::Discount), "{jitter:?}");
+
+        let bottleneck = judge(12.5, true, &[(Level::Primary, w)], &p);
+        let z = bottleneck.z.expect("기준선이 있다");
+        assert!((z - 5.0).abs() < 1e-6, "z={z}");
+        assert_eq!(bottleneck.mark, Some(MarkType::Discount), "{bottleneck:?}");
+    }
+
+    #[test]
     fn welford_matches_the_population_sd_and_can_drop_a_part() {
         let mut w = Welford::default();
         for x in [1.0, -1.0, 1.0, -1.0] {
@@ -1645,5 +1809,104 @@ mod tests {
         assert_eq!(cb.classify("btn_lit"), UniversalChoiceKind::UnratedCold);
         assert_eq!(cb.classify_coaching_pool("btn_lit"), UniversalChoiceKind::GoldenPath);
         assert!((cb.effective_credit(true) - 0.35).abs() < 1e-12);
+    }
+
+    #[test]
+    fn post_pick_vector_separates_clean_peek_empty_media_and_dirty_arrival() {
+        // 통이미지 도착 페이지로 교란 없이 2.4초 만에 복귀: 출발 선택지가 아니라 대상 페이지 결함으로 기록
+        let mut empty_gap = UniversalChoiceBook::default();
+        empty_gap.observe_post_pick_1hop_vec_ex(
+            "btn_detail",
+            Some("0ximage_only"),
+            PostPickVector {
+                target_a11y_empty: true,
+                ..Default::default()
+            },
+            Some(2_400),
+            PostPickExit::ReturnedToParent,
+            2.4,
+        );
+        assert!(empty_gap.inaccessible_media_pages.contains("0ximage_only"));
+        assert!(!empty_gap.entries.contains_key("btn_detail"), "FrictionTrap 분모에 넣지 않는다");
+
+        // 도착 페이지가 비어 있어도 교란 신호가 있으면 함정으로 남긴다
+        let mut dirty = UniversalChoiceBook::default();
+        dirty.observe_post_pick_1hop_vec_ex(
+            "btn_detail",
+            Some("0ximage_only"),
+            PostPickVector {
+                arrival_dirty: 1.2,
+                target_a11y_empty: true,
+                ..Default::default()
+            },
+            Some(2_400),
+            PostPickExit::AbandonedOrDefeated,
+            1.0,
+        );
+        assert!(dirty.inaccessible_media_pages.is_empty());
+        assert!((dirty.entries["btn_detail"].post_friction_sum - 1.2 * CROSS_BOUNDARY_HOP_DECAY).abs() < 1e-12);
+
+        // 동일 화면 교란은 0.85 로 깎지 않고, 경계를 넘은 arrival_dirty 에만 감쇠를 적용한다
+        let mut mixed = UniversalChoiceBook::default();
+        mixed.observe_post_pick_1hop_vec_ex(
+            "btn_mixed",
+            None,
+            PostPickVector {
+                same_screen_dirty: 2.0,
+                arrival_dirty: 2.0,
+                clean_explore: 0.5,
+                target_a11y_empty: false,
+            },
+            Some(3_000),
+            PostPickExit::AbandonedOrDefeated,
+            1.0,
+        );
+        assert!((mixed.entries["btn_mixed"].post_friction_sum - (2.0 + 2.0 * CROSS_BOUNDARY_HOP_DECAY)).abs() < 1e-12);
+
+        // 빈 페이지라도 실제로 복귀하지 않았으면 InaccessibleMediaGap 으로 단정하지 않는다
+        let mut stayed = UniversalChoiceBook::default();
+        stayed.observe_post_pick_1hop_vec_ex(
+            "btn_stay",
+            Some("0ximage_only"),
+            PostPickVector {
+                target_a11y_empty: true,
+                ..Default::default()
+            },
+            None,
+            PostPickExit::Stayed,
+            1.0,
+        );
+        assert!(stayed.inaccessible_media_pages.is_empty());
+        assert_eq!(stayed.entries["btn_stay"].post_windows, 1);
+
+        // ρ_u = 2.0 이면 12초 복귀도 8초 창 안에 들어와 정상 PeekAndReturn 으로 면책된다 (온디바이스 전용)
+        let mut paced = UniversalChoiceBook::default();
+        paced.observe_post_pick_1hop_vec_ex(
+            "btn_peek",
+            None,
+            PostPickVector {
+                clean_explore: 0.7,
+                ..Default::default()
+            },
+            Some(12_000),
+            PostPickExit::ReturnedToParent,
+            2.0,
+        );
+        assert!(!paced.entries.contains_key("btn_peek"));
+
+        // 교란 신호가 없어도 즉시 이탈·패배는 PeekAndReturn 이 아니다 (리뷰 경계 조건 1)
+        let mut abandoned = UniversalChoiceBook::default();
+        abandoned.observe_post_pick_1hop_vec_ex(
+            "btn_leave",
+            Some("0xnext"),
+            PostPickVector::default(),
+            Some(2_000),
+            PostPickExit::AbandonedOrDefeated,
+            1.0,
+        );
+        let e = abandoned.entries.get("btn_leave").expect("이탈은 기록된다");
+        assert_eq!(e.abandon_or_defeat, 1);
+        assert_eq!(e.post_windows, 1);
+        assert!(abandoned.inaccessible_media_pages.is_empty());
     }
 }
