@@ -29,7 +29,7 @@ Qntology 3-repo(`louis-vision` · `premium-discount` · `logis-center`) 의 단�
 - 모델 런타임은 AI 엔진 crate(`premium-discount-nlp`, `onnxruntime*`, 선택 기능 `candle`)에만 있습니다. 판정 · 내비게이션 · 계약 · 통계 · 양자화 형식은 모델 없이 돌아갑니다.
 - 네트워크는 `premium-discount-mcp` 의 블로킹 HTTP(`ureq`, `GET /graph*`) 하나뿐입니다. `premium-discount-manifest` 는 검증 규칙만 갖고 HTTP 는 부르는 쪽이 고릅니다.
 - crate 이름은 약어(`pd-*`) 없이 `premium-discount-*` 입니다. `Cargo.lock` 은 하나이고 산출물은 루트 `target/` 입니다(`.cargo/config.toml` 의 `target-dir = "target"`).
-- candle 은 전 생태계 공통 `Qntology/candle-rocm-vulkan` 포크의 **단일 커밋**(`15275278fb45b73f38e32f9ea6c300cc45d64295`)으로 `[patch.crates-io]` 고정입니다.
+- candle 은 전 생태계 공통 `Qntology/candle-rocm-vulkan` 포크의 **단일 커밋**(`b1aca5d13a68698f9861d80acae38c16b140eefd`)으로 `[patch.crates-io]` 고정입니다.
 
 ---
 
@@ -84,12 +84,13 @@ flowchart TD
 | `apps/core/` | 헤드리스 코어 `premium-discount-app` ([apps/core/README.md](apps/core/README.md)) |
 | `apps/desktop/` | Tauri v2 셸 `premium-discount-desktop` (apps 작업 공간에서도 exclude, 자체 `Cargo.lock`) |
 | `web/desktop/`, `web/www/` | 앱 웹뷰 화면(TypeScript, esbuild) · `www` Worker 가 싣는 정적 파일 |
-| `workers/` | Cloudflare Workers(workers-rs, wasm32): `common` · `cron` · `www` + `migrations/` (D1 SQL 0001~0015). 자체 `Cargo.toml`/`Cargo.lock` |
+| `workers/` | Cloudflare Workers(workers-rs, wasm32): `common` · `cron` · `www` + `migrations/` (D1 SQL 0001~0019). 자체 `Cargo.toml`/`Cargo.lock` |
 | `contracts/` | 서버 · 앱 · 소비 저장소가 맞추는 JSON 계약과 Python/Node 생성기 · 검사기 ([contracts/README.md](contracts/README.md)) |
 | `tools/distill/` | 오프라인 Python 자기 증류 트레이너 · shard I/O ([tools/distill/README.md](tools/distill/README.md)) |
 | `scripts/` | Windows `.bat` 빌드/시험 래퍼(CUDA · ROCm · Vulkan)와 `workers-diff/`(원본 TS 워커 ↔ workers-rs 비교 시험대) |
 | `.github/scripts/verify-pins.py` | 핀 · 순도 검증기 (아래 §7) |
 | `docs/` | [DEVLOG_2026-11.md](docs/DEVLOG_2026-11.md)(보관본), [workers-rs.md](docs/workers-rs.md) |
+| `contracts/course_nav_v3.json` | MCDH/MCTH·교차 도메인 CN3-01~20 계약 (`gen_scenario_contracts_v3.py`, `check_scenario_contracts_v3.py`) |
 | `test-support/` | TypeScript 시험용 가짜 · resolver 보조 |
 
 `.github/workflows/` 는 현재 저장소에 없습니다(검증은 아래 로컬 명령으로 돌립니다).
@@ -108,7 +109,7 @@ flowchart TD
 | `premium-discount-sds` | SDS(상대 가치 판정) 통계: 합치고 뺄 수 있는 `Moments` · `Welford`, 스코프 백오프 `Ledger`, 혼동 장부 · 전이 사전확률, 이중 센터링과 1:1 배정. **NLP-NMS v4 추가**: `csls`(CSLS · QB-Norm 허브니스 억제), `lapjv`(Jonker-Volgenant 최적 1:1 배정), `ring_moments`(링 버퍼 코사인 모멘트 · Hutch++ 적응 임계). 기능 `audit` |
 | `premium-discount-cpu-kernels` | 이식 가능 SIMD(AVX-512 / AVX2+FMA / NEON / scalar) PackedW GEMM, 64-key 스트리밍 어텐션, RMSNorm · LayerNorm · GELU, dot/cosine, 이미지 patchify. 비트 동일(bit-identity) 계약. **v4 추가**: `dot_lvq4`(LVQ-4 오버플로 없는 정수 SIMD 내적), `integral_gram`(적분 Gram + 타일 MaxSim) |
 | `premium-discount-quant` | safetensors mmap · GGUF v3 리더/라이터 · imatrix · K-quant(Q4_K~Q8_0) 인코더 · 융합 dequant-dot 커널 · 어휘 잘라 내기(ColdGuard 정확 arg-max). **v4 추가**: `lvq4`(LVQ-4 인코더/디코더, 34 KiB 프로브 스케치), `mrl_funnel`(64d → 256d LVQ-4 → 256d Q8_0 2단 funnel, `PrefixCsBound` 가지치기, QB-Affine 보정 `QbProbeStats`). 기능 `mine` `candle` + `cuda`/`rocm`/`vulkan`/`metal` |
-| `premium-discount-distill` | 자기 증류 코덱(`GDG2`/`GDR1`/`GDT1`/`KPM2`), BLAKE3 역할 캐시 키, MRL 256d F64 단위 정규화, masked partial DWConv3x3, norm watchdog, 경량 증류 head 추론(`causal_distill` · `jev_dag` · `mrl_bank` · `shards`). 기능 `candle` + 가속기 기능 |
+| `premium-discount-distill` | 자기 증류 코덱(`GDG2`/`GDR1`/`GDT1`/`KPM2`/`MCD1`/`MCT1`), BLAKE3 역할 캐시 키, MRL 256d F64 단위 정규화, masked partial DWConv3x3, norm watchdog, 경량 증류 head 추론(`causal_distill` · `jev_dag` · `mrl_bank` · `shards`). MCDH-X/MCTH-X 정확한 manifest 추론, 블록 직교 Procrustes 폴딩(`mcdh` · `mcth` · `procrustes` · `meta_shards`). 기능 `candle` + 가속기 기능 |
 
 ### 4-2. 자연어 · 의미 (NLP-NMS 계열)
 
@@ -153,7 +154,7 @@ flowchart TD
 ### workers/ (Cloudflare Workers, workers-rs, wasm32)
 
 - `common`(`premium-discount-worker-common`: JS 값 모형 · D1 · Vectorize · fetch · gzip · aws4fetch · ethers), `cron`(`scheduled`: 평가 대기열 · 판정 · 타임트라이얼 정리), `www`(`fetch`: 세션 · 인증 · 요청 제한 · evaluations · navtrials · graph · analytic …; TypeScript 원본과 Rust 판이 공존).
-- `workers/migrations/` D1 스키마 0001~0015를 두 Worker 가 공유합니다. 원본 TS 동작과의 차이 · 고친 버그는 [docs/workers-rs.md](docs/workers-rs.md), 비교 시험대는 `scripts/workers-diff/`.
+- `workers/migrations/` D1 스키마 0001~0019를 두 Worker 가 공유합니다. 원본 TS 동작과의 차이 · 고친 버그는 [docs/workers-rs.md](docs/workers-rs.md), 비교 시험대는 `scripts/workers-diff/`.
 - 별도 작업 공간이라 루트 `cargo` 명령에는 포함되지 않습니다(`workers/` 안에서 따로 빌드).
 - `workers/www/README.md` 는 Cloudflare D1 템플릿 기본 문서이며 이 프로젝트 고유 설명이 아닙니다.
 
@@ -180,7 +181,7 @@ flowchart TD
 | 12-06 | PR #38 ~ #42 | 코치마크 UI · 다크모드 평가, VHA · FlashMask-3 · QWENGYRE 증류 head와 고정 HF manifest, 4-doc 교차 검증 수정, 크로스플랫폼 데스크톱 UX |
 | 12-05 | PR #37 `fix/candle-cuda-pin` | candle-rocm-vulkan 핀 `15275278` 동기화 |
 
-현재 HEAD: `c5564f4` ("Merge pull request #48 … nlp-nms-v4-acceleration").
+기준 HEAD: `4268d30` ("Merge pull request #52 … fork-navigation-runtime"). 이 브랜치의 MCDH/MCTH 변경은 작업 트리에 있습니다.
 
 ---
 
@@ -190,11 +191,11 @@ flowchart TD
 
 | 대상 | 핀 값 | 위치 |
 | --- | --- | --- |
-| candle (`Qntology/candle-rocm-vulkan`) | `15275278fb45b73f38e32f9ea6c300cc45d64295` | 루트 `Cargo.toml` `[patch.crates-io]`, `verify-pins.py` `EXPECTED_CANDLE_REV` |
+| candle (`Qntology/candle-rocm-vulkan`) | `b1aca5d13a68698f9861d80acae38c16b140eefd` | 루트 `Cargo.toml` `[patch.crates-io]`, `verify-pins.py` `EXPECTED_CANDLE_REV` |
 | louis-vision (Tier 1) | `8f4cf10ff11f7546b24ef541bd49cd26b1b952f7` | `apps/Cargo.toml` `lv-*` 전부, `verify-pins.py` `EXPECTED_LV_REV` |
-| 이 저장소(`premium-discount`)를 핀하는 쪽 | 로컬 작업 트리 기준 `louis-vision/Cargo.toml` · `logis-center/Cargo.toml` 이 `c5564f4d38643d9f7709e72b88f1025f8bf63756`(현재 HEAD) 을 가리킴. `noto-sandbox/Cargo.toml` 은 `b024dbb5…` | 각 저장소의 `Cargo.toml` (로컬 체크아웃을 읽은 값 — 커밋 여부는 확인하지 않음) |
+| 이 저장소(`premium-discount`)를 핀하는 쪽 | 로컬 작업 트리 기준 `louis-vision/Cargo.toml` · `logis-center/Cargo.toml` 이 `39fa4f31d5be69d1a4aac3fa2e8a7b88b1c78d93` 을 가리킴. `noto-sandbox/Cargo.toml` 은 `b024dbb5…` | 각 저장소의 `Cargo.toml` (로컬 체크아웃을 읽은 값 — 커밋 여부는 확인하지 않음) |
 
-- `verify-pins.py` 의 `EXPECTED_PD_REV` 는 `584a4558a6750bd7ab0e529305b872c287d40a44`(PR #46 머지) 로 적혀 있어 현재 HEAD 핀(`c5564f4d`)과 다릅니다. `--tier 2a` 를 돌리면 이 불일치로 FAIL 합니다. 핀을 다시 맞출 때는 `EXPECTED_PD_REV` 도 함께 갱신해야 합니다(`2bdc38a` 가 같은 종류의 갱신 사례).
+- `verify-pins.py` 의 `EXPECTED_PD_REV` 는 현재 소비 저장소 핀 `39fa4f31d5be69d1a4aac3fa2e8a7b88b1c78d93` 입니다. 릴리스 브랜치를 병합해 소비 저장소 핀을 올릴 때는 `EXPECTED_PD_REV` 도 함께 갱신해야 합니다.
 - 이 저장소 안의 `Cargo.toml` 에는 `branch =` 부동 참조, 저장소 밖 경로 `path`, 옛 candle rev(`ebaf93d`, `3abdfab7`)가 있으면 안 됩니다(검증기가 거부).
 
 ### 7-2. 검증 명령
@@ -215,8 +216,13 @@ python .github/scripts/verify-pins.py --all       # logis-center · noto-sandbox
 
 ```powershell
 python contracts/check_scenario_contracts.py      # 시나리오 계약 ↔ 생성기 일치, 사례마다 시험 존재 (없으면 종료 코드 1)
+python contracts/check_scenario_contracts_v3.py   # CN3 메타 체크포인트·코스 20사례 + MCDH/MCTH manifest
 python contracts/gen_verdict_v1.py                # 계약 JSON 재생성 (기준 변경 시)
 python contracts/gen_verdict_v2.py
+python tools/distill/train_mcdh_mcth.py --out-dir <dir> --synthetic-smoke
+cargo run -p premium-discount-distill --features candle --example verify_meta_heads -- --dir <dir>
+cargo run -p premium-discount-distill --example verify_meta_shards -- --dir <dir>
+cargo run -p premium-discount-distill --features candle --example verify_q8_cache -- --dir <dir>
 ```
 
 그 밖의 `check_blind_*` · `check_embodied_sds_contracts.py` 사용법은 해당 스크립트 상단과 [contracts/README.md](contracts/README.md) 를 확인하세요.
@@ -296,7 +302,7 @@ cargo test -p premium-discount-eval -j 1 -- --test-threads=1
 | `workers/www/README.md` | Cloudflare D1 템플릿 기본 문서(프로젝트 고유 내용 아님) |
 
 > **주의 (문서 간 불일치)**
-> - `crates/README.md` 는 candle 핀을 `f73415d4…` 로 적고 있으나, 실제 `Cargo.toml` · `verify-pins.py` 는 `15275278…` 입니다. 코드가 기준입니다.
+> - `crates/README.md` 의 candle 핀 표기는 현재 `b1aca5d1…` 로 갱신했습니다. 코드와 검증기가 기준입니다.
 > - `apps/core/README.md` · `crates/README.md` 가 가리키는 "루트 README 의 N절"은 이제 [docs/DEVLOG_2026-11.md](docs/DEVLOG_2026-11.md) 의 절 번호입니다.
 
 ---

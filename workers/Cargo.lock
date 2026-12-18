@@ -746,6 +746,7 @@ name = "premium-discount-nav"
 version = "0.1.0"
 dependencies = [
  "premium-discount-identity",
+ "premium-discount-schema",
  "premium-discount-sds",
  "premium-discount-verdict",
  "serde",
@@ -759,6 +760,7 @@ dependencies = [
  "daachorse",
  "premium-discount-cpu-kernels",
  "premium-discount-quant",
+ "premium-discount-schema",
  "premium-discount-sds",
  "serde",
  "serde_json",
@@ -806,6 +808,7 @@ name = "premium-discount-sds"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "premium-discount-schema",
  "serde",
  "serde_json",
  "zeroize",
@@ -858,6 +861,7 @@ dependencies = [
  "premium-discount-verdict",
  "premium-discount-worker-common",
  "regex",
+ "serde",
  "serde_json",
  "sha2",
  "url",

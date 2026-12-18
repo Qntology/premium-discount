@@ -282,6 +282,8 @@ pub struct Vector {
     pub hash: String,
     pub space: String,
     pub vector: Vec<f32>,
+    /// Index into `ParsedRun::steps` so cloud lineage can recover kind/gesture/course.
+    pub step_index: usize,
 }
 
 impl Vector {
@@ -342,7 +344,7 @@ fn object_or_empty(entry: &V) -> V {
 }
 
 /// `parseVectors(value, hash)` — Err 는 RunInvalid 의 글
-fn parse_vectors(value: &V, hash: &str) -> Result<Vec<Vector>, String> {
+fn parse_vectors(value: &V, hash: &str, step_index: usize) -> Result<Vec<Vector>, String> {
     if value.is_undef() {
         return Ok(Vec::new());
     }
@@ -377,7 +379,7 @@ fn parse_vectors(value: &V, hash: &str) -> Result<Vec<Vector>, String> {
         if (norm.sqrt() - 1.0).abs() > NORM_TOLERANCE {
             return Err("vector must be L2-normalized".to_string());
         }
-        out.push(Vector { hash: hash.to_string(), space, vector });
+        out.push(Vector { hash: hash.to_string(), space, vector, step_index });
     }
     Ok(out)
 }
@@ -414,7 +416,7 @@ pub fn parse_run(value: &V, today: f64) -> Result<ParsedRun, String> {
     let mut vectors: Vec<Vector> = Vec::new();
     // 기기가 함께 보낸 체크포인트마다의 코스 id (있으면 다시 계산해 맞춰 본다)
     let mut sent_courses: Vec<V> = Vec::new();
-    for entry in raw_steps.items() {
+    for (step_index, entry) in raw_steps.items().into_iter().enumerate() {
         let s = object_or_empty(&entry);
         let step_kind = s.get("kind");
         let Some(kind) = STEP_KINDS.iter().copied().find(|k| step_kind.as_str() == Some(*k)) else {
@@ -452,7 +454,7 @@ pub fn parse_run(value: &V, today: f64) -> Result<ParsedRun, String> {
         steps.push(step);
         splits.push(split);
         sent_courses.push(s.get("course"));
-        vectors.extend(parse_vectors(&s.get("vectors"), &hash)?);
+        vectors.extend(parse_vectors(&s.get("vectors"), &hash, step_index)?);
     }
     let total = splits[splits.len() - 1];
     if !matches!(r.get("total_ms"), V::Num(t) if t == total) {
@@ -608,6 +610,7 @@ mod wasm {
     const SQL_VECTOR_CONFIRM: &str = "UPDATE nav_vectors SET \"vector\" = ?3, \"confirmations\" = ?4, \"locked\" = ?5, \"day\" = MAX(\"day\", ?6) WHERE \"hash\" = ?1 AND \"space\" = ?2 AND \"locked\" = 0";
     const SQL_VECTOR_CANDIDATE: &str = "UPDATE nav_vectors SET \"candidate_vector\" = ?3, \"candidate_hits\" = ?4 WHERE \"hash\" = ?1 AND \"space\" = ?2 AND \"locked\" = 0";
     const SQL_VECTOR_REPLACE: &str = "UPDATE nav_vectors SET \"vector\" = ?3, \"confirmations\" = 2, \"locked\" = 0, \"candidate_vector\" = NULL, \"candidate_hits\" = 0, \"day\" = MAX(\"day\", ?4) WHERE \"hash\" = ?1 AND \"space\" = ?2 AND \"locked\" = 0";
+    const SQL_LINEAGE_UPSERT: &str = "INSERT OR REPLACE INTO nav_vector_lineage (\"vector_hash\", \"space\", \"checkpoint_id\", \"course_id\", \"app\", \"kind\", \"day\", \"account\", \"stored\", \"verdict_recipe\", \"updated_at\") VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 0, '', ?9)";
     const SQL_MINE: &str = "SELECT * FROM nav_trials WHERE \"account\" = ?1 AND \"app\" = ?2 ORDER BY \"touched\" DESC";
     const SQL_TOP: &str = "SELECT * FROM nav_courses WHERE \"app\" = ?1 AND \"runs\" >= ?2 ORDER BY \"runs\" DESC, \"course\" LIMIT ?3";
     const SQL_TOP_ENTRY: &str = "SELECT * FROM nav_courses WHERE \"app\" = ?1 AND \"runs\" >= ?2 AND \"start_cp\" = ?3 ORDER BY \"pace_ms\" ASC, \"runs\" DESC LIMIT 16";
@@ -1378,6 +1381,24 @@ mod wasm {
                     continue;
                 }
                 for v in &run.vectors {
+                    if let Some(step) = run.steps.get(v.step_index) {
+                        statements.push(stmt(
+                            env,
+                            SQL_LINEAGE_UPSERT,
+                            &[
+                                V::from(v.hash.as_str()),
+                                V::from(v.space.as_str()),
+                                V::from(step.id.as_str()),
+                                V::from(step.course.as_str()),
+                                V::from(run.app.as_str()),
+                                V::from("checkpoint"),
+                                V::Num(run.day),
+                                V::from(account.key.as_str()),
+                                V::Num(now_ms),
+                            ],
+                        )?);
+                        checks.push(None);
+                    }
                     let existing = js::first(&stmt(env, SQL_VECTOR_GET, &[V::from(v.hash.as_str()), V::from(v.space.as_str())])?).await?;
                     if existing.is_nullish() {
                         statements.push(stmt(

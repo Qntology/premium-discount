@@ -8,6 +8,7 @@ pub mod analytic;
 pub mod api;
 pub mod commands;
 pub mod course_summary;
+pub mod distill_basket;
 pub mod embedding;
 pub mod embeddinggemma;
 pub use lv_core::gemma_audio as embeddinggemma_audio;
@@ -27,12 +28,15 @@ pub mod quant {
 }
 pub mod error;
 pub mod filter;
+pub mod idle_distill;
 pub mod items_draft;
 pub mod laya;
 pub mod local;
+pub mod meta_runtime;
 pub mod model_fetch;
 pub mod nav_live;
 pub mod nav_trials;
+pub mod org_cost_book;
 pub mod outbox;
 pub mod pipeline;
 pub mod qwen35;
@@ -67,7 +71,15 @@ pub use pipeline::{
     merge_matches, Evaluator, MatchSource, MergedMatch, MergedSearch, SearchOptions, SubmitInput, SubmitOutcome, MAX_TEXT_BYTES,
     TOP_K_MAX, TOP_K_MIN,
 };
+pub use idle_distill::{
+    recall_at_1, run_idle_distill, CanaryBaseline, CanaryReport, CanaryVerdict, GenerationPointer,
+    GenerationStore, HoldGate, IdleDecision, IdleDistillConfig, IdleDistillScheduler, IdlePlan,
+    IdleRunOutcome, IdleSignals,
+};
 pub use local::{LocalDb, LocalMatch, LocalRecord, LocalState};
+pub use meta_runtime::{
+    verify_meta_head_manifest, MetaHeadManifest, MetaRuntime, META_CHAIN_FILE, META_HEADS_MANIFEST,
+};
 pub use nav_trials::{
     fork_choice_view, sync_nav_trials_store, sync_nav_trials_store_with_policy, ArmLease, FinishCourseResult,
     GroundingState, LiveForkBinding, LocalLocator, NavActionOutcome, NavAppSnapshot, NavCheckpointView,

@@ -15,6 +15,8 @@
 - `src/embeddinggemma_audio.rs`: 오디오 경로 (log-mel, 오디오 타워, 투영)
 - `src/filter.rs`: `ProfanityFilter` trait과 `LocalFilter`(사전 기반 로컬 1차 필터, 모델·네트워크 불필요). 정밀도 우선입니다: 명백한 욕설만 막고, 애매한 표현은 서버(cron)의 결정 모델이 다시 판정합니다. 모델 기반 필터는 같은 trait을 구현해 바꿔 끼웁니다
 - `src/commands.rs`: UI 명령 계층 `AppCore` (`cmd_submit_evaluation`, `cmd_sync_cache`, `cmd_search_local`, `cmd_search_remote`, `cmd_search_merged`, `cmd_flush_outbox`). 프레임워크에 묶이지 않습니다
+- `src/meta_runtime.rs`: MCDH-X/MCTH-X 로딩, manifest/SHA-256 검증, L0 브리지 판정, 로컬 전용 MetaCourseChain 저장
+- `src/idle_distill.rs`: 유휴 재귀 증류 스케줄러, MRL R@1 카나리, 세대 포인터 승격·롤백
 - `src/main.rs`: 실행 파일. 위 명령을 표준 입출력(JSON 한 줄씩)으로 엽니다. 환경 변수는 `--help` 참고
 - `web/desktop/index.html`, `style.css`, `main.ts`, `view.ts`, `transport.ts`: 웹뷰 화면. 평가 입력 폼, 내 평가 상태 목록(전송 대기/검수 중/등록됨/거부됨), 검색(내 글 + 서버 결과). 문구와 상태 변환은 `view.ts`(순수 함수, `view.test.ts`)
 - `web/desktop/dev-server.mjs`, `web/desktop/build.mjs`: 개발용 브리지(브라우저의 `/invoke`를 실행 파일의 표준 입출력으로 전달)와 esbuild 묶기. Tauri에서는 `window.__TAURI__`의 `invoke`를 쓰므로 브리지가 필요 없다

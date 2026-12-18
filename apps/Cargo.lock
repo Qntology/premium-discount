@@ -994,6 +994,17 @@ checksum = "f079e83a288787bcd14a6aea84cee5c87a67c5a3e660c30f557a3d24761b3527"
 
 [[package]]
 name = "chacha20"
+version = "0.9.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c3613f74bd2eac03dad61bd53dbe620703d4371614fe0bc3b9f04dd36fe4e818"
+dependencies = [
+ "cfg-if",
+ "cipher 0.4.4",
+ "cpufeatures 0.2.17",
+]
+
+[[package]]
+name = "chacha20"
 version = "0.10.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "65c35e4b699c7e15ccbe7ee35c005e4fc0a278d22238a2857e6ce2dadeda1b06"
@@ -1011,7 +1022,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9b89e1c441e926b9c82a8d023f6e1b7ae0adcfaa7d621814e4d60789bac751cb"
 dependencies = [
  "aead",
- "chacha20",
+ "chacha20 0.10.2",
  "cipher 0.5.2",
  "poly1305",
 ]
@@ -1424,7 +1435,9 @@ dependencies = [
  "cfg-if",
  "cpufeatures 0.2.17",
  "curve25519-dalek-derive",
+ "digest 0.10.7",
  "fiat-crypto",
+ "rand_core 0.6.4",
  "rustc_version",
  "subtle",
  "zeroize",
@@ -2417,7 +2430,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e35d6e78f4cebb90e51d543db8fe41528851d6deeef6ef21ebd4bfdc1e784776"
 dependencies = [
  "libc",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -3186,6 +3199,15 @@ dependencies = [
 name = "hip-sys"
 version = "0.2.0"
 source = "git+https://github.com/Qntology/candle-rocm-vulkan?rev=b1aca5d13a68698f9861d80acae38c16b140eefd#b1aca5d13a68698f9861d80acae38c16b140eefd"
+
+[[package]]
+name = "hkdf"
+version = "0.12.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7b5f8eb2ad728638ea2c7d47a21db23b7b58a72ed6a38256b8a1849f15fbbdf7"
+dependencies = [
+ "hmac 0.12.1",
+]
 
 [[package]]
 name = "hmac"
@@ -6091,6 +6113,7 @@ dependencies = [
  "half",
  "premium-discount-cpu-kernels",
  "premium-discount-quant",
+ "premium-discount-schema",
  "premium-discount-sds",
  "serde",
  "serde_json",
@@ -6136,6 +6159,7 @@ name = "premium-discount-nav"
 version = "0.1.0"
 dependencies = [
  "premium-discount-identity",
+ "premium-discount-schema",
  "premium-discount-sds",
  "premium-discount-verdict",
  "serde",
@@ -6149,6 +6173,7 @@ dependencies = [
  "daachorse",
  "premium-discount-cpu-kernels",
  "premium-discount-quant",
+ "premium-discount-schema",
  "premium-discount-sds",
  "serde",
  "serde_json",
@@ -6196,10 +6221,44 @@ name = "premium-discount-sds"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "premium-discount-schema",
  "serde",
  "serde_json",
  "sha2 0.10.9",
  "zeroize",
+]
+
+[[package]]
+name = "premium-discount-team"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "chacha20 0.9.1",
+ "curve25519-dalek",
+ "hex",
+ "hkdf",
+ "hmac 0.12.1",
+ "premium-discount-schema",
+ "premium-discount-sds",
+ "rand 0.8.8",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "subtle",
+ "x25519-dalek",
+ "zeroize",
+]
+
+[[package]]
+name = "premium-discount-team-coordinator"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "hex",
+ "premium-discount-schema",
+ "premium-discount-team",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -6487,7 +6546,7 @@ dependencies = [
  "once_cell",
  "socket2",
  "tracing",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -6553,7 +6612,7 @@ version = "0.10.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8f6fa277c67e6ea590466f04c3fe82cb509f0864fe470643e5570de9514a9b11"
 dependencies = [
- "chacha20",
+ "chacha20 0.10.2",
  "getrandom 0.4.3",
  "rand_core 0.10.1",
 ]
@@ -6972,7 +7031,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -7685,7 +7744,7 @@ dependencies = [
  "getrandom 0.4.3",
  "once_cell",
  "rustix",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -8469,7 +8528,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

@@ -25,6 +25,7 @@
 pub mod analytic;
 pub mod auth;
 pub mod blob;
+pub mod cohort;
 pub mod evaluations;
 pub mod graph;
 pub mod handler;

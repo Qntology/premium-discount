@@ -29,6 +29,7 @@ pub mod graph;
 pub mod korean;
 pub mod lexicon;
 pub mod mathsrc;
+pub mod meta_bridge;
 pub mod morph;
 pub mod multimodal;
 pub mod normalize;

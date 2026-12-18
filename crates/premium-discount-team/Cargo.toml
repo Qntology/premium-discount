@@ -1,0 +1,23 @@
+[package]
+name = "premium-discount-team"
+description = "Raon-OrgXSD L2 team protocol: secure aggregation, anonymous epoch tokens, robust aggregation, and coordinator state machine"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+zeroize.workspace = true
+premium-discount-schema = { path = "../premium-discount-schema" }
+premium-discount-sds = { path = "../premium-discount-sds" }
+curve25519-dalek = { version = "4", features = ["digest", "rand_core"] }
+x25519-dalek = { version = "2", features = ["static_secrets"] }
+chacha20 = "0.9"
+hkdf = "0.12"
+hmac = "0.12"
+rand = "0.8"
+hex = "0.4"
+subtle = "2"

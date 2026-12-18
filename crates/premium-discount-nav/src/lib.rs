@@ -30,6 +30,7 @@ mod hash;
 mod ime;
 mod logscan;
 mod mark;
+pub mod meta_course;
 mod navmap;
 mod order;
 mod portfolio;
@@ -64,6 +65,11 @@ pub use hash::{app_hash, element_hash, hash_id, hash_message, page_hash, region_
 pub use mark::{
     canonical_space_dims, canonical_vision_space, dequantize_unit_i8, is_uploadable_space, quantize_unit_i8, region_label, screen_label, CanonicalSpace, MarkError, MarkType, MarkVector, NavMark,
     CANONICAL_SPACES, HASH_NGRAM_SPACE, LABEL_SPACE, LABEL_SPACE_GEMMA2, MARK_SCHEMA, VISION_SPACE_RAON_VE, VISION_SPACE_SIGLIP2_HF,
+};
+pub use meta_course::{
+    canonical_lineage_bucket, canonical_lineage_bucket_from_anchors, canonical_lineage_id,
+    canonical_lineage_id_from_anchors, reduce_course_points_v2, soft_funnel_dag_align_v2,
+    FunnelAlignment, FunnelMark, FunnelOptions, FunnelQuota, MetaCheckpoint,
 };
 pub use navmap::{MapRegion, NavMap, NAVMAP_SCHEMA};
 pub use order::{

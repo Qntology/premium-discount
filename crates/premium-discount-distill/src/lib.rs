@@ -8,8 +8,14 @@ pub mod causal_distill;
 pub mod heads;
 pub mod jev_dag;
 pub mod math;
+pub mod mcdh;
+pub mod mcth;
+pub mod meta_shards;
 pub mod mrl;
 pub mod mrl_bank;
+pub mod org_merge;
+pub mod procrustes;
+pub mod q8_cache;
 pub mod role;
 pub mod shards;
 

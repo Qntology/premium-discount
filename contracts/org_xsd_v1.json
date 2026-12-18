@@ -1,0 +1,1885 @@
+{
+  "schema": "org-xsd/1",
+  "split": "diag",
+  "seed": 20260501,
+  "cases": [
+    {
+      "id": "CN4-01",
+      "title": "multi-squad 15-generation shell preservation",
+      "owner": "crates/premium-discount-vision-eval/src/org_xsd_gate.rs",
+      "test": "cn4_01_shell_preservation",
+      "criterion": "R@1 drop <=0.5pp; prefix norm <1e-12; missing slots safe",
+      "parts": [
+        "A",
+        "B"
+      ],
+      "vectors": [
+        {
+          "id": "CN4-01-A-1",
+          "part": "A",
+          "given": {
+            "case": "CN4-01",
+            "part": "A",
+            "vector": 1,
+            "seed": 20260602,
+            "squads": 8,
+            "generations": 15,
+            "gallery": 600,
+            "dims": [
+              64,
+              256,
+              768
+            ],
+            "backfill": 0
+          },
+          "expect": {
+            "pass": true,
+            "criterion": "R@1 drop <=0.5pp; prefix norm <1e-12; missing slots safe",
+            "deterministic": true,
+            "metrics": {
+              "r_at_1_drop_pp_max": 0.5,
+              "prefix_norm_error_max": 1e-12,
+              "backfill_bytes": 0
+            }
+          }
+        },
+        {
+          "id": "CN4-01-A-2",
+          "part": "A",
+          "given": {
+            "case": "CN4-01",
+            "part": "A",
+            "vector": 2,
+            "seed": 20260603,
+            "squads": 8,
+            "generations": 15,
+            "gallery": 600,
+            "dims": [
+              64,
+              256,
+              768
+            ],
+            "backfill": 0
+          },
+          "expect": {
+            "pass": true,
+            "criterion": "R@1 drop <=0.5pp; prefix norm <1e-12; missing slots safe",
+            "deterministic": true,
+            "metrics": {
+              "r_at_1_drop_pp_max": 0.5,
+              "prefix_norm_error_max": 1e-12,
+              "backfill_bytes": 0
+            }
+          }
+        },
+        {
+          "id": "CN4-01-A-3",
+          "part": "A",
+          "given": {
+            "case": "CN4-01",
+            "part": "A",
+            "vector": 3,
+            "seed": 20260604,
+            "squads": 8,
+            "generations": 15,
+            "gallery": 600,
+            "dims": [
+              64,
+              256,
+              768
+            ],
+            "backfill": 0
+          },
+          "expect": {
+            "pass": true,
+            "criterion": "R@1 drop <=0.5pp; prefix norm <1e-12; missing slots safe",
+            "deterministic": true,
+            "metrics": {
+              "r_at_1_drop_pp_max": 0.5,
+              "prefix_norm_error_max": 1e-12,
+              "backfill_bytes": 0
+            }
+          }
+        },
+        {
+          "id": "CN4-01-B-1",
+          "part": "B",
+          "given": {
+            "case": "CN4-01",
+            "part": "B",
+            "vector": 1,
+            "seed": 20260602,
+            "squads": 8,
+            "generations": 15,
+            "gallery": 600,
+            "dims": [
+              64,
+              256,
+              768
+            ],
+            "backfill": 0
+          },
+          "expect": {
+            "pass": true,
+            "criterion": "R@1 drop <=0.5pp; prefix norm <1e-12; missing slots safe",
+            "deterministic": true,
+            "metrics": {
+              "r_at_1_drop_pp_max": 0.5,
+              "prefix_norm_error_max": 1e-12,
+              "backfill_bytes": 0
+            }
+          }
+        },
+        {
+          "id": "CN4-01-B-2",
+          "part": "B",
+          "given": {
+            "case": "CN4-01",
+            "part": "B",
+            "vector": 2,
+            "seed": 20260603,
+            "squads": 8,
+            "generations": 15,
+            "gallery": 600,
+            "dims": [
+              64,
+              256,
+              768
+            ],
+            "backfill": 0
+          },
+          "expect": {
+            "pass": true,
+            "criterion": "R@1 drop <=0.5pp; prefix norm <1e-12; missing slots safe",
+            "deterministic": true,
+            "metrics": {
+              "r_at_1_drop_pp_max": 0.5,
+              "prefix_norm_error_max": 1e-12,
+              "backfill_bytes": 0
+            }
+          }
+        },
+        {
+          "id": "CN4-01-B-3",
+          "part": "B",
+          "given": {
+            "case": "CN4-01",
+            "part": "B",
+            "vector": 3,
+            "seed": 20260604,
+            "squads": 8,
+            "generations": 15,
+            "gallery": 600,
+            "dims": [
+              64,
+              256,
+              768
+            ],
+            "backfill": 0
+          },
+          "expect": {
+            "pass": true,
+            "criterion": "R@1 drop <=0.5pp; prefix norm <1e-12; missing slots safe",
+            "deterministic": true,
+            "metrics": {
+              "r_at_1_drop_pp_max": 0.5,
+              "prefix_norm_error_max": 1e-12,
+              "backfill_bytes": 0
+            }
+          }
+        }
+      ],
+      "case_index": 1
+    },
+    {
+      "id": "CN4-02",
+      "title": "team patch-drift revocation without false positives",
+      "owner": "crates/premium-discount-vision-eval/src/org_xsd_gate.rs",
+      "test": "cn4_02_team_drift",
+      "criterion": "6 friction events trigger; transient noise revokes 0",
+      "parts": [
+        "A",
+        "B"
+      ],
+      "vectors": [
+        {
+          "id": "CN4-02-A-1",
+          "part": "A",
+          "given": {
+            "case": "CN4-02",
+            "part": "A",
+            "vector": 1,
+            "seed": 20260702,
+            "delta_sigma": 0.65,
+            "team_size": 8,
+            "noise_events": 0
+          },
+          "expect": {
+            "pass": true,
+            "criterion": "6 friction events trigger; transient noise revokes 0",
+            "deterministic": true,
+            "metrics": {
+              "trigger_events": 6,
+              "false_revocations": 0
+            }
+          }
+        },
+        {
+          "id": "CN4-02-A-2",
+          "part": "A",
+          "given": {
+            "case": "CN4-02",
+            "part": "A",
+            "vector": 2,
+            "seed": 20260703,
+            "delta_sigma": 0.65,
+            "team_size": 8,
+            "noise_events": 0
+          },
+          "expect": {
+            "pass": true,
+            "criterion": "6 friction events trigger; transient noise revokes 0",
+            "deterministic": true,
+            "metrics": {
+              "trigger_events": 6,
+              "false_revocations": 0
+            }
+          }
+        },
+        {
+          "id": "CN4-02-A-3",
+          "part": "A",
+          "given": {
+            "case": "CN4-02",
+            "part": "A",
+            "vector": 3,
+            "seed": 20260704,
+            "delta_sigma": 0.65,
+            "team_size": 8,
+            "noise_events": 0
+          },
+          "expect": {
+            "pass": true,
+            "criterion": "6 friction events trigger; transient noise revokes 0",
+            "deterministic": true,
+            "metrics": {
+              "trigger_events": 6,
+              "false_revocations": 0
+            }
+          }
+        },
+        {
+          "id": "CN4-02-B-1",
+          "part": "B",
+          "given": {
+            "case": "CN4-02",
+            "part": "B",
+            "vector": 1,
+            "seed": 20260702,
+            "delta_sigma": 0.65,
+            "team_size": 32,
+            "noise_events": 2
+          },
+          "expect": {
+            "pass": true,
+            "criterion": "6 friction events trigger; transient noise revokes 0",
+            "deterministic": true,
+            "metrics": {
+              "trigger_events": 6,
+              "false_revocations": 0
+            }
+          }
+        },
+        {
+          "id": "CN4-02-B-2",
+          "part": "B",
+          "given": {
+            "case": "CN4-02",
+            "part": "B",
+            "vector": 2,
+            "seed": 20260703,
+            "delta_sigma": 0.65,
+            "team_size": 32,
+            "noise_events": 2
+          },
+          "expect": {
+            "pass": true,
+            "criterion": "6 friction events trigger; transient noise revokes 0",
+            "deterministic": true,
+            "metrics": {
+              "trigger_events": 6,
+              "false_revocations": 0
+            }
+          }
+        },
+        {
+          "id": "CN4-02-B-3",
+          "part": "B",
+          "given": {
+            "case": "CN4-02",
+            "part": "B",
+            "vector": 3,
+            "seed": 20260704,
+            "delta_sigma": 0.65,
+            "team_size": 32,
+            "noise_events": 2
+          },
+          "expect": {
+            "pass": true,
+            "criterion": "6 friction events trigger; transient noise revokes 0",
+            "deterministic": true,
+            "metrics": {
+              "trigger_events": 6,
+              "false_revocations": 0
+            }
+          }
+        }
+      ],
+      "case_index": 2
+    },
+    {
+      "id": "CN4-03",
+      "title": "Byzantine squad adapter quarantine",
+      "owner": "crates/premium-discount-vision-eval/src/org_xsd_gate.rs",
+      "test": "cn4_03_byzantine_adapters",
+      "criterion": "25% malicious adapters rejected; canary rollback 100%",
+      "parts": [
+        "A",
+        "B"
+      ],
+      "vectors": [
+        {
+          "id": "CN4-03-A-1",
+          "part": "A",
+          "given": {
+            "case": "CN4-03",
+            "part": "A",
+            "vector": 1,
+            "seed": 20260802,
+            "squads": 8,
+            "byzantine": 2,
+            "norm_ratio": 0.2
+          },
+          "expect": {
+            "pass": true,
+            "criterion": "25% malicious adapters rejected; canary rollback 100%",
+            "deterministic": true,
+            "metrics": {
+              "rejected_byzantine": 2,
+              "accepted_honest": 6,
+              "rollback_rate": 1.0
+            }
+          }
+        },
+        {
+          "id": "CN4-03-A-2",
+          "part": "A",
+          "given": {
+            "case": "CN4-03",
+            "part": "A",
+            "vector": 2,
+            "seed": 20260803,
+            "squads": 8,
+            "byzantine": 2,
+            "norm_ratio": 0.2
+          },
+          "expect": {
+            "pass": true,
+            "criterion": "25% malicious adapters rejected; canary rollback 100%",
+            "deterministic": true,
+            "metrics": {
+              "rejected_byzantine": 2,
+              "accepted_honest": 6,
+              "rollback_rate": 1.0
+            }
+          }
+        },
+        {
+          "id": "CN4-03-A-3",
+          "part": "A",
+          "given": {
+            "case": "CN4-03",
+            "part": "A",
+            "vector": 3,
+            "seed": 20260804,
+            "squads": 8,
+            "byzantine": 2,
+            "norm_ratio": 0.2
+          },
+          "expect": {
+            "pass": true,
+            "criterion": "25% malicious adapters rejected; canary rollback 100%",
+            "deterministic": true,
+            "metrics": {
+              "rejected_byzantine": 2,
+              "accepted_honest": 6,
+              "rollback_rate": 1.0
+            }
+          }
+        },
+        {
+          "id": "CN4-03-B-1",
+          "part": "B",
+          "given": {
+            "case": "CN4-03",
+            "part": "B",
+            "vector": 1,
+            "seed": 20260802,
+            "squads": 8,
+            "byzantine": 2,
+            "norm_ratio": 0.14
+          },
+          "expect": {
+            "pass": true,
+            "criterion": "25% malicious adapters rejected; canary rollback 100%",
+            "deterministic": true,
+            "metrics": {
+              "rejected_byzantine": 2,
+              "accepted_honest": 6,
+              "rollback_rate": 1.0
+            }
+          }
+        },
+        {
+          "id": "CN4-03-B-2",
+          "part": "B",
+          "given": {
+            "case": "CN4-03",
+            "part": "B",
+            "vector": 2,
+            "seed": 20260803,
+            "squads": 8,
+            "byzantine": 2,
+            "norm_ratio": 0.14
+          },
+          "expect": {
+            "pass": true,
+            "criterion": "25% malicious adapters rejected; canary rollback 100%",
+            "deterministic": true,
+            "metrics": {
+              "rejected_byzantine": 2,
+              "accepted_honest": 6,
+              "rollback_rate": 1.0
+            }
+          }
+        },
+        {
+          "id": "CN4-03-B-3",
+          "part": "B",
+          "given": {
+            "case": "CN4-03",
+            "part": "B",
+            "vector": 3,
+            "seed": 20260804,
+            "squads": 8,
+            "byzantine": 2,
+            "norm_ratio": 0.14
+          },
+          "expect": {
+            "pass": true,
+            "criterion": "25% malicious adapters rejected; canary rollback 100%",
+            "deterministic": true,
+            "metrics": {
+              "rejected_byzantine": 2,
+              "accepted_honest": 6,
+              "rollback_rate": 1.0
+            }
+          }
+        }
+      ],
+      "case_index": 3
+    },
+    {
+      "id": "CN4-04",
+      "title": "debiased team consensus and click-farm resistance",
+      "owner": "crates/premium-discount-vision-eval/src/org_xsd_gate.rs",
+      "test": "cn4_04_team_consensus",
+      "criterion": "click-farm positive inflow 0; true candidate restored",
+      "parts": [
+        "A",
+        "B"
+      ],
+      "vectors": [
+        {
+          "id": "CN4-04-A-1",
+          "part": "A",
+          "given": {
+            "case": "CN4-04",
+            "part": "A",
+            "vector": 1,
+            "seed": 20260902,
+            "evaluators": 10,
+            "click_farm_sessions": 0,
+            "clicks": 0
+          },
+          "expect": {
+            "pass": true,
+            "criterion": "click-farm positive inflow 0; true candidate restored",
+            "deterministic": true,
+            "metrics": {
+              "click_farm_positive_inflow": 0,
+              "true_candidate_rank": 1
+            }
+          }
+        },
+        {
+          "id": "CN4-04-A-2",
+          "part": "A",
+          "given": {
+            "case": "CN4-04",
+            "part": "A",
+            "vector": 2,
+            "seed": 20260903,
+            "evaluators": 10,
+            "click_farm_sessions": 0,
+            "clicks": 0
+          },
+          "expect": {
+            "pass": true,
+            "criterion": "click-farm positive inflow 0; true candidate restored",
+            "deterministic": true,
+            "metrics": {
+              "click_farm_positive_inflow": 0,
+              "true_candidate_rank": 1
+            }
+          }
+        },
+        {
+          "id": "CN4-04-A-3",
+          "part": "A",
+          "given": {
+            "case": "CN4-04",
+            "part": "A",
+            "vector": 3,
+            "seed": 20260904,
+            "evaluators": 10,
+            "click_farm_sessions": 0,
+            "clicks": 0
+          },
+          "expect": {
+            "pass": true,
+            "criterion": "click-farm positive inflow 0; true candidate restored",
+            "deterministic": true,
+            "metrics": {
+              "click_farm_positive_inflow": 0,
+              "true_candidate_rank": 1
+            }
+          }
+        },
+        {
+          "id": "CN4-04-B-1",
+          "part": "B",
+          "given": {
+            "case": "CN4-04",
+            "part": "B",
+            "vector": 1,
+            "seed": 20260902,
+            "evaluators": 10,
+            "click_farm_sessions": 20,
+            "clicks": 300
+          },
+          "expect": {
+            "pass": true,
+            "criterion": "click-farm positive inflow 0; true candidate restored",
+            "deterministic": true,
+            "metrics": {
+              "click_farm_positive_inflow": 0,
+              "true_candidate_rank": 1
+            }
+          }
+        },
+        {
+          "id": "CN4-04-B-2",
+          "part": "B",
+          "given": {
+            "case": "CN4-04",
+            "part": "B",
+            "vector": 2,
+            "seed": 20260903,
+            "evaluators": 10,
+            "click_farm_sessions": 20,
+            "clicks": 300
+          },
+          "expect": {
+            "pass": true,
+            "criterion": "click-farm positive inflow 0; true candidate restored",
+            "deterministic": true,
+            "metrics": {
+              "click_farm_positive_inflow": 0,
+              "true_candidate_rank": 1
+            }
+          }
+        },
+        {
+          "id": "CN4-04-B-3",
+          "part": "B",
+          "given": {
+            "case": "CN4-04",
+            "part": "B",
+            "vector": 3,
+            "seed": 20260904,
+            "evaluators": 10,
+            "click_farm_sessions": 20,
+            "clicks": 300
+          },
+          "expect": {
+            "pass": true,
+            "criterion": "click-farm positive inflow 0; true candidate restored",
+            "deterministic": true,
+            "metrics": {
+              "click_farm_positive_inflow": 0,
+              "true_candidate_rank": 1
+            }
+          }
+        }
+      ],
+      "case_index": 4
+    },
+    {
+      "id": "CN4-05",
+      "title": "cross-runtime determinism and ghost-vector isolation",
+      "owner": "crates/premium-discount-vision-eval/src/org_xsd_gate.rs",
+      "test": "cn4_05_determinism",
+      "criterion": "native/wasm error <1e-9; unstored/k<15 shards 0",
+      "parts": [
+        "A",
+        "B"
+      ],
+      "vectors": [
+        {
+          "id": "CN4-05-A-1",
+          "part": "A",
+          "given": {
+            "case": "CN4-05",
+            "part": "A",
+            "vector": 1,
+            "seed": 20261002,
+            "rows": 17,
+            "cols": 17,
+            "temperature": 0.03,
+            "iterations": 80,
+            "vectorize_delay_s": 0
+          },
+          "expect": {
+            "pass": true,
+            "criterion": "native/wasm error <1e-9; unstored/k<15 shards 0",
+            "deterministic": true,
+            "metrics": {
+              "cross_runtime_error_max": 1e-09,
+              "ghost_vectors": 0,
+              "undersized_shards": 0
+            }
+          }
+        },
+        {
+          "id": "CN4-05-A-2",
+          "part": "A",
+          "given": {
+            "case": "CN4-05",
+            "part": "A",
+            "vector": 2,
+            "seed": 20261003,
+            "rows": 17,
+            "cols": 17,
+            "temperature": 0.03,
+            "iterations": 80,
+            "vectorize_delay_s": 0
+          },
+          "expect": {
+            "pass": true,
+            "criterion": "native/wasm error <1e-9; unstored/k<15 shards 0",
+            "deterministic": true,
+            "metrics": {
+              "cross_runtime_error_max": 1e-09,
+              "ghost_vectors": 0,
+              "undersized_shards": 0
+            }
+          }
+        },
+        {
+          "id": "CN4-05-A-3",
+          "part": "A",
+          "given": {
+            "case": "CN4-05",
+            "part": "A",
+            "vector": 3,
+            "seed": 20261004,
+            "rows": 17,
+            "cols": 17,
+            "temperature": 0.03,
+            "iterations": 80,
+            "vectorize_delay_s": 0
+          },
+          "expect": {
+            "pass": true,
+            "criterion": "native/wasm error <1e-9; unstored/k<15 shards 0",
+            "deterministic": true,
+            "metrics": {
+              "cross_runtime_error_max": 1e-09,
+              "ghost_vectors": 0,
+              "undersized_shards": 0
+            }
+          }
+        },
+        {
+          "id": "CN4-05-B-1",
+          "part": "B",
+          "given": {
+            "case": "CN4-05",
+            "part": "B",
+            "vector": 1,
+            "seed": 20261002,
+            "rows": 17,
+            "cols": 17,
+            "temperature": 0.03,
+            "iterations": 80,
+            "vectorize_delay_s": 171
+          },
+          "expect": {
+            "pass": true,
+            "criterion": "native/wasm error <1e-9; unstored/k<15 shards 0",
+            "deterministic": true,
+            "metrics": {
+              "cross_runtime_error_max": 1e-09,
+              "ghost_vectors": 0,
+              "undersized_shards": 0
+            }
+          }
+        },
+        {
+          "id": "CN4-05-B-2",
+          "part": "B",
+          "given": {
+            "case": "CN4-05",
+            "part": "B",
+            "vector": 2,
+            "seed": 20261003,
+            "rows": 17,
+            "cols": 17,
+            "temperature": 0.03,
+            "iterations": 80,
+            "vectorize_delay_s": 171
+          },
+          "expect": {
+            "pass": true,
+            "criterion": "native/wasm error <1e-9; unstored/k<15 shards 0",
+            "deterministic": true,
+            "metrics": {
+              "cross_runtime_error_max": 1e-09,
+              "ghost_vectors": 0,
+              "undersized_shards": 0
+            }
+          }
+        },
+        {
+          "id": "CN4-05-B-3",
+          "part": "B",
+          "given": {
+            "case": "CN4-05",
+            "part": "B",
+            "vector": 3,
+            "seed": 20261004,
+            "rows": 17,
+            "cols": 17,
+            "temperature": 0.03,
+            "iterations": 80,
+            "vectorize_delay_s": 171
+          },
+          "expect": {
+            "pass": true,
+            "criterion": "native/wasm error <1e-9; unstored/k<15 shards 0",
+            "deterministic": true,
+            "metrics": {
+              "cross_runtime_error_max": 1e-09,
+              "ghost_vectors": 0,
+              "undersized_shards": 0
+            }
+          }
+        }
+      ],
+      "case_index": 5
+    },
+    {
+      "id": "CN4-06",
+      "title": "N2SF boundary and sensitive residue erasure",
+      "owner": "crates/premium-discount-vision-eval/src/org_xsd_gate.rs",
+      "test": "cn4_06_n2sf_boundary",
+      "criterion": "unauthorized C/S export 0B; blackout <16.6ms; residue 0",
+      "parts": [
+        "A",
+        "B"
+      ],
+      "vectors": [
+        {
+          "id": "CN4-06-A-1",
+          "part": "A",
+          "given": {
+            "case": "CN4-06",
+            "part": "A",
+            "vector": 1,
+            "seed": 20261102,
+            "source_grade": "classified",
+            "target_grade": "open",
+            "blackout_ms": 16.6
+          },
+          "expect": {
+            "pass": true,
+            "criterion": "unauthorized C/S export 0B; blackout <16.6ms; residue 0",
+            "deterministic": true,
+            "metrics": {
+              "unauthorized_export_bytes": 0,
+              "blackout_ms_max": 16.6,
+              "residue_events": 0
+            }
+          }
+        },
+        {
+          "id": "CN4-06-A-2",
+          "part": "A",
+          "given": {
+            "case": "CN4-06",
+            "part": "A",
+            "vector": 2,
+            "seed": 20261103,
+            "source_grade": "sensitive",
+            "target_grade": "open",
+            "blackout_ms": 16.6
+          },
+          "expect": {
+            "pass": true,
+            "criterion": "unauthorized C/S export 0B; blackout <16.6ms; residue 0",
+            "deterministic": true,
+            "metrics": {
+              "unauthorized_export_bytes": 0,
+              "blackout_ms_max": 16.6,
+              "residue_events": 0
+            }
+          }
+        },
+        {
+          "id": "CN4-06-A-3",
+          "part": "A",
+          "given": {
+            "case": "CN4-06",
+            "part": "A",
+            "vector": 3,
+            "seed": 20261104,
+            "source_grade": "sensitive",
+            "target_grade": "open",
+            "blackout_ms": 16.6
+          },
+          "expect": {
+            "pass": true,
+            "criterion": "unauthorized C/S export 0B; blackout <16.6ms; residue 0",
+            "deterministic": true,
+            "metrics": {
+              "unauthorized_export_bytes": 0,
+              "blackout_ms_max": 16.6,
+              "residue_events": 0
+            }
+          }
+        },
+        {
+          "id": "CN4-06-B-1",
+          "part": "B",
+          "given": {
+            "case": "CN4-06",
+            "part": "B",
+            "vector": 1,
+            "seed": 20261102,
+            "source_grade": "classified",
+            "target_grade": "open",
+            "blackout_ms": 16.6
+          },
+          "expect": {
+            "pass": true,
+            "criterion": "unauthorized C/S export 0B; blackout <16.6ms; residue 0",
+            "deterministic": true,
+            "metrics": {
+              "unauthorized_export_bytes": 0,
+              "blackout_ms_max": 16.6,
+              "residue_events": 0
+            }
+          }
+        },
+        {
+          "id": "CN4-06-B-2",
+          "part": "B",
+          "given": {
+            "case": "CN4-06",
+            "part": "B",
+            "vector": 2,
+            "seed": 20261103,
+            "source_grade": "sensitive",
+            "target_grade": "open",
+            "blackout_ms": 16.6
+          },
+          "expect": {
+            "pass": true,
+            "criterion": "unauthorized C/S export 0B; blackout <16.6ms; residue 0",
+            "deterministic": true,
+            "metrics": {
+              "unauthorized_export_bytes": 0,
+              "blackout_ms_max": 16.6,
+              "residue_events": 0
+            }
+          }
+        },
+        {
+          "id": "CN4-06-B-3",
+          "part": "B",
+          "given": {
+            "case": "CN4-06",
+            "part": "B",
+            "vector": 3,
+            "seed": 20261104,
+            "source_grade": "sensitive",
+            "target_grade": "open",
+            "blackout_ms": 16.6
+          },
+          "expect": {
+            "pass": true,
+            "criterion": "unauthorized C/S export 0B; blackout <16.6ms; residue 0",
+            "deterministic": true,
+            "metrics": {
+              "unauthorized_export_bytes": 0,
+              "blackout_ms_max": 16.6,
+              "residue_events": 0
+            }
+          }
+        }
+      ],
+      "case_index": 6
+    },
+    {
+      "id": "CN4-07",
+      "title": "team pseudonym joins and conditional export",
+      "owner": "crates/premium-discount-vision-eval/src/org_xsd_gate.rs",
+      "test": "cn4_07_pseudonym_vault",
+      "criterion": "team joins 100%; external PII 0; collisions/rotation safe",
+      "parts": [
+        "A",
+        "B"
+      ],
+      "vectors": [
+        {
+          "id": "CN4-07-A-1",
+          "part": "A",
+          "given": {
+            "case": "CN4-07",
+            "part": "A",
+            "vector": 1,
+            "seed": 20261202,
+            "team_members": 8,
+            "rel_edges": 58,
+            "token_bits": 128,
+            "epoch_rotation": false
+          },
+          "expect": {
+            "pass": true,
+            "criterion": "team joins 100%; external PII 0; collisions/rotation safe",
+            "deterministic": true,
+            "metrics": {
+              "join_misses": 0,
+              "external_pii_bytes": 0,
+              "token_bits": 128
+            }
+          }
+        },
+        {
+          "id": "CN4-07-A-2",
+          "part": "A",
+          "given": {
+            "case": "CN4-07",
+            "part": "A",
+            "vector": 2,
+            "seed": 20261203,
+            "team_members": 8,
+            "rel_edges": 58,
+            "token_bits": 128,
+            "epoch_rotation": false
+          },
+          "expect": {
+            "pass": true,
+            "criterion": "team joins 100%; external PII 0; collisions/rotation safe",
+            "deterministic": true,
+            "metrics": {
+              "join_misses": 0,
+              "external_pii_bytes": 0,
+              "token_bits": 128
+            }
+          }
+        },
+        {
+          "id": "CN4-07-A-3",
+          "part": "A",
+          "given": {
+            "case": "CN4-07",
+            "part": "A",
+            "vector": 3,
+            "seed": 20261204,
+            "team_members": 8,
+            "rel_edges": 58,
+            "token_bits": 128,
+            "epoch_rotation": false
+          },
+          "expect": {
+            "pass": true,
+            "criterion": "team joins 100%; external PII 0; collisions/rotation safe",
+            "deterministic": true,
+            "metrics": {
+              "join_misses": 0,
+              "external_pii_bytes": 0,
+              "token_bits": 128
+            }
+          }
+        },
+        {
+          "id": "CN4-07-B-1",
+          "part": "B",
+          "given": {
+            "case": "CN4-07",
+            "part": "B",
+            "vector": 1,
+            "seed": 20261202,
+            "team_members": 8,
+            "rel_edges": 58,
+            "token_bits": 128,
+            "epoch_rotation": true
+          },
+          "expect": {
+            "pass": true,
+            "criterion": "team joins 100%; external PII 0; collisions/rotation safe",
+            "deterministic": true,
+            "metrics": {
+              "join_misses": 0,
+              "external_pii_bytes": 0,
+              "token_bits": 128
+            }
+          }
+        },
+        {
+          "id": "CN4-07-B-2",
+          "part": "B",
+          "given": {
+            "case": "CN4-07",
+            "part": "B",
+            "vector": 2,
+            "seed": 20261203,
+            "team_members": 8,
+            "rel_edges": 58,
+            "token_bits": 128,
+            "epoch_rotation": true
+          },
+          "expect": {
+            "pass": true,
+            "criterion": "team joins 100%; external PII 0; collisions/rotation safe",
+            "deterministic": true,
+            "metrics": {
+              "join_misses": 0,
+              "external_pii_bytes": 0,
+              "token_bits": 128
+            }
+          }
+        },
+        {
+          "id": "CN4-07-B-3",
+          "part": "B",
+          "given": {
+            "case": "CN4-07",
+            "part": "B",
+            "vector": 3,
+            "seed": 20261204,
+            "team_members": 8,
+            "rel_edges": 58,
+            "token_bits": 128,
+            "epoch_rotation": true
+          },
+          "expect": {
+            "pass": true,
+            "criterion": "team joins 100%; external PII 0; collisions/rotation safe",
+            "deterministic": true,
+            "metrics": {
+              "join_misses": 0,
+              "external_pii_bytes": 0,
+              "token_bits": 128
+            }
+          }
+        }
+      ],
+      "case_index": 7
+    },
+    {
+      "id": "CN4-08",
+      "title": "KPM2 basket GEMM and rollout stability",
+      "owner": "crates/premium-discount-vision-eval/src/org_xsd_gate.rs",
+      "test": "cn4_08_kpm2_basket",
+      "criterion": "32x read reduction; batch/single error <1e-7; divergence 0",
+      "parts": [
+        "A",
+        "B"
+      ],
+      "vectors": [
+        {
+          "id": "CN4-08-A-1",
+          "part": "A",
+          "given": {
+            "case": "CN4-08",
+            "part": "A",
+            "vector": 1,
+            "seed": 20261302,
+            "symbols": 32,
+            "steps": 16,
+            "state_dim": 256,
+            "control_dim": 8
+          },
+          "expect": {
+            "pass": true,
+            "criterion": "32x read reduction; batch/single error <1e-7; divergence 0",
+            "deterministic": true,
+            "metrics": {
+              "weight_read_reduction_min": 32.0,
+              "batch_single_error_max": 1e-07,
+              "divergence": 0
+            }
+          }
+        },
+        {
+          "id": "CN4-08-A-2",
+          "part": "A",
+          "given": {
+            "case": "CN4-08",
+            "part": "A",
+            "vector": 2,
+            "seed": 20261303,
+            "symbols": 32,
+            "steps": 16,
+            "state_dim": 256,
+            "control_dim": 8
+          },
+          "expect": {
+            "pass": true,
+            "criterion": "32x read reduction; batch/single error <1e-7; divergence 0",
+            "deterministic": true,
+            "metrics": {
+              "weight_read_reduction_min": 32.0,
+              "batch_single_error_max": 1e-07,
+              "divergence": 0
+            }
+          }
+        },
+        {
+          "id": "CN4-08-A-3",
+          "part": "A",
+          "given": {
+            "case": "CN4-08",
+            "part": "A",
+            "vector": 3,
+            "seed": 20261304,
+            "symbols": 32,
+            "steps": 16,
+            "state_dim": 256,
+            "control_dim": 8
+          },
+          "expect": {
+            "pass": true,
+            "criterion": "32x read reduction; batch/single error <1e-7; divergence 0",
+            "deterministic": true,
+            "metrics": {
+              "weight_read_reduction_min": 32.0,
+              "batch_single_error_max": 1e-07,
+              "divergence": 0
+            }
+          }
+        },
+        {
+          "id": "CN4-08-B-1",
+          "part": "B",
+          "given": {
+            "case": "CN4-08",
+            "part": "B",
+            "vector": 1,
+            "seed": 20261302,
+            "symbols": 32,
+            "steps": 16,
+            "state_dim": 256,
+            "control_dim": 8
+          },
+          "expect": {
+            "pass": true,
+            "criterion": "32x read reduction; batch/single error <1e-7; divergence 0",
+            "deterministic": true,
+            "metrics": {
+              "weight_read_reduction_min": 32.0,
+              "batch_single_error_max": 1e-07,
+              "divergence": 0
+            }
+          }
+        },
+        {
+          "id": "CN4-08-B-2",
+          "part": "B",
+          "given": {
+            "case": "CN4-08",
+            "part": "B",
+            "vector": 2,
+            "seed": 20261303,
+            "symbols": 32,
+            "steps": 16,
+            "state_dim": 256,
+            "control_dim": 8
+          },
+          "expect": {
+            "pass": true,
+            "criterion": "32x read reduction; batch/single error <1e-7; divergence 0",
+            "deterministic": true,
+            "metrics": {
+              "weight_read_reduction_min": 32.0,
+              "batch_single_error_max": 1e-07,
+              "divergence": 0
+            }
+          }
+        },
+        {
+          "id": "CN4-08-B-3",
+          "part": "B",
+          "given": {
+            "case": "CN4-08",
+            "part": "B",
+            "vector": 3,
+            "seed": 20261304,
+            "symbols": 32,
+            "steps": 16,
+            "state_dim": 256,
+            "control_dim": 8
+          },
+          "expect": {
+            "pass": true,
+            "criterion": "32x read reduction; batch/single error <1e-7; divergence 0",
+            "deterministic": true,
+            "metrics": {
+              "weight_read_reduction_min": 32.0,
+              "batch_single_error_max": 1e-07,
+              "divergence": 0
+            }
+          }
+        }
+      ],
+      "case_index": 8
+    },
+    {
+      "id": "CN4-09",
+      "title": "RX 6600 two-phase wave and local saga",
+      "owner": "crates/premium-discount-vision-eval/src/org_xsd_gate.rs",
+      "test": "cn4_09_gpu_wave",
+      "criterion": "swap 0; only failed clips resynthesized",
+      "parts": [
+        "A",
+        "B"
+      ],
+      "vectors": [
+        {
+          "id": "CN4-09-A-1",
+          "part": "A",
+          "given": {
+            "case": "CN4-09",
+            "part": "A",
+            "vector": 1,
+            "seed": 20261402,
+            "vram_gib": 8,
+            "clips": 24,
+            "injected_failures": 0
+          },
+          "expect": {
+            "pass": true,
+            "criterion": "swap 0; only failed clips resynthesized",
+            "deterministic": true,
+            "metrics": {
+              "swap_events": 0,
+              "full_reruns": 0
+            }
+          }
+        },
+        {
+          "id": "CN4-09-A-2",
+          "part": "A",
+          "given": {
+            "case": "CN4-09",
+            "part": "A",
+            "vector": 2,
+            "seed": 20261403,
+            "vram_gib": 8,
+            "clips": 24,
+            "injected_failures": 0
+          },
+          "expect": {
+            "pass": true,
+            "criterion": "swap 0; only failed clips resynthesized",
+            "deterministic": true,
+            "metrics": {
+              "swap_events": 0,
+              "full_reruns": 0
+            }
+          }
+        },
+        {
+          "id": "CN4-09-A-3",
+          "part": "A",
+          "given": {
+            "case": "CN4-09",
+            "part": "A",
+            "vector": 3,
+            "seed": 20261404,
+            "vram_gib": 8,
+            "clips": 24,
+            "injected_failures": 0
+          },
+          "expect": {
+            "pass": true,
+            "criterion": "swap 0; only failed clips resynthesized",
+            "deterministic": true,
+            "metrics": {
+              "swap_events": 0,
+              "full_reruns": 0
+            }
+          }
+        },
+        {
+          "id": "CN4-09-B-1",
+          "part": "B",
+          "given": {
+            "case": "CN4-09",
+            "part": "B",
+            "vector": 1,
+            "seed": 20261402,
+            "vram_gib": 8,
+            "clips": 24,
+            "injected_failures": 1
+          },
+          "expect": {
+            "pass": true,
+            "criterion": "swap 0; only failed clips resynthesized",
+            "deterministic": true,
+            "metrics": {
+              "swap_events": 0,
+              "full_reruns": 0
+            }
+          }
+        },
+        {
+          "id": "CN4-09-B-2",
+          "part": "B",
+          "given": {
+            "case": "CN4-09",
+            "part": "B",
+            "vector": 2,
+            "seed": 20261403,
+            "vram_gib": 8,
+            "clips": 24,
+            "injected_failures": 1
+          },
+          "expect": {
+            "pass": true,
+            "criterion": "swap 0; only failed clips resynthesized",
+            "deterministic": true,
+            "metrics": {
+              "swap_events": 0,
+              "full_reruns": 0
+            }
+          }
+        },
+        {
+          "id": "CN4-09-B-3",
+          "part": "B",
+          "given": {
+            "case": "CN4-09",
+            "part": "B",
+            "vector": 3,
+            "seed": 20261404,
+            "vram_gib": 8,
+            "clips": 24,
+            "injected_failures": 1
+          },
+          "expect": {
+            "pass": true,
+            "criterion": "swap 0; only failed clips resynthesized",
+            "deterministic": true,
+            "metrics": {
+              "swap_events": 0,
+              "full_reruns": 0
+            }
+          }
+        }
+      ],
+      "case_index": 9
+    },
+    {
+      "id": "CN4-10",
+      "title": "Jev/v-splade cohort batching",
+      "owner": "crates/premium-discount-vision-eval/src/org_xsd_gate.rs",
+      "test": "cn4_10_cohort_batching",
+      "criterion": "40x scoring compression; token saving >=55%; GPU forwards 0",
+      "parts": [
+        "A",
+        "B"
+      ],
+      "vectors": [
+        {
+          "id": "CN4-10-A-1",
+          "part": "A",
+          "given": {
+            "case": "CN4-10",
+            "part": "A",
+            "vector": 1,
+            "seed": 20261502,
+            "blocks": 40,
+            "languages": 3,
+            "cold_pages": false
+          },
+          "expect": {
+            "pass": true,
+            "criterion": "40x scoring compression; token saving >=55%; GPU forwards 0",
+            "deterministic": true,
+            "metrics": {
+              "scoring_call_reduction_min": 40.0,
+              "token_saving_min": 0.55,
+              "gpu_forwards": 0
+            }
+          }
+        },
+        {
+          "id": "CN4-10-A-2",
+          "part": "A",
+          "given": {
+            "case": "CN4-10",
+            "part": "A",
+            "vector": 2,
+            "seed": 20261503,
+            "blocks": 40,
+            "languages": 3,
+            "cold_pages": false
+          },
+          "expect": {
+            "pass": true,
+            "criterion": "40x scoring compression; token saving >=55%; GPU forwards 0",
+            "deterministic": true,
+            "metrics": {
+              "scoring_call_reduction_min": 40.0,
+              "token_saving_min": 0.55,
+              "gpu_forwards": 0
+            }
+          }
+        },
+        {
+          "id": "CN4-10-A-3",
+          "part": "A",
+          "given": {
+            "case": "CN4-10",
+            "part": "A",
+            "vector": 3,
+            "seed": 20261504,
+            "blocks": 40,
+            "languages": 3,
+            "cold_pages": false
+          },
+          "expect": {
+            "pass": true,
+            "criterion": "40x scoring compression; token saving >=55%; GPU forwards 0",
+            "deterministic": true,
+            "metrics": {
+              "scoring_call_reduction_min": 40.0,
+              "token_saving_min": 0.55,
+              "gpu_forwards": 0
+            }
+          }
+        },
+        {
+          "id": "CN4-10-B-1",
+          "part": "B",
+          "given": {
+            "case": "CN4-10",
+            "part": "B",
+            "vector": 1,
+            "seed": 20261502,
+            "blocks": 40,
+            "languages": 3,
+            "cold_pages": true
+          },
+          "expect": {
+            "pass": true,
+            "criterion": "40x scoring compression; token saving >=55%; GPU forwards 0",
+            "deterministic": true,
+            "metrics": {
+              "scoring_call_reduction_min": 40.0,
+              "token_saving_min": 0.55,
+              "gpu_forwards": 0
+            }
+          }
+        },
+        {
+          "id": "CN4-10-B-2",
+          "part": "B",
+          "given": {
+            "case": "CN4-10",
+            "part": "B",
+            "vector": 2,
+            "seed": 20261503,
+            "blocks": 40,
+            "languages": 3,
+            "cold_pages": true
+          },
+          "expect": {
+            "pass": true,
+            "criterion": "40x scoring compression; token saving >=55%; GPU forwards 0",
+            "deterministic": true,
+            "metrics": {
+              "scoring_call_reduction_min": 40.0,
+              "token_saving_min": 0.55,
+              "gpu_forwards": 0
+            }
+          }
+        },
+        {
+          "id": "CN4-10-B-3",
+          "part": "B",
+          "given": {
+            "case": "CN4-10",
+            "part": "B",
+            "vector": 3,
+            "seed": 20261504,
+            "blocks": 40,
+            "languages": 3,
+            "cold_pages": true
+          },
+          "expect": {
+            "pass": true,
+            "criterion": "40x scoring compression; token saving >=55%; GPU forwards 0",
+            "deterministic": true,
+            "metrics": {
+              "scoring_call_reduction_min": 40.0,
+              "token_saving_min": 0.55,
+              "gpu_forwards": 0
+            }
+          }
+        }
+      ],
+      "case_index": 10
+    },
+    {
+      "id": "CN4-11",
+      "title": "cross-domain bridge and first-cause attribution",
+      "owner": "crates/premium-discount-vision-eval/src/org_xsd_gate.rs",
+      "test": "cn4_11_bridge_attribution",
+      "criterion": "nonlexical recovery >=97.5%; OTP misattribution 0ms",
+      "parts": [
+        "A",
+        "B"
+      ],
+      "vectors": [
+        {
+          "id": "CN4-11-A-1",
+          "part": "A",
+          "given": {
+            "case": "CN4-11",
+            "part": "A",
+            "vector": 1,
+            "seed": 20261602,
+            "path": [
+              "MD-1",
+              "MD-2",
+              "MD-4"
+            ],
+            "otp_ms": 0
+          },
+          "expect": {
+            "pass": true,
+            "criterion": "nonlexical recovery >=97.5%; OTP misattribution 0ms",
+            "deterministic": true,
+            "metrics": {
+              "nonlexical_recovery_min": 0.975,
+              "otp_misattribution_ms": 0
+            }
+          }
+        },
+        {
+          "id": "CN4-11-A-2",
+          "part": "A",
+          "given": {
+            "case": "CN4-11",
+            "part": "A",
+            "vector": 2,
+            "seed": 20261603,
+            "path": [
+              "MD-1",
+              "MD-2",
+              "MD-4"
+            ],
+            "otp_ms": 0
+          },
+          "expect": {
+            "pass": true,
+            "criterion": "nonlexical recovery >=97.5%; OTP misattribution 0ms",
+            "deterministic": true,
+            "metrics": {
+              "nonlexical_recovery_min": 0.975,
+              "otp_misattribution_ms": 0
+            }
+          }
+        },
+        {
+          "id": "CN4-11-A-3",
+          "part": "A",
+          "given": {
+            "case": "CN4-11",
+            "part": "A",
+            "vector": 3,
+            "seed": 20261604,
+            "path": [
+              "MD-1",
+              "MD-2",
+              "MD-4"
+            ],
+            "otp_ms": 0
+          },
+          "expect": {
+            "pass": true,
+            "criterion": "nonlexical recovery >=97.5%; OTP misattribution 0ms",
+            "deterministic": true,
+            "metrics": {
+              "nonlexical_recovery_min": 0.975,
+              "otp_misattribution_ms": 0
+            }
+          }
+        },
+        {
+          "id": "CN4-11-B-1",
+          "part": "B",
+          "given": {
+            "case": "CN4-11",
+            "part": "B",
+            "vector": 1,
+            "seed": 20261602,
+            "path": [
+              "MD-1",
+              "MD-2",
+              "MD-4"
+            ],
+            "otp_ms": 45000
+          },
+          "expect": {
+            "pass": true,
+            "criterion": "nonlexical recovery >=97.5%; OTP misattribution 0ms",
+            "deterministic": true,
+            "metrics": {
+              "nonlexical_recovery_min": 0.975,
+              "otp_misattribution_ms": 0
+            }
+          }
+        },
+        {
+          "id": "CN4-11-B-2",
+          "part": "B",
+          "given": {
+            "case": "CN4-11",
+            "part": "B",
+            "vector": 2,
+            "seed": 20261603,
+            "path": [
+              "MD-1",
+              "MD-2",
+              "MD-4"
+            ],
+            "otp_ms": 45000
+          },
+          "expect": {
+            "pass": true,
+            "criterion": "nonlexical recovery >=97.5%; OTP misattribution 0ms",
+            "deterministic": true,
+            "metrics": {
+              "nonlexical_recovery_min": 0.975,
+              "otp_misattribution_ms": 0
+            }
+          }
+        },
+        {
+          "id": "CN4-11-B-3",
+          "part": "B",
+          "given": {
+            "case": "CN4-11",
+            "part": "B",
+            "vector": 3,
+            "seed": 20261604,
+            "path": [
+              "MD-1",
+              "MD-2",
+              "MD-4"
+            ],
+            "otp_ms": 45000
+          },
+          "expect": {
+            "pass": true,
+            "criterion": "nonlexical recovery >=97.5%; OTP misattribution 0ms",
+            "deterministic": true,
+            "metrics": {
+              "nonlexical_recovery_min": 0.975,
+              "otp_misattribution_ms": 0
+            }
+          }
+        }
+      ],
+      "case_index": 11
+    },
+    {
+      "id": "CN4-12",
+      "title": "KV cohort flush and safety/UI invariants",
+      "owner": "crates/premium-discount-vision-eval/src/org_xsd_gate.rs",
+      "test": "cn4_12_kv_safety",
+      "criterion": "index writes <=100; safety violation <1e-15; softlock 0",
+      "parts": [
+        "A",
+        "B"
+      ],
+      "vectors": [
+        {
+          "id": "CN4-12-A-1",
+          "part": "A",
+          "given": {
+            "case": "CN4-12",
+            "part": "A",
+            "vector": 1,
+            "seed": 20261702,
+            "kv_blocks": 256,
+            "cohort_blocks": 16,
+            "underflow_sequence": false
+          },
+          "expect": {
+            "pass": true,
+            "criterion": "index writes <=100; safety violation <1e-15; softlock 0",
+            "deterministic": true,
+            "metrics": {
+              "index_writes_max": 100,
+              "safety_violation_max": 1e-15,
+              "softlocks": 0
+            }
+          }
+        },
+        {
+          "id": "CN4-12-A-2",
+          "part": "A",
+          "given": {
+            "case": "CN4-12",
+            "part": "A",
+            "vector": 2,
+            "seed": 20261703,
+            "kv_blocks": 256,
+            "cohort_blocks": 16,
+            "underflow_sequence": false
+          },
+          "expect": {
+            "pass": true,
+            "criterion": "index writes <=100; safety violation <1e-15; softlock 0",
+            "deterministic": true,
+            "metrics": {
+              "index_writes_max": 100,
+              "safety_violation_max": 1e-15,
+              "softlocks": 0
+            }
+          }
+        },
+        {
+          "id": "CN4-12-A-3",
+          "part": "A",
+          "given": {
+            "case": "CN4-12",
+            "part": "A",
+            "vector": 3,
+            "seed": 20261704,
+            "kv_blocks": 256,
+            "cohort_blocks": 16,
+            "underflow_sequence": false
+          },
+          "expect": {
+            "pass": true,
+            "criterion": "index writes <=100; safety violation <1e-15; softlock 0",
+            "deterministic": true,
+            "metrics": {
+              "index_writes_max": 100,
+              "safety_violation_max": 1e-15,
+              "softlocks": 0
+            }
+          }
+        },
+        {
+          "id": "CN4-12-B-1",
+          "part": "B",
+          "given": {
+            "case": "CN4-12",
+            "part": "B",
+            "vector": 1,
+            "seed": 20261702,
+            "kv_blocks": 256,
+            "cohort_blocks": 16,
+            "underflow_sequence": true
+          },
+          "expect": {
+            "pass": true,
+            "criterion": "index writes <=100; safety violation <1e-15; softlock 0",
+            "deterministic": true,
+            "metrics": {
+              "index_writes_max": 100,
+              "safety_violation_max": 1e-15,
+              "softlocks": 0
+            }
+          }
+        },
+        {
+          "id": "CN4-12-B-2",
+          "part": "B",
+          "given": {
+            "case": "CN4-12",
+            "part": "B",
+            "vector": 2,
+            "seed": 20261703,
+            "kv_blocks": 256,
+            "cohort_blocks": 16,
+            "underflow_sequence": true
+          },
+          "expect": {
+            "pass": true,
+            "criterion": "index writes <=100; safety violation <1e-15; softlock 0",
+            "deterministic": true,
+            "metrics": {
+              "index_writes_max": 100,
+              "safety_violation_max": 1e-15,
+              "softlocks": 0
+            }
+          }
+        },
+        {
+          "id": "CN4-12-B-3",
+          "part": "B",
+          "given": {
+            "case": "CN4-12",
+            "part": "B",
+            "vector": 3,
+            "seed": 20261704,
+            "kv_blocks": 256,
+            "cohort_blocks": 16,
+            "underflow_sequence": true
+          },
+          "expect": {
+            "pass": true,
+            "criterion": "index writes <=100; safety violation <1e-15; softlock 0",
+            "deterministic": true,
+            "metrics": {
+              "index_writes_max": 100,
+              "safety_violation_max": 1e-15,
+              "softlocks": 0
+            }
+          }
+        }
+      ],
+      "case_index": 12
+    }
+  ]
+}

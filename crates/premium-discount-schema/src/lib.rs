@@ -7,5 +7,16 @@
 pub mod address;
 pub mod contract;
 pub mod envelope;
+pub mod meta;
+pub mod org;
 
 pub use envelope::{canonical_app_cc, canonical_app_uri, check_domain, normalize_cc, Cc, CcKind};
+pub use meta::{
+    BridgeDecision, EpochScopeToken, MetaBridgeEdge, MetaCheckpointDescriptor, MetaContextCarry,
+    MetaCourseChain, MetaDomainKind, RouteOpKind, SlotPresence, META_CONTEXT_CAP,
+};
+pub use org::{
+    evaluate_org_export, AnonymousAcceptance, AdapterManifest, ArtifactHeader, ArtifactKind,
+    MergeAttestation, N2sfGrade, OrgExportContext, OrgExportDecision, PrivacyBudgetLedger,
+    ReflexCandidate, ReflexDeployment, ReflexDeploymentState, TeamLedgerDelta, TeamScope,
+};

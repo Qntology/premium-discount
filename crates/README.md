@@ -4,7 +4,7 @@
 
 **원칙 (Tier 0 순수 라이브러리 루트)**
 - LanceDB · Tauri · 비동기 런타임(tokio) · 비전(`louis-vision`) 의존성 0건: 앱(`apps/`) 및 전사 비전 채점(`crates/premium-discount-vision-eval`)은 `exclude` 로 분리해 Tier 2-A 에서 `<LV_LIB_PIN_REV>` 와 결합합니다.
-- candle 은 전 생태계 공통 `Qntology/candle-rocm-vulkan` 커밋(`f73415d4d149d7949e8a6a94911af670e4e10f7f`)으로 고정합니다.
+- candle 은 전 생태계 공통 `Qntology/candle-rocm-vulkan` 커밋(`b1aca5d13a68698f9861d80acae38c16b140eefd`)으로 고정합니다.
 - 구 `premium-discount-sensor` · `premium-discount-vision` 은 `Qntology/louis-vision/crates/lv-screen` 으로 전량 이관되었고, 순수 2D 기하 원시 타입(`BBox`, `Polar`)만 `premium-discount-sds::geometry` 로 승격되었습니다.
 - 범용 평가 코어(`premium-discount-eval`: `rule`, `ranking`, `calib`, `gate_ab`, `accel_tol`, `hygiene`)가 추가되었습니다.
 - 네트워크는 `premium-discount-mcp` 의 블로킹 `GET /graph*`(ureq) 하나뿐입니다. `premium-discount-manifest` 는 검증 규칙만 갖고, HTTP 는 부르는 쪽이 고릅니다.

@@ -10,6 +10,7 @@ premium-discount-identity = { path = "../premium-discount-identity" }
 premium-discount-verdict = { path = "../premium-discount-verdict" }
 # 마찰 기준선의 Welford 와 스코프 백오프
 premium-discount-sds = { path = "../premium-discount-sds" }
+premium-discount-schema = { path = "../premium-discount-schema" }
 serde = { version = "1", features = ["derive"] }
 
 [dev-dependencies]

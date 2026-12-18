@@ -24,23 +24,29 @@
 #[cfg(feature = "audit")]
 pub mod audit;
 pub mod chain;
+pub mod consensus;
 pub mod csls;
+pub mod cross_domain;
 pub mod degeneracy;
+pub mod det_math;
 pub mod dimension;
 pub mod faceted;
 pub mod geometry;
 pub mod knots;
+pub mod knots_f64;
 pub mod lapjv;
 pub mod ledger;
 pub mod matrix;
 pub mod mechanics;
 pub mod moments;
 pub mod perforate;
+pub mod pool;
 pub mod ring_moments;
 pub mod route;
 pub mod scope;
 pub mod signal;
 pub mod stats;
+pub mod team_drift;
 pub mod temporal;
 
 mod persist;
@@ -55,6 +61,7 @@ pub use matrix::{
     AssignDiag, TieKind,
 };
 pub use moments::{backoff, Moments};
+pub use premium_discount_schema::N2sfGrade;
 pub use scope::{team_fate, MinObs, RunRetire, Scope, TeamFate, WriteMode};
 pub use stats::{
     adaptive_half_life_ms, bank_internal_cohesion, decay_shape, gumbel_expected_max_keff,

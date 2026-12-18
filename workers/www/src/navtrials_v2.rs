@@ -7,7 +7,7 @@
 //! - Phase 5 Part 2 + Phase 7 Part 4: 4-쿼터 다양성 포트폴리오 조회(`select_stratified_portfolio`), 대표 기록 차분 치환(`representative_best_swap`), `batch_id` 검증, 코스 물리 특성 비트(`compute_course_traits`)
 //! - Phase 5 Part 3: 합의 대표 벡터(`evaluate_vector_consensus`), Int8 Base64 압축, 지갑→세션 무중복 승격(`CLAIM_WALLET_PATH`, `plan_wallet_claim_registrations`)
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 use premium_discount_worker_common::jsv::{num_to_string, strict_eq};
 use premium_discount_worker_common::util::hash_str;
@@ -615,6 +615,7 @@ pub fn plan_wallet_claim_registrations(session_key: &str, wallet_course_ids: &[S
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::HashMap;
     use crate::navtrials::{account_key, checkpoint_id, course_chain, parse_run};
     use premium_discount_worker_common::{obj, parse_str};
 
