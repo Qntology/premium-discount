@@ -5,6 +5,7 @@
 resolver = "2"
 members = [
     "core",
+    "team-coordinator",
     "../crates/premium-discount-vision-eval",
 ]
 exclude = [

@@ -277,6 +277,10 @@ pub mod wasm {
     const SQL_NAV_PEERS_SECONDARY: &str = "SELECT \"hash\", \"kind\", \"app\", \"scope_to\", \"evidence\", \"value\", \"tier\", \"tier_since\", \"superseded\" FROM nav_verdicts WHERE \"kind\" = ?1 AND \"app\" = ?2 AND \"scope_to\" = ?3 ORDER BY \"judged_at\" LIMIT ?4";
     const SQL_NAV_PEERS_PRIMARY: &str = "SELECT \"hash\", \"kind\", \"app\", \"scope_to\", \"evidence\", \"value\", \"tier\", \"tier_since\", \"superseded\" FROM nav_verdicts WHERE \"kind\" = ?1 AND \"app\" = ?2 ORDER BY \"judged_at\" LIMIT ?3";
     const SQL_NAV_WRITE: &str = "UPDATE nav_verdicts SET \"tier\" = json_extract(j.\"value\", '$.tier'), \"grade\" = json_extract(j.\"value\", '$.grade'), \"rank\" = json_extract(j.\"value\", '$.rank'), \"level\" = json_extract(j.\"value\", '$.level'), \"reasons\" = json_extract(j.\"value\", '$.reasons'), \"tier_since\" = json_extract(j.\"value\", '$.since'), \"recipe\" = ?2, \"judged_at\" = ?3 FROM json_each(?1) AS j WHERE nav_verdicts.\"hash\" = json_extract(j.\"value\", '$.id')";
+    // SR-13/SR-15: Vectorize lineage is admitted only after its D1 trial row is
+    // present and the applicable verdict is pd-verdict/3. A checkpoint-specific
+    // verdict takes precedence over the course verdict.
+    const SQL_LINEAGE_MARK_STORED: &str = "UPDATE nav_vector_lineage SET \"stored\" = 1, \"verdict_recipe\" = ?2, \"updated_at\" = ?3 WHERE (\"checkpoint_id\" IN (SELECT \"value\" FROM json_each(?1)) OR \"course_id\" IN (SELECT \"value\" FROM json_each(?1))) AND EXISTS (SELECT 1 FROM nav_verdicts AS v WHERE v.\"recipe\" = ?2 AND (v.\"hash\" = nav_vector_lineage.\"checkpoint_id\" OR (v.\"hash\" = nav_vector_lineage.\"course_id\" AND NOT EXISTS (SELECT 1 FROM nav_verdicts AS vc WHERE vc.\"hash\" = nav_vector_lineage.\"checkpoint_id\")))) AND EXISTS (SELECT 1 FROM nav_trials AS t WHERE t.\"account\" = nav_vector_lineage.\"account\" AND t.\"app\" = nav_vector_lineage.\"app\" AND t.\"course\" = nav_vector_lineage.\"course_id\")";
     const SQL_CLEAN_BATCH_RECEIPTS: &str = "DELETE FROM nav_batch_receipts WHERE \"created_ms\" < ?1";
 
     #[derive(Clone)]
@@ -522,6 +526,22 @@ pub mod wasm {
         for chunk in judged.chunks(NAV_JUDGE_CHUNK) {
             let list = V::from(chunk.to_vec());
             js::run(&stmt(env, SQL_NAV_WRITE, &[V::from(stringify_str(&list)), V::from(NAV_JUDGE_RECIPE), V::Num(now)])?).await?;
+            let ids = V::from(
+                chunk
+                    .iter()
+                    .map(|item| item.get("id"))
+                    .collect::<Vec<_>>(),
+            );
+            js::run(&stmt(
+                env,
+                SQL_LINEAGE_MARK_STORED,
+                &[
+                    V::from(stringify_str(&ids)),
+                    V::from(NAV_JUDGE_RECIPE),
+                    V::Num(now),
+                ],
+            )?)
+            .await?;
         }
         Ok((computed.len() as f64, judged.len() as f64))
     }

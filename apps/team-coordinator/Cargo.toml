@@ -1,0 +1,13 @@
+[package]
+name = "premium-discount-team-coordinator"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow = "1"
+serde.workspace = true
+serde_json.workspace = true
+hex = "0.4"
+premium-discount-schema = { path = "../../crates/premium-discount-schema" }
+premium-discount-team = { path = "../../crates/premium-discount-team" }

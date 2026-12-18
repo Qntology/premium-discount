@@ -566,6 +566,28 @@ fn main() -> Result<()> {
         return Ok(());
     }
 
+    // `--suite meta-nav --meta-gate-input <json>`: CN3 meta-checkpoint/meta-course gate.
+    if flag_val(&args, "--suite") == Some("meta-nav") {
+        let path = flag_val(&args, "--meta-gate-input").map(PathBuf::from).ok_or_else(|| {
+            anyhow::anyhow!("--suite meta-nav requires --meta-gate-input <MetaNavGateInput JSON>")
+        })?;
+        let input: premium_discount_vision_eval::meta_nav_gate::MetaNavGateInput =
+            serde_json::from_str(&std::fs::read_to_string(&path)?)?;
+        let verdict = premium_discount_vision_eval::meta_nav_gate::evaluate_meta_nav_gate(&input);
+        let report = serde_json::json!({
+            "suite": "meta-nav",
+            "split": split,
+            "release_seal": release_seal,
+            "verdict": format!("{verdict:?}"),
+            "cn3_passed": input.cn3_passed.iter().filter(|&&ok| ok).count(),
+        });
+        println!("{}", serde_json::to_string_pretty(&report)?);
+        if verdict != GateExit::Pass {
+            std::process::exit(verdict.code());
+        }
+        return Ok(());
+    }
+
     let check_hygiene = args.iter().any(|a| a == "--check-cross-repo-hygiene");
     let selftest = args.iter().any(|a| a == "--selftest");
     let plan_path = flag_val(&args, "--plan").map(PathBuf::from);

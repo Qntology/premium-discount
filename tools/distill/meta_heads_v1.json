@@ -1,0 +1,62 @@
+{
+  "format": "mcdh-mcth-x-v1",
+  "seed": 20260501,
+  "mrl_dims": [64, 256, 768],
+  "mrl_weights": [0.35, 0.4, 0.25],
+  "slot_dims": {
+    "v": 768,
+    "s": 384,
+    "x": 256,
+    "t": 128
+  },
+  "mcdh": {
+    "file": "meta_checkpoint_distill_head.safetensors",
+    "q8_0_file": "meta_checkpoint_distill_head.q8_0.bin",
+    "params": 5916672,
+    "weight_params": 5898240,
+    "extra_params": 18432,
+    "input_dim": 1536,
+    "hidden_dim": 1024,
+    "block_dim": 1152,
+    "blocks": 3,
+    "output_dim": 768
+  },
+  "mcth": {
+    "file": "meta_course_trajectory_head.safetensors",
+    "q8_0_file": "meta_course_trajectory_head.q8_0.bin",
+    "params": 2777088,
+    "weight_params": 2764800,
+    "extra_params": 12288,
+    "model_dim": 384,
+    "qkv_dim": 1152,
+    "gate_dim": 64,
+    "layers": 2,
+    "max_steps": 10,
+    "bridge_virtual_steps": 1
+  },
+  "neg_kinds": [
+    "EpochHomonym",
+    "EnvBannerSwap",
+    "FrictionTrap",
+    "RulesetHallucination",
+    "ValueCF",
+    "DefeatTrap",
+    "ShopUnderflow",
+    "PrivacyLeakSurface",
+    "PatchObsoleteTrap",
+    "PluginThemeHub",
+    "AbuseVariantCluster",
+    "BlindTreeDesyncTrap",
+    "CrossDomainTopicContam",
+    "CrossDomainRulesetEnvMismatch",
+    "PrivacyBoundaryBleed",
+    "ExpiredOrKinematicMisblameBridge"
+  ],
+  "contracts": {
+    "python_rust_cosine_min": 0.99999,
+    "knots_roundtrip_max": 1e-9,
+    "prefix_norm_max": 1e-12,
+    "fp16_weight_tensors": 0,
+    "q8_0_block": 32
+  }
+}

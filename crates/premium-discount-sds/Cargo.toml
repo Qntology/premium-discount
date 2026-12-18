@@ -14,5 +14,6 @@ anyhow.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 zeroize.workspace = true
+premium-discount-schema = { path = "../premium-discount-schema" }
 sha2 = { workspace = true, optional = true }
 

@@ -1,0 +1,147 @@
+{
+  "schema": "course-nav/3",
+  "split": "diag",
+  "seed": 20260501,
+  "cases": [
+    {
+      "id": "CN3-01",
+      "title": "soft_checkpoint_bridge_v2",
+      "owner": "crates/premium-discount-nms/src/meta_bridge.rs",
+      "test": "recovers_refactored_vectors_and_rejects_epoch_homonyms",
+      "criterion": "F1 >= 0.99; epoch/banner leaks = 0"
+    },
+    {
+      "id": "CN3-02",
+      "title": "cross-domain knots",
+      "owner": "crates/premium-discount-sds/src/knots_f64.rs",
+      "test": "f64_round_trip_is_below_contract_tolerance",
+      "criterion": "25 pairs round-trip < 1e-9"
+    },
+    {
+      "id": "CN3-03",
+      "title": "reduce_course_points_v2",
+      "owner": "crates/premium-discount-nav/src/meta_course.rs",
+      "test": "epoch_change_preserves_narrative_backtrack_but_same_epoch_folds_loop",
+      "criterion": "mandatory backtrack 100%; same-epoch loop fold 100%"
+    },
+    {
+      "id": "CN3-04",
+      "title": "FastTrack neutral bypass",
+      "owner": "crates/premium-discount-nav/src/meta_course.rs",
+      "test": "funnel_accepts_deep_link_entry_and_fasttrack_neutral_bypass",
+      "criterion": "false Discount = 0"
+    },
+    {
+      "id": "CN3-05",
+      "title": "deep-link entry and friction",
+      "owner": "crates/premium-discount-nav/src/meta_course.rs",
+      "test": "funnel_accepts_deep_link_entry_and_fasttrack_neutral_bypass",
+      "criterion": "Quota A suffix alignment; friction trap attribution"
+    },
+    {
+      "id": "CN3-06",
+      "title": "canonical lineage",
+      "owner": "crates/premium-discount-nav/src/meta_course.rs",
+      "test": "canonical_lineage_merges_same_account_variants_in_one_epoch",
+      "criterion": "5 variants -> 1 bucket"
+    },
+    {
+      "id": "CN3-07",
+      "title": "blind/non-visual bridge",
+      "owner": "crates/premium-discount-distill/src/mcdh.rs",
+      "test": "forward_emits_unit_mrl_shells_and_respects_missing_slots",
+      "criterion": "Slot-V=0 finite unit output; privacy leak = 0"
+    },
+    {
+      "id": "CN3-08",
+      "title": "patch drift reflex revocation",
+      "owner": "crates/premium-discount-sds/src/cross_domain.rs",
+      "test": "patch_drift_revokes_and_matches_verified_half_life_formula",
+      "criterion": "drift_z >= 1.5 revokes reflex; 14d -> 6.73d at 2.4"
+    },
+    {
+      "id": "CN3-09",
+      "title": "Tier-0 verifier purity",
+      "owner": "crates/premium-discount-nav/src/meta_course.rs",
+      "test": "canonical_lineage_merges_same_account_variants_in_one_epoch",
+      "criterion": "abuse variants merge; deterministic verifier"
+    },
+    {
+      "id": "CN3-10",
+      "title": "10-generation non-collapse",
+      "owner": "apps/core/src/idle_distill.rs",
+      "test": "ten_generation_recursive_canary_keeps_pointer_monotonic",
+      "criterion": "10 promotions; corrupt generation rollback; pointer monotonic"
+    },
+    {
+      "id": "CN3-11",
+      "title": "zero-backfill block Procrustes",
+      "owner": "crates/premium-discount-distill/src/procrustes.rs",
+      "test": "block_procrustes_recovers_rotated_prefixes_without_cross_shell_leakage",
+      "criterion": "prefix norm < 1e-12; cross-shell leakage = 0"
+    },
+    {
+      "id": "CN3-12",
+      "title": "idle budget and canary",
+      "owner": "apps/core/src/idle_distill.rs",
+      "test": "canary_promotes_only_compatible_safe_budgeted_generations",
+      "criterion": "peak <= 4096 MiB; update <= 6000 ms; rollback 100%"
+    },
+    {
+      "id": "CN3-13",
+      "title": "adaptive half-life",
+      "owner": "crates/premium-discount-sds/src/cross_domain.rs",
+      "test": "local_kinematic_fault_never_blames_upstream_guide",
+      "criterion": "local fault eta_up = 0; upstream failure separated"
+    },
+    {
+      "id": "CN3-14",
+      "title": "cloud cohort privacy",
+      "owner": "workers/www/src/cohort.rs",
+      "test": "cohort_requires_fifteen_accounts_three_days_and_stored_v3",
+      "criterion": "k >= 15; days >= 3; D1 stored + pd-verdict/3 only"
+    },
+    {
+      "id": "CN3-15",
+      "title": "L0 bridge CR-02",
+      "owner": "crates/premium-discount-sds/src/cross_domain.rs",
+      "test": "privacy_ruleset_environment_and_deictic_conflicts_are_hard_gates",
+      "criterion": "CR-02/privacy leaks = 0; non-lexical bridge bands"
+    },
+    {
+      "id": "CN3-16",
+      "title": "CrossDomainKnots parity",
+      "owner": "crates/premium-discount-sds/src/knots_f64.rs",
+      "test": "cross_domain_tau_maps_to_point_eighty",
+      "criterion": "tau maps to 0.80; inverse < 1e-12"
+    },
+    {
+      "id": "CN3-17",
+      "title": "trial/1 <= 10 + frozen receipt",
+      "owner": "crates/premium-discount-nav/src/meta_course.rs",
+      "test": "epoch_change_preserves_narrative_backtrack_but_same_epoch_folds_loop",
+      "criterion": "local segment <= 10; frozen time subtracted"
+    },
+    {
+      "id": "CN3-18",
+      "title": "root-cause separation",
+      "owner": "crates/premium-discount-sds/src/cross_domain.rs",
+      "test": "local_kinematic_fault_never_blames_upstream_guide",
+      "criterion": "local fault upstream credit = 0; upstream fault eta_up > 0.85"
+    },
+    {
+      "id": "CN3-19",
+      "title": "recursive compatibility",
+      "owner": "crates/premium-discount-distill/src/procrustes.rs",
+      "test": "folded_linear_matches_explicit_rotation",
+      "criterion": "folded linear equals explicit rotation; no backfill"
+    },
+    {
+      "id": "CN3-20",
+      "title": "payload lineage and DP",
+      "owner": "workers/www/src/cohort.rs",
+      "test": "strict_payload_rejects_cross_domain_fields",
+      "criterion": "cross-domain payload fields = 0; k/DP gates"
+    }
+  ]
+}

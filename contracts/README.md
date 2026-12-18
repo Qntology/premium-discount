@@ -16,6 +16,9 @@
 | `gen_scenario_contracts_v1.py` | 최종 개선안의 시나리오 1 ~ 6 계약 여섯 파일을 다시 씁니다 . 사례마다 입력(given) · 기대(expect) · 그것을 확인하는 시험(owners)을 적습니다 |
 | `check_scenario_contracts.py` | 여섯 파일이 생성기와 같은지, 사례마다 owners 의 파일에 `<사례 id 소문자>_` 로 시작하는 시험이 있는지 봅니다(raon-zena 는 옆 폴더에 있을 때) |
 | `course_nav_v1.json` | 시나리오 1 타임트라이얼 코스 내비게이션 & 고스트 코칭 CN-01 ~ 12: 서브루프 축약 · 기점 보존 압축, 무점멸 번호(StickyNumberer), 3트랙 고스트(LiveGuide), CourseBrief |
+| `course_nav_v3.json` | 메타 체크포인트·코스 CN3-01 ~ 20: f64 소프트 브리지, 교차 도메인 L0 게이트, 에포크 코스 v2, 재귀 비붕괴·무재색인·카나리, 코호트 프라이버시 |
+| `org_xsd_v1.json` | 조직·팀 CN4-01 ~ 12 정준 계약: 12 cases × Part A/B × 3 vectors = 72 vectors. 이전 문서의 CN4 번호는 `org_xsd_legacy_map.md` 참조 |
+| `org_xsd_as_built.md` | 현재 실행 코드 기준의 헤드 구조·Sinkhorn·결정론·보안·하드웨어 정본 |
 | `proactive_friction_v1.json` | 시나리오 2 실시간 마찰 · 비간섭 선제 코칭 PF-01 ~ 12: peek_live, 5중 InterruptGate · 보류 훅, 비차단 예열(45초 임대) · 서킷 브레이커, 피로도 |
 | `contextual_rag_v1.json` | 시나리오 3 문맥 복원 투트랙 RAG CR-01 ~ 12: 지시어 복원, 스코프 부스트(L1 0.12 · L2 0.06), SyncLoop 양보, 교차 스코프 대체 · 격리, 무블로킹 역해석, 노출 장부 |
 | `feedback_credit_v1.json` | 시나리오 4 화용 피드백 · 크레딧 · 무손실 동기화 FC-01 ~ 12: 피드백 추출, N×4 크레딧, Stance 4분화, 5초 멱등 키, 401/429 보류(E-11), 거부 알림(E-16), 큐 상한(E-17) |
@@ -25,6 +28,11 @@
 ```bash
 python contracts/gen_scenario_contracts_v1.py   # 여섯 파일을 다시 쓴다
 python contracts/check_scenario_contracts.py    # 사례마다 시험이 있는지 (없으면 종료 코드 1)
+python contracts/gen_scenario_contracts_v3.py   # CN3 메타 체크포인트·코스 계약
+python contracts/check_scenario_contracts_v3.py # CN3 생성기·소유 시험 대조
+python contracts/gen_org_xsd_v1.py              # CN4 조직·팀 정준 계약
+python contracts/check_org_xsd_v1.py            # CN4 생성기·72 벡터·소유 시험 대조
+powershell contracts/check_org_xsd_cross_runtime.ps1  # 네이티브·wasm 결정론 벡터 대조(선택)
 python contracts/gen_verdict_v1.py   # premium-discount 폴더에서
 python contracts/gen_verdict_v2.py
 node contracts/gen_wallet_v1.mjs     # workers/www/node_modules 의 ethers 를 씁니다

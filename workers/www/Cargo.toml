@@ -22,6 +22,7 @@ premium-discount-relay.workspace = true
 premium-discount-schema.workspace = true
 premium-discount-nms.workspace = true
 indexmap.workspace = true
+serde = { version = "1", features = ["derive"] }
 url.workspace = true
 hmac.workspace = true
 sha2.workspace = true

@@ -19,6 +19,7 @@ members = [
     "crates/premium-discount-cpu-kernels",
     "crates/premium-discount-eval",
     "crates/premium-discount-sds",
+    "crates/premium-discount-team",
     "crates/premium-discount-verdict",
     "crates/premium-discount-nav",
     "crates/premium-discount-schema",

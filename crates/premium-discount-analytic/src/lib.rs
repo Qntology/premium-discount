@@ -23,4 +23,5 @@ pub mod negation;
 pub mod pug;
 pub mod query;
 pub mod report;
+pub mod team_consensus;
 pub mod time;
