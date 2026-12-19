@@ -93,6 +93,16 @@ pub fn adaptive_nav_half_life_ms(base_half_life_ms: f64, drift_z: f64) -> f64 {
     effective_half_life_ms(base_half_life_ms, drift_z.is_finite().then_some(drift_z), 1.0, &NAV_HALF_LIFE_CFG)
 }
 
+/// 팀 에폭 극성/BOCPD 상태에서 유효 반감기(일)를 재계산한다 (CN3-85).
+pub fn team_epoch_half_life_days(
+    tracker: &premium_discount_sds::team_ess::EpochPolarityBocpdTracker,
+    epoch_id: u32,
+    team_scope_hash: &str,
+    declared_team_n: u16,
+) -> f64 {
+    tracker.adaptive_half_life_days(epoch_id, team_scope_hash, declared_team_n)
+}
+
 /// 일별 버킷의 과거 구간 대비 최근 구간 순부호 급변(`drift_z`)을 산출한다.
 /// 최근 4개 활성 버킷(또는 절반 이하)의 평균 순부호가 전체 이력 평균 대비 얼마나 떨어졌는지 측정한다.
 pub fn daily_bucket_drift_z(buckets: &[DailyBucket]) -> f64 {

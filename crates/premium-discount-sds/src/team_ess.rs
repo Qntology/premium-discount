@@ -24,6 +24,16 @@ pub const BOCPD_BASE_HALF_LIFE_DAYS: f64 = 14.0;
 pub const BOCPD_MIN_HALF_LIFE_DAYS: f64 = 1.5;
 pub const BOCPD_CP_GAIN: f64 = 0.88;
 
+/// 반사 코칭 보조 주행과 비보조 주행의 기준선이 섞이지 않도록 레시피 스코프를 분리한다 (CN3-04).
+#[inline]
+pub fn nav_recipe_track_key(base_track: &str, reflex_assisted: bool) -> String {
+    if reflex_assisted {
+        format!("{base_track}+assisted")
+    } else {
+        format!("{base_track}+unassisted")
+    }
+}
+
 /// 결정론적 자코비(Jacobi) 고유값 분해 (D-03). M ≤ 32 대칭 행렬 전용, 외부 선형대수 무의존.
 /// 반환은 (고유값, 고유벡터 행렬 V)이며 `A = V diag(evals) Vᵀ`.
 fn jacobi_eigen(a: &[Vec<f64>], sweeps: usize) -> (Vec<f64>, Vec<Vec<f64>>) {
@@ -119,23 +129,56 @@ pub fn psd_project_corr(r: &[Vec<f64>], lambda_min: f64) -> Vec<Vec<f64>> {
 /// 소거되어 정확히 `ESS = 1.000` 이 된다(적응 정족수 2.75 미달, 독점 공개 차단). 독립 4인은
 /// `ESS ≈ 3.78 ≥ 2.75`, 상관 0.95 매크로 블록은 `ESS ≈ 1.04 < 3.0` 으로 거짓 승격을 봉쇄한다.
 pub fn ising_saturated_ess(counts: &[u32], corr: &[Vec<f64>], lambda: f64) -> f64 {
-    let m = counts.len();
-    if m == 0 {
-        return 0.0;
+    ising_saturated_ess_and_weights(counts, corr, lambda).0
+}
+
+/// ESS와 계정별 비음수 탈상관 가중치를 함께 낸다.
+/// `counts[i] == 0` 인 비참여 계정은 활성 부분행렬에서 제외되어 가중치 0을 받는다.
+pub fn ising_saturated_ess_and_weights(
+    counts: &[u32],
+    corr: &[Vec<f64>],
+    lambda: f64,
+) -> (f64, Vec<f64>) {
+    let total = counts.len();
+    if total == 0 {
+        return (0.0, Vec::new());
     }
-    let w: Vec<f64> = counts.iter().map(|&c| 1.0 + (c.max(1) as f64).ln()).collect();
-    let r_corr = psd_project_corr(corr, lambda);
+    let active: Vec<usize> = (0..total).filter(|&i| counts[i] > 0).collect();
+    if active.is_empty() {
+        return (0.0, vec![0.0; total]);
+    }
+    if active.len() == 1 {
+        let mut weights = vec![0.0; total];
+        weights[active[0]] = 1.0;
+        return (1.0, weights);
+    }
+    let w: Vec<f64> = active
+        .iter()
+        .map(|&i| 1.0 + (counts[i].max(1) as f64).ln())
+        .collect();
+    let sub: Vec<Vec<f64>> = active
+        .iter()
+        .map(|&i| {
+            active
+                .iter()
+                .map(|&j| corr.get(i).and_then(|r| r.get(j)).copied().unwrap_or(0.0))
+                .collect()
+        })
+        .collect();
+    let r_corr = psd_project_corr(&sub, lambda);
     let sum_w: f64 = w.iter().sum();
     let mut denom = 0.0;
-    for i in 0..m {
-        for j in 0..m {
+    for i in 0..active.len() {
+        for j in 0..active.len() {
             denom += w[i] * r_corr[i][j] * w[j];
         }
     }
-    if denom <= 1e-12 {
-        return sum_w;
+    let ess = if denom <= 1e-12 { sum_w } else { sum_w * sum_w / denom };
+    let mut weights = vec![0.0; total];
+    for (local, &global) in active.iter().enumerate() {
+        weights[global] = w[local];
     }
-    sum_w * sum_w / denom
+    (ess, weights)
 }
 
 /// 사영 가우스-자이델 비음수 최소제곱(NNLS) 투표 가중치 (D-03).
@@ -166,6 +209,61 @@ pub fn nnls_vote_weights(corr: &[Vec<f64>], iters: usize) -> Vec<f64> {
 /// 팀 규모 적응형 공개 정족수 `q(N) = min(11, max(2, 0.55 N))` (CN3-83).
 pub fn adaptive_team_quorum(declared_n: u16) -> f64 {
     (0.55 * declared_n as f64).clamp(2.0, 11.0)
+}
+
+/// 팀 목적지 투표 한 표 (CN3-03). 계보·계정 중복을 제거한 뒤 비음수 탈상관 가중치를 매긴다.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TeamChoiceBallot {
+    pub member_idx: usize,
+    pub lineage_id: String,
+    pub destination_key: String,
+}
+
+/// `TeamDebiasedChoiceBook` 배선: 동일 lineage/member 중복을 1표로 접고,
+/// PSD-NNLS 비음수 가중치로 목적지별 점수를 합산한다.
+pub fn tally_ess_debiased_team_choices(
+    num_members: usize,
+    ballots: &[TeamChoiceBallot],
+    member_corr: &[Vec<f64>],
+) -> (f64, BTreeMap<String, f64>) {
+    let mut seen_lineages = BTreeSet::new();
+    let mut seen_members = BTreeSet::new();
+    let mut deduped = Vec::new();
+    let mut counts = vec![0u32; num_members];
+    for b in ballots {
+        if b.member_idx >= num_members || b.destination_key.is_empty() {
+            continue;
+        }
+        if !b.lineage_id.is_empty() && !seen_lineages.insert(b.lineage_id.as_str()) {
+            continue;
+        }
+        if !seen_members.insert(b.member_idx) {
+            continue;
+        }
+        counts[b.member_idx] = 1;
+        deduped.push(b);
+    }
+    let (ess, _) = ising_saturated_ess_and_weights(&counts, member_corr, ISING_LAMBDA);
+    let active: Vec<usize> = (0..num_members).filter(|&i| counts[i] > 0).collect();
+    let sub: Vec<Vec<f64>> = active
+        .iter()
+        .map(|&i| {
+            active
+                .iter()
+                .map(|&j| member_corr.get(i).and_then(|r| r.get(j)).copied().unwrap_or(0.0))
+                .collect()
+        })
+        .collect();
+    let sub_weights = nnls_vote_weights(&sub, 300);
+    let mut member_weights = vec![0.0; num_members];
+    for (local, &global) in active.iter().enumerate() {
+        member_weights[global] = sub_weights[local];
+    }
+    let mut scores: BTreeMap<String, f64> = BTreeMap::new();
+    for b in deduped {
+        *scores.entry(b.destination_key.clone()).or_insert(0.0) += member_weights[b.member_idx];
+    }
+    (ess, scores)
 }
 
 /// 경험적 베이즈 수축 기준선 (CN3-04). 동료 표본 `peer` 가 `min_obs - 1` 로 스코프 하한에
@@ -317,7 +415,16 @@ impl EpochCommittedTeamDrift {
     }
 
     pub fn effective_half_life_days(&self) -> f64 {
-        self.bocpd.effective_half_life_days()
+        // 단일 계정의 극성 반전이 팀 전체 반감기를 붕괴시키지 못하게 한다.
+        // 마지막 유효 극성 기준 과반이 부정일 때만 BOCPD 수축을 노출한다.
+        let distinct = self.last_sign.len();
+        let negatives = self.last_sign.values().filter(|&&s| s < 0).count();
+        let majority_negative = negatives >= 2 && negatives * 2 > distinct;
+        if majority_negative {
+            self.bocpd.effective_half_life_days()
+        } else {
+            BOCPD_BASE_HALF_LIFE_DAYS
+        }
     }
 
     pub fn changepoint_prob(&self) -> f64 {
@@ -341,17 +448,19 @@ impl EpochCommittedTeamDrift {
             self.epoch = epoch;
             self.seen.clear();
             self.overridden.clear();
+            self.last_sign.clear();
         }
         let key = (epoch, member.to_string(), event.to_string());
         if self.seen.contains(&key) {
             return false;
         }
         let prev = self.last_sign.get(member).copied();
-        let polarity_flip = prev.is_some_and(|p| p > 0 && sign < 0);
-        if polarity_flip {
+        if let Some(prev_sign) = prev {
             let okey = (epoch, member.to_string());
-            if self.overridden.contains(&okey) {
-                return false; // 에폭당 1회만 상쇄 허용
+            // 3-상태 단조 오토마타: Absent → First(p) → Overridden(-p).
+            // First 에서 동일 부호 재전송과 Overridden 이후 모든 입력은 기각한다.
+            if prev_sign == sign || self.overridden.contains(&okey) {
+                return false;
             }
             self.overridden.insert(okey);
         }
@@ -385,6 +494,128 @@ impl EpochCommittedTeamDrift {
             effective_half_life_days: self.effective_half_life_days(),
             transition,
         }
+    }
+}
+
+impl EpochCommittedTeamDrift {
+    /// 검증된 클린 관측이 충분할 때만 새 에폭 기준선으로 재고정한다 (CN3-04).
+    pub fn commit_verified_reanchor(
+        &mut self,
+        next_epoch: u32,
+        baseline: TeamDriftBaseline,
+        clean_observations: usize,
+        min_required: usize,
+    ) -> bool {
+        if next_epoch <= self.epoch
+            || clean_observations < min_required
+            || !baseline.mean.is_finite()
+            || !baseline.sd.is_finite()
+            || baseline.sd <= 0.0
+        {
+            return false;
+        }
+        self.epoch = next_epoch;
+        self.baseline = baseline;
+        self.seen.clear();
+        self.last_sign.clear();
+        self.overridden.clear();
+        self.recent.clear();
+        self.bocpd = BocpdRunLength::new(1.0 / BOCPD_BASE_HALF_LIFE_DAYS);
+        true
+    }
+}
+
+/// `Absent → First(p) → Overridden(-p)` 단조 극성 셀 (CN3-85).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum MonotonePolarityCell {
+    First(i8),
+    Overridden(i8),
+}
+
+/// 이벤트 ID와 무관한 계정 단위 3-상태 에폭 극성 추적기.
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+pub struct EpochPolarityBocpdTracker {
+    cells: BTreeMap<(u32, String, String), MonotonePolarityCell>,
+    net_polarity_by_epoch: BTreeMap<(u32, String), i32>,
+    negative_members_by_epoch: BTreeMap<(u32, String), BTreeSet<String>>,
+}
+
+impl EpochPolarityBocpdTracker {
+    pub fn record_pulse(
+        &mut self,
+        epoch_id: u32,
+        scope_hash: &str,
+        member_hash: &str,
+        _event_id: &str,
+        polarity: i8,
+    ) -> bool {
+        if (polarity != 1 && polarity != -1) || member_hash.is_empty() {
+            return false;
+        }
+        let scope_key = (epoch_id, scope_hash.to_string());
+        let cell_key = (epoch_id, scope_hash.to_string(), member_hash.to_string());
+        match self.cells.get(&cell_key).copied() {
+            None => {
+                self.cells.insert(cell_key, MonotonePolarityCell::First(polarity));
+                *self.net_polarity_by_epoch.entry(scope_key.clone()).or_insert(0) +=
+                    i32::from(polarity);
+                if polarity < 0 {
+                    self.negative_members_by_epoch
+                        .entry(scope_key)
+                        .or_default()
+                        .insert(member_hash.to_string());
+                }
+                true
+            }
+            Some(MonotonePolarityCell::First(prev)) => {
+                if prev == polarity {
+                    return false;
+                }
+                self.cells
+                    .insert(cell_key, MonotonePolarityCell::Overridden(polarity));
+                *self.net_polarity_by_epoch.entry(scope_key.clone()).or_insert(0) +=
+                    2 * i32::from(polarity);
+                let neg = self.negative_members_by_epoch.entry(scope_key).or_default();
+                if polarity < 0 {
+                    neg.insert(member_hash.to_string());
+                } else {
+                    neg.remove(member_hash);
+                }
+                true
+            }
+            Some(MonotonePolarityCell::Overridden(_)) => false,
+        }
+    }
+
+    pub fn net_polarity(&self, epoch_id: u32, scope_hash: &str) -> i32 {
+        self.net_polarity_by_epoch
+            .get(&(epoch_id, scope_hash.to_string()))
+            .copied()
+            .unwrap_or(0)
+    }
+
+    pub fn distinct_negative_members(&self, epoch_id: u32, scope_hash: &str) -> usize {
+        self.negative_members_by_epoch
+            .get(&(epoch_id, scope_hash.to_string()))
+            .map_or(0, BTreeSet::len)
+    }
+
+    pub fn adaptive_half_life_days(
+        &self,
+        epoch_id: u32,
+        scope_hash: &str,
+        declared_team_n: u16,
+    ) -> f64 {
+        let team_n = f64::from(declared_team_n.max(1));
+        let neg_ratio =
+            (self.distinct_negative_members(epoch_id, scope_hash) as f64 / team_n).clamp(0.0, 1.0);
+        let net = self.net_polarity(epoch_id, scope_hash) as f64;
+        let collapse_excess = if net < 0.0 { (-net / team_n).clamp(0.0, 1.0) } else { 0.0 };
+        let hazard = (0.65 * neg_ratio + 0.35 * collapse_excess).clamp(0.0, 1.0);
+        let shrink = (-2.6 * hazard * hazard - 0.9 * hazard).exp();
+        (BOCPD_MIN_HALF_LIFE_DAYS
+            + (BOCPD_BASE_HALF_LIFE_DAYS - BOCPD_MIN_HALF_LIFE_DAYS) * shrink)
+            .clamp(BOCPD_MIN_HALF_LIFE_DAYS, BOCPD_BASE_HALF_LIFE_DAYS)
     }
 }
 
@@ -459,6 +690,30 @@ mod tests {
         }
     }
 
+    /// CN3-03: 상관 매크로 4인보다 독립 시니어 2인의 탈상관 가중치가 커야 한다.
+    #[test]
+    fn correlated_macro_choice_block_cannot_outvote_independent_seniors() {
+        let mut corr = vec![vec![0.0f64; 6]; 6];
+        for i in 0..6 {
+            corr[i][i] = 1.0;
+            for j in 0..6 {
+                if i != j && i < 4 && j < 4 {
+                    corr[i][j] = 0.95;
+                }
+            }
+        }
+        let ballots = vec![
+            TeamChoiceBallot { member_idx: 0, lineage_id: "L0".into(), destination_key: "B".into() },
+            TeamChoiceBallot { member_idx: 1, lineage_id: "L1".into(), destination_key: "B".into() },
+            TeamChoiceBallot { member_idx: 2, lineage_id: "L2".into(), destination_key: "B".into() },
+            TeamChoiceBallot { member_idx: 3, lineage_id: "L3".into(), destination_key: "B".into() },
+            TeamChoiceBallot { member_idx: 4, lineage_id: "S0".into(), destination_key: "A".into() },
+            TeamChoiceBallot { member_idx: 5, lineage_id: "S1".into(), destination_key: "A".into() },
+        ];
+        let (_, scores) = tally_ess_debiased_team_choices(6, &ballots, &corr);
+        assert!(scores["A"] > scores["B"], "scores={scores:?}");
+    }
+
     /// CN3-04: 4인 적격 팀(min_obs=4)의 LOO 경계 n_peer=3 에서 스코프 증발 0건.
     #[test]
     fn eb_shrinkage_keeps_scope_alive_at_loo_cliff() {
@@ -520,6 +775,53 @@ mod tests {
         assert!(drift.effective_half_life_days() > 10.0, "토글 스팸에도 반감기 유지 {}", drift.effective_half_life_days());
     }
 
+    /// D-04: 최초 반전 이후 동일 부호 신규 이벤트 및 동일 부호 스팸을 모두 기각.
+    #[test]
+    fn repeated_negative_and_same_sign_new_events_are_rejected() {
+        let mut drift = EpochCommittedTeamDrift::new(
+            3,
+            TeamDriftBaseline { mean: 0.0, sd: 1.0 },
+            6,
+        );
+        let seq = [1i8, -1, -1, -1, -1, -1];
+        let accepted: Vec<bool> = seq
+            .iter()
+            .enumerate()
+            .map(|(i, &s)| drift.observe(3, "mallory", &format!("ev{i}"), s, 2.6))
+            .collect();
+        assert_eq!(accepted, vec![true, true, false, false, false, false]);
+        assert!(drift.effective_half_life_days() > 10.0);
+
+        let same: Vec<bool> = (0..4)
+            .map(|i| drift.observe(3, "sybil", &format!("plus{i}"), 1, -0.2))
+            .collect();
+        assert_eq!(same, vec![true, false, false, false]);
+    }
+
+    /// CN3-85: 계정 단위 3-상태 추적기는 이벤트 ID 스팸과 무관하게 순합을 [-1,1]로 묶는다.
+    #[test]
+    fn epoch_polarity_tracker_bounds_net_and_requires_team_majority() {
+        let mut tracker = EpochPolarityBocpdTracker::default();
+        let seq = [1i8, -1, -1, -1, -1, -1];
+        let accepted: Vec<bool> = seq
+            .iter()
+            .enumerate()
+            .map(|(i, &p)| tracker.record_pulse(10, "scope", "mallory", &format!("ev{i}"), p))
+            .collect();
+        assert_eq!(accepted, vec![true, true, false, false, false, false]);
+        assert_eq!(tracker.net_polarity(10, "scope"), -1);
+        assert_eq!(tracker.distinct_negative_members(10, "scope"), 1);
+        assert!(tracker.adaptive_half_life_days(10, "scope", 5) > 7.0);
+
+        for m in 0..3 {
+            let member = format!("m{m}");
+            assert!(tracker.record_pulse(10, "scope", &member, "a", 1));
+            assert!(tracker.record_pulse(10, "scope", &member, "b", -1));
+        }
+        assert_eq!(tracker.distinct_negative_members(10, "scope"), 4);
+        assert!(tracker.adaptive_half_life_days(10, "scope", 5) < 14.0);
+    }
+
     /// CN3-85: 동일 에폭 내 +1 → -1 반대 부호 즉시 상쇄 허용, 에폭당 1회.
     #[test]
     fn epoch_polarity_override_allows_one_immediate_cancel() {
@@ -536,8 +838,8 @@ mod tests {
         assert!(!drift.observe(3, "m0", "sop", 1, -0.2));
         // m0: +1 → -1 상쇄 1회 허용.
         assert!(drift.observe(3, "m0", "collapse", -1, 2.6));
-        // m0 가 +1 로 회복한 뒤 다시 -1 로 뒤집히려 하면 에폭당 1회 제한에 걸린다.
-        assert!(drift.observe(3, "m0", "recover", 1, -0.2));
+        // Overridden 은 흡수 종단 상태다: 회복(+1)이나 재반전(-1) 모두 기각.
+        assert!(!drift.observe(3, "m0", "recover", 1, -0.2));
         assert!(!drift.observe(3, "m0", "collapse2", -1, 2.6));
         // 과반 붕괴: m1, m2, m3 가 -1 로 전환(각자 첫 상쇄).
         for m in 1..4 {

@@ -10,6 +10,9 @@
 //! * [`KSlotRoleMedoidBank`] — K=4 역할 스케치(스래싱·불감대 제거).
 //! * [`cohort_spherical_dp`] — k_min=5 무로그 에페메랄 코호트 구면 차분 프라이버시.
 
+use premium_discount_schema::team_wire::{
+    volatile_zeroize_slice, SkellamSecAggPacket124,
+};
 use rand::rngs::StdRng;
 use rand::Rng;
 use serde::{Deserialize, Serialize};
@@ -116,12 +119,58 @@ pub fn modular_decode_centered(sum: &[i64]) -> Vec<f64> {
         .collect()
 }
 
+/// 32차원 앵커 잔차를 단일 Q8_0 스케일 + Skellam 노이즈 + mod 2^16 마스크로 감싼 124 B 패킷.
+/// `active_cohort_n < 3` 또는 redline 팀은 `None` 으로 억제한다.
+#[allow(clippy::too_many_arguments)]
+pub fn encode_skellam_secagg_packet124(
+    token: &TeamScopeToken,
+    epoch_id: u32,
+    org_scope_tag: [u8; 16],
+    anchor_hash: [u8; 16],
+    residual: &[f64; 32],
+    shared_scale: f32,
+    trait_mask: u16,
+    pairwise_zero_sum_mask: &[u16; 32],
+    lambda: f64,
+    rng: &mut StdRng,
+) -> Option<SkellamSecAggPacket124> {
+    if token.redline_quarantined || token.active_cohort_n < K_MIN_ORG as u16 {
+        return None;
+    }
+    let scale = shared_scale.max(1e-6);
+    let norm = residual.iter().map(|x| x * x).sum::<f64>().sqrt();
+    let clip = if norm > RESIDUAL_L2_CLIP { RESIDUAL_L2_CLIP / norm } else { 1.0 };
+    let mut masked = [0u16; 32];
+    for d in 0..32 {
+        let q = (residual[d] * clip / scale as f64).round().clamp(-127.0, 127.0) as i64;
+        let noisy = q + skellam_sample(lambda, rng);
+        masked[d] = (noisy.rem_euclid(SECAGG_MODULUS) as u16)
+            .wrapping_add(pairwise_zero_sum_mask[d]);
+    }
+    let mut org_scope_hash20 = [0u8; 20];
+    org_scope_hash20[..16].copy_from_slice(&org_scope_tag);
+    let mut anchor_cp_hash20 = [0u8; 20];
+    anchor_cp_hash20[..16].copy_from_slice(&anchor_hash);
+    Some(SkellamSecAggPacket124 {
+        org_scope_hash20,
+        anchor_cp_hash20,
+        conflict_bitmap: token.conflict_bitmap.to_le_bytes(),
+        residual_clip_scale: scale,
+        cohort_k: token.active_cohort_n,
+        flags: trait_mask,
+        epoch_id,
+        masked_mod65536: masked,
+    })
+}
+
 /// Brewer-Nash(Chinese Wall) 이해상충 비트맵을 가진 팀 스코프 토큰 (CN3-88).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TeamScopeToken {
     pub org_id: u64,
     pub team_id: u64,
     pub declared_n: u16,
+    /// 실제 활성 고유 참여자 수 (k-익명/연합 내보내기 게이트).
+    pub active_cohort_n: u16,
     pub conflict_bitmap: u64,
     pub redline_quarantined: bool,
 }
@@ -136,16 +185,22 @@ impl TeamScopeToken {
         if self.org_id != other.org_id {
             return false;
         }
+        if self.active_cohort_n < K_MIN_ORG as u16 || other.active_cohort_n < K_MIN_ORG as u16 {
+            return false;
+        }
         (self.conflict_bitmap & other.conflict_bitmap) == 0
     }
 }
 
 /// privacy_locked 인터럽트 시 대기 중 배턴 버퍼를 즉시 영점 소거 (CN3-88, DualPlane).
 pub fn zeroize_baton(buffer: &mut [u8]) {
-    for b in buffer.iter_mut() {
-        *b = 0;
-    }
-    std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
+    volatile_zeroize_slice(buffer);
+}
+
+/// 고정 바이트 배턴 패킷 전체(헤더 포함)를 휘발성 소거한다.
+#[inline]
+pub fn zeroize_baton_wire_packet(packet: &mut premium_discount_schema::team_wire::MetaTeamBatonCarry) {
+    packet.volatile_zeroize();
 }
 
 /// K-슬롯 역할 스케치 뱅크 (CN3-01). Int8 단위 벡터 K=4 슬롯, merge_cos=0.86.
@@ -284,6 +339,44 @@ mod tests {
         assert!(k_anonymity_gate(5));
     }
 
+    /// CN3-88: 124 B 패킷 생성은 k<3/redline을 억제하고 전체 바이트 소거가 가능하다.
+    #[test]
+    fn skellam_packet124_gate_and_full_zeroize() {
+        let mut rng = StdRng::seed_from_u64(7);
+        let token = TeamScopeToken {
+            org_id: 1,
+            team_id: 2,
+            declared_n: 5,
+            active_cohort_n: 5,
+            conflict_bitmap: 0b1010,
+            redline_quarantined: false,
+        };
+        let residual = [0.01f64; 32];
+        let mask = [0u16; 32];
+        let pkt = encode_skellam_secagg_packet124(
+            &token, 9, [1; 16], [2; 16], &residual, 0.3 / 127.0, 0x0003, &mask, 0.0, &mut rng,
+        )
+        .unwrap();
+        assert_eq!(core::mem::size_of_val(&pkt), 124);
+        assert_eq!(pkt.cohort_k, 5);
+        assert_eq!(pkt.conflict_bitmap_u64(), 0b1010);
+        let mut pkt = pkt;
+        pkt.volatile_zeroize();
+        let bytes = unsafe {
+            core::slice::from_raw_parts(
+                (&pkt as *const SkellamSecAggPacket124).cast::<u8>(),
+                SkellamSecAggPacket124::WIRE_BYTES,
+            )
+        };
+        assert!(bytes.iter().all(|&b| b == 0));
+
+        let small = TeamScopeToken { active_cohort_n: 2, ..token };
+        assert!(encode_skellam_secagg_packet124(
+            &small, 9, [1; 16], [2; 16], &residual, 0.3 / 127.0, 0x0003, &mask, 0.0, &mut rng,
+        )
+        .is_none());
+    }
+
     /// CN3-88: 무잡음(λ=0) 모듈로 합은 평문 합을 복원한다.
     #[test]
     fn modular_sum_without_noise_recovers_plain_sum() {
@@ -325,9 +418,9 @@ mod tests {
     /// CN3-88: Brewer-Nash 이해상충 비트 중첩 팀 간 격리, 레드라인 차단.
     #[test]
     fn brewer_nash_blocks_conflicting_and_redline_teams() {
-        let a = TeamScopeToken { org_id: 1, team_id: 1, declared_n: 5, conflict_bitmap: 0b0011, redline_quarantined: false };
-        let b = TeamScopeToken { org_id: 1, team_id: 2, declared_n: 5, conflict_bitmap: 0b0110, redline_quarantined: false };
-        let c = TeamScopeToken { org_id: 1, team_id: 3, declared_n: 5, conflict_bitmap: 0b1100, redline_quarantined: false };
+        let a = TeamScopeToken { org_id: 1, team_id: 1, declared_n: 5, active_cohort_n: 5, conflict_bitmap: 0b0011, redline_quarantined: false };
+        let b = TeamScopeToken { org_id: 1, team_id: 2, declared_n: 5, active_cohort_n: 5, conflict_bitmap: 0b0110, redline_quarantined: false };
+        let c = TeamScopeToken { org_id: 1, team_id: 3, declared_n: 5, active_cohort_n: 5, conflict_bitmap: 0b1100, redline_quarantined: false };
         assert!(!a.can_pool(&b), "비트 중첩(0b0010) 차단");
         assert!(a.can_pool(&c), "비트 비중첩 허용");
         let red = TeamScopeToken { redline_quarantined: true, ..c.clone() };

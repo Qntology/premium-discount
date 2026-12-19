@@ -13,6 +13,7 @@ crate-type = ["cdylib", "rlib"]
 premium-discount-worker-common.workspace = true
 # 판정 규칙 (contracts/verdict_v1.json). 감쇠 · 순위의 초월 함수는 JS 의 Math 를 넘긴다 (verdict.rs)
 premium-discount-verdict.workspace = true
+premium-discount-sds.workspace = true
 indexmap.workspace = true
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]

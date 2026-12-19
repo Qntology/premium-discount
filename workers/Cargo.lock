@@ -713,6 +713,7 @@ version = "0.1.0"
 dependencies = [
  "indexmap",
  "js-sys",
+ "premium-discount-sds",
  "premium-discount-verdict",
  "premium-discount-worker-common",
  "serde_json",
@@ -858,6 +859,7 @@ dependencies = [
  "premium-discount-nms",
  "premium-discount-relay",
  "premium-discount-schema",
+ "premium-discount-sds",
  "premium-discount-verdict",
  "premium-discount-worker-common",
  "regex",

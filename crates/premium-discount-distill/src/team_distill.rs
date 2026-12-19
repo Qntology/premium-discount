@@ -9,6 +9,52 @@
 //!
 //! 모든 커널은 f64 참조 구현이며 결정론적이다. fused WY/FlashMask 커널로 무계약 교체 가능하다.
 
+use core::mem::size_of;
+
+use premium_discount_schema::team_wire::{
+    is_quota_d_protected, MetaTeamBatonCarry, StratifiedTeamDescriptor, StratifiedVmfSlotWire,
+    ZeroFp16Q8Block, PROTECTED_ACCESSIBLE_TRAITS,
+};
+
+pub const GDN_DV: usize = 64;
+pub const GDN_DK: usize = 64;
+pub const GDN_SHARED_CH: usize = 16;
+
+/// 대칭 비확장 Gated-Delta 한 스텝 (고정 64×64 상태).
+pub fn gdn_symmetric_step_inplace(
+    state: &mut [[f32; GDN_DK]; GDN_DV],
+    k_raw: &[f32; GDN_DK],
+    v: &[f32; GDN_DV],
+    alpha: f32,
+    beta: f32,
+) {
+    let alpha = alpha.clamp(0.0, 1.0);
+    let beta = beta.clamp(0.0, 2.0);
+    let norm_sq: f32 = k_raw.iter().map(|x| x * x).sum();
+    if norm_sq <= 1e-12 {
+        for row in state.iter_mut() {
+            for x in row.iter_mut() {
+                *x *= alpha;
+            }
+        }
+        return;
+    }
+    let inv = norm_sq.sqrt().recip();
+    let mut k = [0.0f32; GDN_DK];
+    for c in 0..GDN_DK {
+        k[c] = k_raw[c] * inv;
+    }
+    for r in 0..GDN_DV {
+        let mut sk = 0.0f32;
+        for c in 0..GDN_DK {
+            sk += state[r][c] * k[c];
+        }
+        for c in 0..GDN_DK {
+            state[r][c] = alpha * (state[r][c] - beta * sk * k[c]) + beta * v[r] * k[c];
+        }
+    }
+}
+
 /// 행렬 곱 `A(m×k) · B(k×n)`.
 fn mat_mul(a: &[Vec<f64>], b: &[Vec<f64>]) -> Vec<Vec<f64>> {
     let m = a.len();
@@ -266,39 +312,85 @@ pub fn baton_q8_cosine(state: &[Vec<f64>], shared_channels: usize) -> f64 {
     cosine(&original, &restored)
 }
 
-/// `MetaTeamBatonCarry` 와이어 패킷에서 공유 16채널 Q8_0 상태를 언팩한다 (D-02, CN3-86).
-///
-/// `RouteOpKind::HandoffBaton` 런타임 분기가 호출하는 진입점. 2계층 × 32블록 중 앞쪽
-/// `d_v × 16` 값을 행 우선 `d_v×16` 행렬로 복원한다. 제로-FP16(f32 스케일 × i8).
-pub fn unpack_baton_shared(carry: &premium_discount_schema::team_wire::MetaTeamBatonCarry, d_v: usize) -> Vec<Vec<f64>> {
-    let need = d_v * 16;
+/// 지정 계층(`layer_idx` 0/1)의 공유 16채널 Q8_0 상태를 복원한다 (D-02, CN3-86).
+pub fn unpack_baton_shared_layer(
+    carry: &MetaTeamBatonCarry,
+    layer_idx: usize,
+    d_v: usize,
+) -> Vec<Vec<f64>> {
+    let need = d_v * MetaTeamBatonCarry::SHARED_CHANNELS;
     let mut flat: Vec<f64> = Vec::with_capacity(need);
-    for b in &carry.blocks {
-        for i in 0..32 {
-            flat.push(b.scale as f64 * b.qs[i] as f64);
-            if flat.len() >= need {
-                break;
-            }
-        }
-        if flat.len() >= need {
-            break;
+    for b in carry.layer_blocks(layer_idx) {
+        for &q in &b.qs {
+            flat.push(b.scale as f64 * q as f64);
         }
     }
     flat.resize(need, 0.0);
-    (0..d_v).map(|i| flat[i * 16..(i + 1) * 16].to_vec()).collect()
+    (0..d_v)
+        .map(|i| flat[i * 16..(i + 1) * 16].to_vec())
+        .collect()
 }
 
-/// HandoffBaton 런타임 디스패치 (D-02, CN3-86): 배턴 캐리의 공유 16채널을 현재 팀 상태에
-/// 병합하고 48개 사적 역할 채널은 격리 보존한다. 슬롯 4 공유로 인한 연산 퇴화를 막는
-/// 실제 WY-배턴 합성 호출부다.
+/// 하위 호환: Layer 0 공유 상태만 주입한다. 실제 하류 전이까지 포함하려면
+/// [`compose_wy_baton_layer_q8`] 를 사용한다.
+pub fn unpack_baton_shared(carry: &MetaTeamBatonCarry, d_v: usize) -> Vec<Vec<f64>> {
+    unpack_baton_shared_layer(carry, 0, d_v)
+}
+
+/// 계층별 어파인 WY-배턴 합성 (D-02, CN3-86).
+///
+/// 1) 캐리의 해당 계층 공유 16채널을 `s_a` 에 주입하고 사적 48채널은 보존한다.
+/// 2) 하류 청크의 정확한 WY 연산자 `T(S)=S·P+ΔS` 를 계산한다.
+/// 3) 공유 채널에만 `T` 를 적용하고 사적 채널은 상류 상태를 유지한다.
+#[allow(clippy::too_many_arguments)]
+pub fn compose_wy_baton_layer_q8(
+    s_a: &[Vec<f64>],
+    carry: &MetaTeamBatonCarry,
+    layer_idx: usize,
+    keys_b: &[Vec<f64>],
+    values_b: &[Vec<f64>],
+    alphas_b: &[f64],
+    betas_b: &[f64],
+    shared_channels: usize,
+) -> Vec<Vec<f64>> {
+    let mut base = s_a.to_vec();
+    if base.is_empty() {
+        return base;
+    }
+    let shared_state = unpack_baton_shared_layer(carry, layer_idx, base.len());
+    for i in 0..base.len() {
+        let cols = base[i].len().min(shared_channels).min(16);
+        for j in 0..cols {
+            base[i][j] = shared_state[i][j];
+        }
+    }
+    if keys_b.is_empty() {
+        return base;
+    }
+    let (p, delta_s) = wy_chunk_operator(keys_b, values_b, alphas_b, betas_b);
+    let transformed = apply_affine(&base, &p, &delta_s);
+    let mut out = base;
+    let shared_cols = shared_channels.min(MetaTeamBatonCarry::SHARED_CHANNELS);
+    for i in 0..out.len() {
+        let cols = out[i].len().min(shared_cols);
+        for j in 0..cols {
+            out[i][j] = transformed[i][j];
+        }
+    }
+    out
+}
+
+/// HandoffBaton 캐리만 적용하는 하위 호환 진입점 (Layer 0).
 pub fn apply_baton_carry(
     s_a: &[Vec<f64>],
-    carry: &premium_discount_schema::team_wire::MetaTeamBatonCarry,
+    carry: &MetaTeamBatonCarry,
 ) -> Vec<Vec<f64>> {
-    let d_v = s_a.len();
-    let shared = unpack_baton_shared(carry, d_v);
     let mut out = s_a.to_vec();
-    for i in 0..d_v {
+    if out.is_empty() {
+        return out;
+    }
+    let shared = unpack_baton_shared_layer(carry, 0, out.len());
+    for i in 0..out.len() {
         let cols = out[i].len().min(16);
         for j in 0..cols {
             out[i][j] = shared[i][j];
@@ -329,8 +421,8 @@ pub struct StratifiedVmfRoleBank<const K: usize> {
     pub protected_slot: usize,
 }
 
-/// 보호 접근성 특성 비트 (Quota D).
-pub const TRAIT_PROTECTED_ACCESSIBLE: u16 = 0x0001;
+/// 보호 접근성 특성 비트 (Quota D, 기존 `portfolio.rs` 와 동일한 0x0003).
+pub const TRAIT_PROTECTED_ACCESSIBLE: u16 = PROTECTED_ACCESSIBLE_TRAITS;
 /// 와이어 슬롯당 바이트: 256 i8 + 48 B 메타데이터.
 pub const VMF_SLOT_WIRE_BYTES: usize = 304;
 /// 와이어 헤더 바이트.
@@ -357,8 +449,8 @@ impl<const K: usize> StratifiedVmfRoleBank<K> {
         let mut best = 0;
         let mut best_cos = f64::NEG_INFINITY;
         for s in 0..K {
-            // 보호 슬롯은 보호 특성 관측만, 비보호 슬롯은 비보호 관측만 수용.
-            let is_protected_obs = traits & TRAIT_PROTECTED_ACCESSIBLE != 0;
+            // 보호 슬롯은 Quota D(0x0003) 관측만, 비보호 슬롯은 비보호 관측만 수용.
+            let is_protected_obs = is_quota_d_protected(traits);
             let is_protected_slot = s == self.protected_slot;
             if is_protected_obs != is_protected_slot {
                 continue;
@@ -389,17 +481,14 @@ impl<const K: usize> StratifiedVmfRoleBank<K> {
             slot
         } else {
             // 빈 슬롯 우선, 없으면 최저 가중치 미확정 슬롯.
+            let prot_obs = is_quota_d_protected(traits);
             let empty = (0..K).find(|&s| {
-                let prot_obs = traits & TRAIT_PROTECTED_ACCESSIBLE != 0;
                 (s == self.protected_slot) == prot_obs && self.weight[s] <= 0.0
             });
             match empty {
                 Some(s) => s,
                 None => (0..K)
-                    .filter(|&s| {
-                        let prot_obs = traits & TRAIT_PROTECTED_ACCESSIBLE != 0;
-                        (s == self.protected_slot) == prot_obs
-                    })
+                    .filter(|&s| (s == self.protected_slot) == prot_obs)
                     .min_by(|&a, &b| self.weight[a].total_cmp(&self.weight[b]))
                     .unwrap_or(slot),
             }
@@ -433,11 +522,128 @@ impl<const K: usize> StratifiedVmfRoleBank<K> {
             0.0
         }
     }
+
+    /// 런타임 f64 뱅크를 944 B 와이어 디스크립터로 직렬화한다 (CN3-86).
+    pub fn export_wire_descriptor(
+        &self,
+        cp_hash20: [u8; 20],
+        epoch_scope_tag: [u8; 8],
+        cohort_commits: u16,
+    ) -> StratifiedTeamDescriptor {
+        let mut desc = StratifiedTeamDescriptor::empty(cp_hash20, epoch_scope_tag);
+        for s in 0..3.min(K) {
+            if self.weight[s] <= 0.0 {
+                continue;
+            }
+            desc.active_mask |= 1u8 << s;
+            let mut blocks = [ZeroFp16Q8Block::default(); 8];
+            for (b, block) in blocks.iter_mut().enumerate() {
+                let mut seg = [0.0f32; 32];
+                for i in 0..32 {
+                    seg[i] = self.mu[s][b * 32 + i] as f32;
+                }
+                *block = ZeroFp16Q8Block::quantize(&seg);
+            }
+            desc.slots[s] = StratifiedVmfSlotWire {
+                mu_q8: blocks,
+                kappa: self.kappa[s] as f32,
+                weight: self.weight[s] as f32,
+                hits: self.weight[s].round().max(0.0) as u32,
+                trait_mask: self.trait_mask[s],
+                role_id: s as u8,
+                active: 1,
+            };
+        }
+        let _ = cohort_commits; // 헤더 확장 시 사용; 현재 레이아웃은 32 B 고정
+        desc
+    }
 }
 
 impl<const K: usize> Default for StratifiedVmfRoleBank<K> {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+/// 4역할 직교 Rank-8 Q8_0 어댑터 샤드 (8,704 B × 4 = 34,816 B = 34.00 KiB, CN3-06).
+#[derive(Debug, Clone)]
+#[repr(C)]
+pub struct RoleRank8Q8Shard {
+    pub scales_f32: [f32; 128],
+    pub weights_i8: [i8; 8192],
+}
+
+impl Default for RoleRank8Q8Shard {
+    fn default() -> Self {
+        Self {
+            scales_f32: [0.0; 128],
+            weights_i8: [0; 8192],
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+#[repr(C)]
+pub struct OrthogonalRoleAdapterBank34K {
+    pub roles: [RoleRank8Q8Shard; 4],
+}
+
+const _: () = assert!(size_of::<RoleRank8Q8Shard>() == 8704);
+const _: () = assert!(size_of::<OrthogonalRoleAdapterBank34K>() == 34816);
+
+impl OrthogonalRoleAdapterBank34K {
+    pub const RESIDENT_BYTES: usize = 34816;
+
+    pub fn apply_role_delta(
+        &self,
+        role_id: usize,
+        backbone_x384: &[f32; 384],
+        h_out384: &mut [f32; 384],
+        z_bridge256: &mut [f32; 256],
+    ) {
+        let shard = &self.roles[role_id.min(3)];
+        let mut latent = [0.0f32; 8];
+        for r in 0..8 {
+            let mut acc = 0.0f32;
+            for blk in 0..6 {
+                let b_idx = r * 6 + blk;
+                let sc = shard.scales_f32[b_idx];
+                let w_base = b_idx * 64;
+                let x_base = blk * 64;
+                let mut sub_acc = 0.0f32;
+                for k in 0..64 {
+                    sub_acc += shard.weights_i8[w_base + k] as f32 * backbone_x384[x_base + k];
+                }
+                acc += sc * sub_acc;
+            }
+            latent[r] = acc;
+        }
+        for blk in 0..48 {
+            let sc = shard.scales_f32[48 + blk];
+            let w_base = 3072 + blk * 64;
+            let row0 = blk * 8;
+            for rr in 0..8 {
+                let mut sub_acc = 0.0f32;
+                let r_off = w_base + rr * 8;
+                for c in 0..8 {
+                    sub_acc += shard.weights_i8[r_off + c] as f32 * latent[c];
+                }
+                h_out384[row0 + rr] += sc * sub_acc;
+            }
+        }
+        for blk in 0..32 {
+            let sc = shard.scales_f32[96 + blk];
+            let w_base = 6144 + blk * 64;
+            let row0 = blk * 8;
+            for rr in 0..8 {
+                let mut sub_acc = 0.0f32;
+                let r_off = w_base + rr * 8;
+                for c in 0..8 {
+                    sub_acc += shard.weights_i8[r_off + c] as f32 * latent[c];
+                }
+                z_bridge256[row0 + rr] += sc * sub_acc;
+            }
+        }
     }
 }
 
@@ -597,6 +803,56 @@ mod tests {
         }
     }
 
+    /// D-02: 계층별 캐리 주입 + 하류 WY 전이가 참조 스캔과 일치하고 사적 채널은 보존.
+    #[test]
+    fn d02_two_layer_wy_baton_matches_reference_and_isolates_private() {
+        use premium_discount_schema::team_wire::MetaTeamBatonCarry;
+        let (d_v, d_k) = (64, 64);
+        let mut seed = 77;
+        let s_a: Vec<Vec<f64>> = (0..d_v).map(|_| lcg_vec(&mut seed, d_k)).collect();
+        let keys: Vec<Vec<f64>> = (0..3).map(|_| unit_vec(&lcg_vec(&mut seed, d_k))).collect();
+        let values: Vec<Vec<f64>> = (0..3).map(|_| lcg_vec(&mut seed, d_v)).collect();
+        let alphas = vec![0.95; 3];
+        let betas = vec![0.5; 3];
+
+        let mut blocks = [ZeroFp16Q8Block { scale: 0.0, qs: [0; 32] }; 64];
+        for (layer, base_value) in [(0usize, 0.1f32), (1, -0.2f32)] {
+            for b in 0..32 {
+                let arr = [base_value + (b as f32) * 0.001; 32];
+                blocks[layer * 32 + b] = ZeroFp16Q8Block::quantize(&arr);
+            }
+        }
+        let carry = MetaTeamBatonCarry {
+            source_cp_hash20: [0; 20],
+            target_cp_hash20: [0; 20],
+            epoch_scope_tag: [0; 8],
+            role_id: 1,
+            layer_count: 2,
+            shared_channels: 16,
+            flags: 0,
+            reserved: [0; 8],
+            blocks,
+        };
+
+        for layer in 0..2 {
+            let shared = unpack_baton_shared_layer(&carry, layer, d_v);
+            let mut base = s_a.clone();
+            for i in 0..d_v {
+                for j in 0..16 {
+                    base[i][j] = shared[i][j];
+                }
+            }
+            let expected_full = gdn_reference_scan(&base, &keys, &values, &alphas, &betas);
+            let got = compose_wy_baton_layer_q8(&s_a, &carry, layer, &keys, &values, &alphas, &betas, 16);
+            for i in 0..d_v {
+                for j in 0..d_k {
+                    let want = if j < 16 { expected_full[i][j] } else { s_a[i][j] };
+                    assert!((got[i][j] - want).abs() < 1e-10, "layer={layer} i={i} j={j}");
+                }
+            }
+        }
+    }
+
     /// D-02: HandoffBaton 디스패치가 공유 16채널만 병합하고 사적 48채널은 격리 보존.
     #[test]
     fn handoff_baton_dispatch_merges_shared_isolates_private() {
@@ -668,6 +924,21 @@ mod tests {
         let mut hard = [0.0; 256];
         hard[0] = 1.0;
         assert!(bank.evaluate(&hard, 0) < gate, "동일 화면 하드 네거티브 기각");
+    }
+
+    /// Quota D 는 0x0003 두 비트가 모두 있어야 보호 슬롯을 사용한다.
+    #[test]
+    fn quota_d_v3_bank_requires_both_bits_and_exports_944b() {
+        let mut bank = StratifiedVmfRoleBank::<3>::new();
+        let mut z = [0.0f64; 256];
+        z[0] = 1.0;
+        bank.observe(&z, PROTECTED_ACCESSIBLE_TRAITS, 0.86);
+        assert_eq!(bank.max_cos_slot(&z, PROTECTED_ACCESSIBLE_TRAITS).0, 1);
+        assert_eq!(bank.evaluate(&z, PROTECTED_ACCESSIBLE_TRAITS) > 0.99, true);
+        assert_eq!(bank.evaluate(&z, 0x0001), 0.0);
+        let desc = bank.export_wire_descriptor([1; 20], [2; 8], 5);
+        assert_eq!(core::mem::size_of_val(&desc), 944);
+        assert_eq!(desc.active_mask & 0b010, 0b010);
     }
 
     /// CN3-06: Koopman 스펙트럼 가드가 동시 제어 버스트를 0.999 이내로 묶는다.

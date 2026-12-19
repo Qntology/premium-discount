@@ -453,9 +453,29 @@ pub fn reduce_course_points_v3(
     opts: &ReduceOptions<'_>,
     baton_steps: &[StepRef],
 ) -> Result<Vec<(i64, StepRef)>, TrialError> {
-    // D-01 수리 1단계: canonical 의 인접 중복 제거·곁길 접기가 미확정 배턴 노드를 먼저
-    // 증발시키지 않도록 baton_steps 를 보호 집합으로 전달한다.
-    let points = thin_team(canonical(checkpoints, opts, true, baton_steps)?, opts, baton_steps, MAX_TEAM_STEPS);
+    // D-01 수리 1단계: canonical 의 곁길 접기·인접 중복 제거가 미확정 배턴을 먼저
+    // 증발시키지 않도록 committed 보호 사본과 보호 집합을 함께 전달한다.
+    let protected: Vec<Checkpoint> = checkpoints
+        .iter()
+        .map(|cp| {
+            let mut c = cp.clone();
+            let is_baton = baton_steps.iter().any(|s| {
+                s.kind == c.kind
+                    && s.hash.eq_ignore_ascii_case(&c.hash)
+                    && s.gesture == significant(c.gesture)
+            });
+            if is_baton {
+                c.committed = true;
+            }
+            c
+        })
+        .collect();
+    let points = thin_team(
+        canonical(&protected, opts, true, baton_steps)?,
+        opts,
+        baton_steps,
+        MAX_TEAM_STEPS,
+    );
     let start = points.first().map_or(0, |p| p.at);
     Ok(points.into_iter().map(|p| (effective(start, p.at, opts.frozen_spans), p.step)).collect())
 }
@@ -465,86 +485,137 @@ pub fn reduce_course_points_v3(
 /// (Co-Promotion)시켜 인접 중복 0건과 배턴 생존 100%를 동시에 달성한다. 남은 예산만 일반
 /// 노드로 채운다. 가중치 튜플 `(is_baton, committed, is_ghost, is_screen, duration)`.
 fn thin_team(points: Vec<Point>, opts: &ReduceOptions<'_>, baton_steps: &[StepRef], cap: usize) -> Vec<Point> {
-    if points.len() <= cap {
-        return points;
+    if points.is_empty() || cap == 0 {
+        return Vec::new();
     }
-    let last = points.len() - 1;
-    let elapsed: Vec<i64> = points.iter().map(|p| effective(points[0].at, p.at, opts.frozen_spans)).collect();
+    if cap == 1 {
+        return vec![points[0].clone()];
+    }
+
+    // 인접 동일 스텝은 하나로 접되 최초 도착 시각과 committed 논리합을 보존한다.
+    let start_at = points[0].at;
+    let mut deduped: Vec<Point> = Vec::with_capacity(points.len());
+    for p in points {
+        if let Some(last) = deduped.last_mut() {
+            if last.step == p.step {
+                last.committed |= p.committed;
+                continue;
+            }
+        }
+        deduped.push(p);
+    }
+    deduped[0].at = start_at;
+    if deduped.len() <= cap {
+        return deduped;
+    }
+
+    let points = deduped;
+    let n = points.len();
+    let last = n - 1;
+    let elapsed: Vec<i64> = points
+        .iter()
+        .map(|p| effective(points[0].at, p.at, opts.frozen_spans))
+        .collect();
     let total = elapsed[last].max(1) as f64;
-    let flag = |on: bool| if on { 1.0 } else { 0.0 };
-    let weight = |i: usize| -> f64 {
-        let p = &points[i];
-        let share = (elapsed[i] - elapsed[i - 1]) as f64 / total;
-        100.0 * flag(baton_steps.contains(&p.step))
-            + 4.0 * flag(p.committed)
-            + 3.0 * flag(opts.ghost_steps.contains(&p.step))
-            + 2.0 * flag(matches!(p.step.kind, StepKind::Screen | StepKind::Page))
-            + (5.0 * share).min(1.5)
+    let priority = |idx: usize| {
+        let p = &points[idx];
+        let prev_t = if idx > 0 { elapsed[idx - 1] } else { elapsed[0] };
+        let next_t = if idx < last { elapsed[idx + 1] } else { elapsed[last] };
+        let span_frac = (next_t - prev_t).max(0) as f64 / total;
+        (
+            u8::from(baton_steps.contains(&p.step)),
+            u8::from(p.committed),
+            u8::from(opts.ghost_steps.contains(&p.step)),
+            u8::from(matches!(p.step.kind, StepKind::Screen | StepKind::Page)),
+            span_frac,
+            -(idx as isize),
+        )
     };
-    let mut keep = vec![false; points.len()];
+    // 우선순위가 높은 후보가 먼저 오도록 내림차순 정렬한다.
+    let candidate_cmp = |a: &usize, b: &usize| {
+        let ka = priority(*a);
+        let kb = priority(*b);
+        kb.0.cmp(&ka.0)
+            .then_with(|| kb.1.cmp(&ka.1))
+            .then_with(|| kb.2.cmp(&ka.2))
+            .then_with(|| kb.3.cmp(&ka.3))
+            .then_with(|| kb.4.total_cmp(&ka.4))
+            .then_with(|| kb.5.cmp(&ka.5))
+    };
+
+    let mut keep = vec![false; n];
     keep[0] = true;
     keep[last] = true;
-    // 1) 배턴 노드 강제 보존.
-    let baton_idx: Vec<usize> = (1..last).filter(|&i| baton_steps.contains(&points[i].step)).collect();
-    for &i in &baton_idx {
-        keep[i] = true;
-    }
-    // 2) 동반 승격: 배턴의 좌우 kept 이웃과 step 이 같으면 그 사이 최고 가중치 미선택
-    //    분리 노드를 승격해 인접 중복을 깬다. 수렴할 때까지 반복.
-    loop {
-        let mut changed = false;
-        for &i in &baton_idx {
-            if let Some(p) = (0..i).rev().find(|&j| keep[j]) {
-                if points[p].step == points[i].step {
-                    if let Some(sep) = (p + 1..i).filter(|&j| !keep[j]).max_by(|&a, &b| weight(a).total_cmp(&weight(b))) {
-                        keep[sep] = true;
-                        changed = true;
-                    }
-                }
+    let mut kept_count = 2usize;
+
+    // 왕복 코스는 시작·결승 사이에 이종 분리자가 반드시 필요하다.
+    if points[0].step == points[last].step {
+        let sep = (1..last)
+            .filter(|&m| points[m].step != points[0].step)
+            .min_by(candidate_cmp);
+        match sep {
+            None => return vec![points[0].clone()],
+            Some(sep) if cap < 3 => {
+                let mut finish = points[sep].clone();
+                finish.at = points[last].at;
+                return vec![points[0].clone(), finish];
             }
-            if let Some(n) = (i + 1..=last).find(|&j| keep[j]) {
-                if points[n].step == points[i].step {
-                    if let Some(sep) = (i + 1..n).filter(|&j| !keep[j]).max_by(|&a, &b| weight(a).total_cmp(&weight(b))) {
-                        keep[sep] = true;
-                        changed = true;
-                    }
-                }
+            Some(sep) => {
+                keep[sep] = true;
+                kept_count += 1;
             }
-        }
-        if !changed {
-            break;
         }
     }
-    // 3) 남은 예산을 일반(비배턴) 노드로 채운다.
-    let budget = cap.saturating_sub(2);
-    let mut kept = keep.iter().filter(|&&k| k).count().saturating_sub(2);
-    let mut ranked: Vec<(usize, f64)> = (1..last)
-        .filter(|&i| !baton_steps.contains(&points[i].step))
-        .map(|i| (i, weight(i)))
-        .collect();
-    ranked.sort_by(|a, b| b.1.total_cmp(&a.1).then(b.0.cmp(&a.0)));
-    loop {
-        let before = kept;
-        for &(i, _) in &ranked {
-            if kept >= budget {
-                break;
-            }
-            if keep[i] {
-                continue;
-            }
-            let prev = (0..i).rev().find(|&j| keep[j]).unwrap_or(0);
-            let next = (i + 1..=last).find(|&j| keep[j]).unwrap_or(last);
-            if points[prev].step == points[i].step || points[next].step == points[i].step {
-                continue;
-            }
-            keep[i] = true;
-            kept += 1;
+
+    let mut candidates: Vec<usize> = (1..last).filter(|&i| !keep[i]).collect();
+    candidates.sort_by(candidate_cmp);
+
+    for idx in candidates {
+        if keep[idx] || kept_count >= cap {
+            continue;
         }
-        if kept == before || kept >= budget {
-            break;
+        let mut left = idx - 1;
+        while !keep[left] {
+            left -= 1;
         }
+        let mut right = idx + 1;
+        while !keep[right] {
+            right += 1;
+        }
+        let step_i = &points[idx].step;
+        let left_same = step_i == &points[left].step;
+        let right_same = step_i == &points[right].step;
+
+        if !left_same && !right_same {
+            keep[idx] = true;
+            kept_count += 1;
+        } else if left_same && !right_same && kept_count + 2 <= cap {
+            let sep = ((left + 1)..idx)
+                .filter(|&m| !keep[m] && points[m].step != points[left].step)
+                .min_by(candidate_cmp);
+            if let Some(sep) = sep {
+                keep[sep] = true;
+                keep[idx] = true;
+                kept_count += 2;
+            }
+        } else if right_same && !left_same && kept_count + 2 <= cap {
+            let sep = ((idx + 1)..right)
+                .filter(|&m| !keep[m] && points[m].step != points[right].step)
+                .min_by(candidate_cmp);
+            if let Some(sep) = sep {
+                keep[idx] = true;
+                keep[sep] = true;
+                kept_count += 2;
+            }
+        }
+        // 양쪽이 모두 같은 스텝이면 분리자 2개가 필요하므로 예산 낭비를 피해 건너뛴다.
     }
-    points.into_iter().zip(keep).filter_map(|(p, k)| k.then_some(p)).collect()
+
+    points
+        .into_iter()
+        .enumerate()
+        .filter_map(|(i, p)| keep[i].then_some(p))
+        .collect()
 }
 
 /// 영역 · 요소를 고른 획의 제스처 ([`crate::classify_stroke`] 대신 쓴다). 스와이프 기준을 겨우 넘긴 짧은 획(시작에서 끝까지

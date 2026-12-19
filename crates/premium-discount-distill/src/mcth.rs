@@ -144,6 +144,74 @@ fn route_index(op: RouteOpKind) -> usize {
     }
 }
 
+/// Tier 2 팀 런타임의 2계층 대칭 GDN 스텝.
+///
+/// `HandoffBaton` + 캐리가 있으면 각 계층의 공유 16채널만 어파인 WY로 합성하고
+/// 사적 48채널은 현재 역할 상태를 보존한다. 그 외 연산은 대칭 비확장 GDN으로 진행한다.
+#[allow(clippy::too_many_arguments)]
+pub fn step_mcth_two_layer_symmetric(
+    state_l0: &mut [[f32; crate::team_distill::GDN_DK]; crate::team_distill::GDN_DV],
+    state_l1: &mut [[f32; crate::team_distill::GDN_DK]; crate::team_distill::GDN_DV],
+    op: RouteOpKind,
+    baton_carry: Option<&premium_discount_schema::team_wire::MetaTeamBatonCarry>,
+    k_l0: &[f32; crate::team_distill::GDN_DK],
+    v_l0: &[f32; crate::team_distill::GDN_DV],
+    alpha_l0: f32,
+    beta_l0: f32,
+    k_l1: &[f32; crate::team_distill::GDN_DK],
+    v_l1: &[f32; crate::team_distill::GDN_DV],
+    alpha_l1: f32,
+    beta_l1: f32,
+) {
+    use crate::team_distill::{compose_wy_baton_layer_q8, gdn_symmetric_step_inplace, GDN_DK, GDN_DV};
+    let to_f64 = |x: &[f32]| x.iter().map(|&v| v as f64).collect::<Vec<_>>();
+    let k0 = to_f64(k_l0);
+    let v0 = to_f64(v_l0);
+    let k1 = to_f64(k_l1);
+    let v1 = to_f64(v_l1);
+    let state0 = state_l0
+        .iter()
+        .map(|row| row.iter().map(|&x| x as f64).collect::<Vec<_>>())
+        .collect::<Vec<Vec<f64>>>();
+    let state1 = state_l1
+        .iter()
+        .map(|row| row.iter().map(|&x| x as f64).collect::<Vec<_>>())
+        .collect::<Vec<Vec<f64>>>();
+    if op == RouteOpKind::HandoffBaton {
+        if let Some(carry) = baton_carry {
+            let out0 = compose_wy_baton_layer_q8(
+                &state0,
+                carry,
+                0,
+                core::slice::from_ref(&k0),
+                core::slice::from_ref(&v0),
+                &[alpha_l0 as f64],
+                &[beta_l0 as f64],
+                16,
+            );
+            let out1 = compose_wy_baton_layer_q8(
+                &state1,
+                carry,
+                1,
+                core::slice::from_ref(&k1),
+                core::slice::from_ref(&v1),
+                &[alpha_l1 as f64],
+                &[beta_l1 as f64],
+                16,
+            );
+            for r in 0..GDN_DV {
+                for c in 0..GDN_DK {
+                    state_l0[r][c] = out0[r][c] as f32;
+                    state_l1[r][c] = out1[r][c] as f32;
+                }
+            }
+            return;
+        }
+    }
+    gdn_symmetric_step_inplace(state_l0, k_l0, v_l0, alpha_l0, beta_l0);
+    gdn_symmetric_step_inplace(state_l1, k_l1, v_l1, alpha_l1, beta_l1);
+}
+
 impl McthHead {
     pub fn synthetic_for_tests(seed: u64) -> Self {
         let mut s = seed.max(1);
@@ -550,6 +618,56 @@ mod tests {
         let head = McthHead::synthetic_for_tests(3);
         assert_eq!(head.parameter_count(), MCTH_PARAM_COUNT);
         assert_eq!(MCTH_PARAM_COUNT, 2_777_088);
+    }
+
+    #[test]
+    fn handoff_baton_step_uses_both_layers_and_preserves_private_channels() {
+        use crate::team_distill::{GDN_DK, GDN_DV};
+        use premium_discount_schema::team_wire::{MetaTeamBatonCarry, ZeroFp16Q8Block};
+        let mut state0 = [[0.25f32; GDN_DK]; GDN_DV];
+        let mut state1 = [[-0.5f32; GDN_DK]; GDN_DV];
+        let before0 = state0;
+        let before1 = state1;
+        let mut blocks = [ZeroFp16Q8Block::default(); 64];
+        for b in 0..32 {
+            blocks[b] = ZeroFp16Q8Block::quantize(&[0.1; 32]);
+            blocks[32 + b] = ZeroFp16Q8Block::quantize(&[-0.1; 32]);
+        }
+        let carry = MetaTeamBatonCarry {
+            source_cp_hash20: [0; 20],
+            target_cp_hash20: [0; 20],
+            epoch_scope_tag: [0; 8],
+            role_id: 1,
+            layer_count: 2,
+            shared_channels: 16,
+            flags: 0,
+            reserved: [0; 8],
+            blocks,
+        };
+        let k = [0.0f32; GDN_DK];
+        let v = [0.0f32; GDN_DV];
+        step_mcth_two_layer_symmetric(
+            &mut state0,
+            &mut state1,
+            RouteOpKind::HandoffBaton,
+            Some(&carry),
+            &k,
+            &v,
+            0.9,
+            0.5,
+            &k,
+            &v,
+            0.9,
+            0.5,
+        );
+        for r in 0..GDN_DV {
+            for c in 16..GDN_DK {
+                assert_eq!(state0[r][c], before0[r][c]);
+                assert_eq!(state1[r][c], before1[r][c]);
+            }
+        }
+        assert!((state0[0][0] - 0.09).abs() < 0.01);
+        assert!((state1[0][0] + 0.09).abs() < 0.01);
     }
 
     #[test]

@@ -57,9 +57,12 @@ pub use lapjv::{lapjv_exclusive_assign, lapjv_max, LapJvResult};
 pub use ledger::{Band, Ledger, Level};
 pub use ring_moments::RingMomentTracker;
 pub use team_ess::{
-    adaptive_team_quorum, eb_shrinkage, ising_saturated_ess, nnls_vote_weights, psd_project_corr,
-    BocpdRunLength, EpochCommittedTeamDrift, TeamDriftDecision, BOCPD_BASE_HALF_LIFE_DAYS,
-    BOCPD_CP_GAIN, BOCPD_MAX_RUN, BOCPD_MIN_HALF_LIFE_DAYS, EB_TAU0, ESS_WINS_MIN, ISING_LAMBDA,
+    adaptive_team_quorum, eb_shrinkage, ising_saturated_ess, ising_saturated_ess_and_weights,
+    nav_recipe_track_key, nnls_vote_weights, psd_project_corr,
+    tally_ess_debiased_team_choices, BocpdRunLength, EpochCommittedTeamDrift,
+    EpochPolarityBocpdTracker, MonotonePolarityCell, TeamChoiceBallot, TeamDriftDecision,
+    BOCPD_BASE_HALF_LIFE_DAYS, BOCPD_CP_GAIN, BOCPD_MAX_RUN, BOCPD_MIN_HALF_LIFE_DAYS, EB_TAU0,
+    ESS_WINS_MIN, ISING_LAMBDA,
 };
 pub use matrix::{
     bank_neutral_key_matrix, bank_neutral_key_matrix_spherical,

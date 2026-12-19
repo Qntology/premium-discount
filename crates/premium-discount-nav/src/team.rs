@@ -302,6 +302,45 @@ fn common_anchors(a: &[StepRef], b: &[StepRef]) -> Vec<(usize, usize)> {
     out
 }
 
+/// 팀 런 정규화 결과: 16노드 배턴 축약 + 속도 정규화 + 정준 DAG 해시 (CN3-81/82/84).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NormalizedTeamRunV3 {
+    pub course_hash: String,
+    pub steps: Vec<StepRef>,
+    pub canonical_splits_ms: Vec<u32>,
+}
+
+/// 팀 런의 실제 정규화 진입점. 단일 역할이면 기존 `course_hash` 로 환원된다.
+pub fn normalize_team_course_run_v3(
+    app_hash: &str,
+    checkpoints: &[crate::trial::Checkpoint],
+    opts: &crate::trial::ReduceOptions<'_>,
+    baton_steps: &[StepRef],
+    dag_legs: &[TeamLeg],
+    batons: &[BatonEdge],
+    user_pace_ratio: f64,
+) -> Result<NormalizedTeamRunV3, crate::trial::TrialError> {
+    let reduced = crate::trial::reduce_course_points_v3(checkpoints, opts, baton_steps)?;
+    let mut steps = Vec::with_capacity(reduced.len());
+    let mut canonical_splits_ms = Vec::with_capacity(reduced.len());
+    for (elapsed_ms, step) in reduced {
+        steps.push(step);
+        canonical_splits_ms.push(canonical_split_ms(elapsed_ms.max(0) as u32, user_pace_ratio));
+    }
+    let course_hash = if dag_legs.is_empty() {
+        crate::trial::course_hash(app_hash, &steps)
+            .ok_or(crate::trial::TrialError::TooShort)?
+    } else {
+        team_dag_hash(app_hash, dag_legs, batons)
+            .ok_or(crate::trial::TrialError::TooShort)?
+    };
+    Ok(NormalizedTeamRunV3 {
+        course_hash,
+        steps,
+        canonical_splits_ms,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -462,6 +501,88 @@ mod tests {
         let hub_count = out.iter().filter(|(_, s)| s.hash == hub.hash).count();
         assert!(hub_count >= 2, "배턴 복귀 허브 노드 생존 (hub_count={hub_count}, 전체 {})", out.len());
         assert!(out.len() <= 16);
+    }
+
+    /// D-01: 반복 허브 복귀 배턴에서도 16노드 상한과 인접 무중복을 동시에 지킨다.
+    #[test]
+    fn repeated_baton_hub_returns_never_exceed_sixteen_or_duplicate_adjacent() {
+        let hub = step(1);
+        let dock = step(2);
+        let goal = step(99);
+        let mut cps = vec![Checkpoint::new(0, StepKind::Region, hub.hash.clone(), None)];
+        cps[0].committed = true;
+        for i in 0..10u8 {
+            let mut b = Checkpoint::new(100 + i as i64 * 1_000, StepKind::Region, dock.hash.clone(), None);
+            b.committed = false;
+            cps.push(b);
+            let mut h = Checkpoint::new(500 + i as i64 * 1_000, StepKind::Region, hub.hash.clone(), None);
+            h.committed = true;
+            cps.push(h);
+        }
+        let mut g = Checkpoint::new(20_000, StepKind::Region, goal.hash.clone(), None);
+        g.committed = true;
+        cps.push(g);
+
+        let out = reduce_course_points_v3(&cps, &ReduceOptions::default(), &[dock]).unwrap();
+        assert!(out.len() <= 16, "len={}", out.len());
+        assert!(out.windows(2).all(|w| w[0].1 != w[1].1), "adjacent duplicate: {out:?}");
+        assert_eq!(out.first().unwrap().1, hub);
+        assert_eq!(out.last().unwrap().1, goal);
+    }
+
+    /// 통합 진입점: 배턴 축약·속도 정규화·DAG 해시가 한 번에 연결된다.
+    #[test]
+    fn normalize_team_course_run_v3_wires_reduce_pace_and_dag() {
+        let mut cps = Vec::new();
+        for i in 0..12u8 {
+            let mut cp = Checkpoint::new(i as i64 * 1_000, StepKind::Region, h(i + 1), None);
+            cp.committed = i != 5;
+            cps.push(cp);
+        }
+        let baton = step(6);
+        let legs = vec![TeamLeg { role_slot: 0, steps: vec![step(1), step(6), step(12)] }];
+        let out = normalize_team_course_run_v3(
+            &app(),
+            &cps,
+            &ReduceOptions::default(),
+            &[baton],
+            &legs,
+            &[],
+            2.0,
+        )
+        .unwrap();
+        assert!(out.steps.len() <= crate::MAX_TEAM_STEPS);
+        assert!(!out.course_hash.is_empty());
+        assert_eq!(out.steps.len(), out.canonical_splits_ms.len());
+        assert!(out.canonical_splits_ms.windows(2).all(|w| w[0] <= w[1]));
+    }
+
+    /// D-01 퍼징: 길이 2~50, 다중 배턴에서도 16 상한과 인접 무중복을 보장.
+    #[test]
+    fn reducer_v3_fuzz_preserves_cap_and_no_adjacent_duplicates() {
+        let mut seed = 0x51A7u64;
+        for len in 2..50usize {
+            let mut cps = Vec::with_capacity(len);
+            let mut batons = Vec::new();
+            for i in 0..len {
+                seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+                let step_id = ((seed >> 33) % 7 + 1) as u8;
+                let mut cp = Checkpoint::new(
+                    i as i64 * 500,
+                    StepKind::Region,
+                    h(step_id),
+                    None,
+                );
+                cp.committed = (seed >> 63) == 0;
+                if i > 0 && i + 1 < len && (seed >> 40) & 1 == 1 {
+                    batons.push(StepRef { kind: StepKind::Region, hash: h(step_id), gesture: None });
+                }
+                cps.push(cp);
+            }
+            let out = reduce_course_points_v3(&cps, &ReduceOptions::default(), &batons).unwrap();
+            assert!(out.len() <= 16, "len={} out={}", len, out.len());
+            assert!(out.windows(2).all(|w| w[0].1 != w[1].1), "len={len} out={out:?}");
+        }
     }
 
     fn public_course(steps: Vec<StepRef>, average: Vec<u32>) -> PublicCourse {

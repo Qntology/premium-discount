@@ -3,7 +3,7 @@
 //!
 //! Model-free, `wasm32-unknown-unknown` clean, no scenario literals.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
@@ -157,33 +157,110 @@ pub fn attribute_baton_shapley(z_baton: f64, z_upstream: f64, z_downstream: f64)
     }
 }
 
-/// 3역할 이상 연쇄 인계(Role 0 → Role 1 → … → Role N)의 역위상 배턴 샤플리 전파 (CN3-87, D-05).
-///
-/// `baton_defects[i]` 는 간선 `i → i+1` 의 인계 결함 지수, `observed_z[i]` 는 역할 i 의 관측 지연
-/// 지수다. 하류에서 상류 방향으로 각 간선에 [`attribute_baton_shapley`] 를 적용해, 상류 인계
-/// 결함으로 설명되는 하류 지연을 상류로 재귀속하고 하류 고유 잔차를 남긴다. 이로써 상류 Role 0
-/// 의 인계 불량과 하류 Role 2 의 독립 지연이 공존할 때 무고한 중간 Role 1 은 보호된다.
-///
-/// 반환은 `(역할별 귀속 z, fault_mask)`. `fault_mask` 비트 i 는 역할 i 가 상류 귀속
-/// (`≥ UPSTREAM_FAULT_Z`) 또는 고유 잔차(`≥ DOWNSTREAM_FAULT_Z`)로 결함 판정되면 선다.
-pub fn attribute_baton_chain(baton_defects: &[f64], observed_z: &[f64]) -> (Vec<f64>, u16) {
-    let n = observed_z.len();
-    let mut intrinsic = observed_z.to_vec();
-    let mut charged = vec![0.0f64; n];
-    for i in 0..n.saturating_sub(1) {
-        let defect = baton_defects.get(i).copied().unwrap_or(0.0);
-        let a = attribute_baton_shapley(defect, intrinsic[i], intrinsic[i + 1]);
-        charged[i] = charged[i].max(a.upstream_attrib_z);
-        intrinsic[i + 1] = a.downstream_intrinsic_z;
+/// 임의 순서로 전달된 배턴 DAG 간선 (CN3-87, D-05).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BatonAttributionEdge {
+    pub upstream_idx: usize,
+    pub downstream_idx: usize,
+    pub baton_defect_z: f64,
+}
+
+/// 배턴 인계 DAG를 결정론적 Kahn 위상 정렬한 뒤 **역위상(하류→상류)** 순서로
+/// 결함 지연을 비례 전파한다. 간선 배열 순서와 무관하게 동일한 결과를 낸다.
+pub fn attribute_baton_shapley_dag(
+    intrinsic_excess_ms: &[f64],
+    edges: &[BatonAttributionEdge],
+    step_sd_ms: f64,
+) -> (Vec<f64>, u64) {
+    let n = intrinsic_excess_ms.len();
+    if n == 0 {
+        return (Vec::new(), 0);
     }
-    let sh_z: Vec<f64> = (0..n).map(|i| charged[i].max(intrinsic[i])).collect();
-    let mut mask = 0u16;
-    for i in 0..n.min(16) {
-        if charged[i] >= UPSTREAM_FAULT_Z || intrinsic[i] >= DOWNSTREAM_FAULT_Z {
-            mask |= 1u16 << i;
+    let mut indegree = vec![0usize; n];
+    let mut adj_out: Vec<Vec<usize>> = vec![Vec::new(); n];
+    let mut defective_parents: Vec<Vec<(usize, f64)>> = vec![Vec::new(); n];
+    for e in edges {
+        if e.upstream_idx >= n || e.downstream_idx >= n || e.upstream_idx == e.downstream_idx {
+            continue;
+        }
+        adj_out[e.upstream_idx].push(e.downstream_idx);
+        indegree[e.downstream_idx] += 1;
+        if e.baton_defect_z >= BATON_DEFECT_GATE_Z {
+            defective_parents[e.downstream_idx].push((e.upstream_idx, e.baton_defect_z));
         }
     }
-    (sh_z, mask)
+    for list in &mut adj_out {
+        list.sort_unstable();
+        list.dedup();
+    }
+    for parents in &mut defective_parents {
+        parents.sort_by(|a, b| a.0.cmp(&b.0));
+        parents.dedup_by(|a, b| a.0 == b.0);
+    }
+    let mut ready: BTreeSet<usize> = (0..n).filter(|&i| indegree[i] == 0).collect();
+    let mut topo = Vec::with_capacity(n);
+    while let Some(&u) = ready.iter().next() {
+        ready.remove(&u);
+        topo.push(u);
+        for &v in &adj_out[u] {
+            indegree[v] -= 1;
+            if indegree[v] == 0 {
+                ready.insert(v);
+            }
+        }
+    }
+    if topo.len() < n {
+        for i in 0..n {
+            if !topo.contains(&i) {
+                topo.push(i);
+            }
+        }
+    }
+
+    let mut adjusted = intrinsic_excess_ms.to_vec();
+    for &v in topo.iter().rev() {
+        let parents = &defective_parents[v];
+        if parents.is_empty() || adjusted[v] <= 0.0 {
+            continue;
+        }
+        let weight_sum: f64 = parents.iter().map(|(_, z)| *z).sum();
+        if weight_sum <= 1e-12 {
+            continue;
+        }
+        let shifted = BATON_HOP_DECAY * adjusted[v];
+        for &(u, z) in parents {
+            adjusted[u] += shifted * (z / weight_sum);
+        }
+        adjusted[v] -= shifted;
+    }
+
+    let denom = step_sd_ms.max(1e-6);
+    let mut shapley_z = Vec::with_capacity(n);
+    let mut mask = 0u64;
+    for (i, &excess) in adjusted.iter().enumerate() {
+        let z = excess / denom;
+        shapley_z.push(z);
+        if i < 64 && z >= DOWNSTREAM_FAULT_Z {
+            mask |= 1u64 << i;
+        }
+    }
+    (shapley_z, mask)
+}
+
+/// 선형 체인 진입점: 내부적으로 역위상 DAG 엔진을 사용한다.
+pub fn attribute_baton_chain(baton_defects: &[f64], observed_z: &[f64]) -> (Vec<f64>, u16) {
+    let edges: Vec<BatonAttributionEdge> = baton_defects
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| i + 1 < observed_z.len())
+        .map(|(i, &z)| BatonAttributionEdge {
+            upstream_idx: i,
+            downstream_idx: i + 1,
+            baton_defect_z: z,
+        })
+        .collect();
+    let (z, mask) = attribute_baton_shapley_dag(observed_z, &edges, 1.0);
+    (z, mask as u16)
 }
 
 /// 대칭 공동 작업(`evaluate_crew` 2인 공동 운반)의 샤플리 대칭성 공리: 동일 시맨틱 지지 항을
@@ -335,6 +412,25 @@ mod tests {
         assert!(sh_z[1] < DOWNSTREAM_FAULT_Z, "중간 Role 1 잔차 {}/{}", sh_z[1], DOWNSTREAM_FAULT_Z);
         assert!(sh_z[0] >= UPSTREAM_FAULT_Z, "상류 Role 0 귀속");
         assert!(sh_z[2] >= DOWNSTREAM_FAULT_Z, "하류 Role 2 독립 과실");
+    }
+
+    /// D-05: 두 연쇄 인계가 모두 불량하면 하류 지연이 최상류로 역전파되어야 한다.
+    #[test]
+    fn baton_chain_reverse_topological_charges_root_not_middle() {
+        let defects = [2.4, 2.2];
+        let observed = [0.0, 0.25, 5.0];
+        let (z, mask) = attribute_baton_chain(&defects, &observed);
+        assert_eq!(mask, 0b001, "z={z:?}");
+        assert!(z[0] > 3.0 && z[1] < 2.0 && z[2] < 2.0, "z={z:?}");
+
+        let edges = [
+            BatonAttributionEdge { upstream_idx: 0, downstream_idx: 1, baton_defect_z: 2.4 },
+            BatonAttributionEdge { upstream_idx: 1, downstream_idx: 2, baton_defect_z: 2.2 },
+        ];
+        let (a, ma) = attribute_baton_shapley_dag(&observed, &edges, 1.0);
+        let (b, mb) = attribute_baton_shapley_dag(&observed, &[edges[1], edges[0]], 1.0);
+        assert_eq!(a, b);
+        assert_eq!(ma, mb);
     }
 
     /// CN3-87: 대칭 공동 운반은 1/|T| 균등 배분 (샤플리 대칭성).

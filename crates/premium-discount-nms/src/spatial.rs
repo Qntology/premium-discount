@@ -244,28 +244,7 @@ pub fn soft_checkpoint_bridge(
     if ghost_cps.is_empty() || live_regions.is_empty() {
         return vec![None; ghost_cps.len()];
     }
-    let mut raw = vec![vec![ABSENT; live_regions.len()]; ghost_cps.len()];
-    for (i, g) in ghost_cps.iter().enumerate() {
-        for (j, r) in live_regions.iter().enumerate() {
-            let lbl = match (&g.label_vec, &r.label_vec) {
-                (Some(a), Some(b)) if !a.is_empty() && a.len() == b.len() => Some(cosine(a, b).clamp(0.0, 1.0)),
-                _ => None,
-            };
-            let vis = match (&g.vision_vec, &r.vision_vec) {
-                (Some(a), Some(b)) if !a.is_empty() && a.len() == b.len() => Some(cosine(a, b).clamp(0.0, 1.0)),
-                _ => None,
-            };
-            let role_eq = if g.role_id == r.role_id { 1.0 } else { 0.0 };
-            let ord_sim = (1.0 - (g.ord_norm - r.ord_norm).abs()).clamp(0.0, 1.0);
-            let score = match (lbl, vis) {
-                (Some(l), Some(v)) => 0.50 * l + 0.25 * v + 0.15 * role_eq + 0.10 * ord_sim,
-                (Some(l), None) => 0.65 * l + 0.20 * role_eq + 0.15 * ord_sim,
-                (None, Some(v)) => 0.75 * v + 0.15 * role_eq + 0.10 * ord_sim,
-                (None, None) => continue,
-            };
-            raw[i][j] = score;
-        }
-    }
+    let raw = soft_checkpoint_raw_scores(ghost_cps, live_regions);
     if ghost_cps.len() == 1 || live_regions.len() == 1 {
         // 1행 또는 1열일 때는 이중 센터링이 0으로 퇴화하므로 원점수 + 마진 직접 1:1 배정.
         return exclusive_assign(&raw, min_raw, min_margin);
@@ -294,6 +273,66 @@ pub fn soft_checkpoint_bridge(
             (score >= min_raw && row_margin >= min_margin).then_some((j, score, row_margin))
         })
         .collect()
+}
+
+/// 소프트 브리지 원점수 행렬. 벡터가 없는 쌍은 `ABSENT` 로 둔다.
+fn soft_checkpoint_raw_scores(
+    ghost_cps: &[SoftCheckpointCandidate],
+    live_regions: &[SoftCheckpointCandidate],
+) -> Vec<Vec<f32>> {
+    use premium_discount_sds::matrix::ABSENT;
+    let mut raw = vec![vec![ABSENT; live_regions.len()]; ghost_cps.len()];
+    for (i, g) in ghost_cps.iter().enumerate() {
+        for (j, r) in live_regions.iter().enumerate() {
+            let lbl = match (&g.label_vec, &r.label_vec) {
+                (Some(a), Some(b)) if !a.is_empty() && a.len() == b.len() => Some(cosine(a, b).clamp(0.0, 1.0)),
+                _ => None,
+            };
+            let vis = match (&g.vision_vec, &r.vision_vec) {
+                (Some(a), Some(b)) if !a.is_empty() && a.len() == b.len() => Some(cosine(a, b).clamp(0.0, 1.0)),
+                _ => None,
+            };
+            let role_eq = if g.role_id == r.role_id { 1.0 } else { 0.0 };
+            let ord_sim = (1.0 - (g.ord_norm - r.ord_norm).abs()).clamp(0.0, 1.0);
+            let score = match (lbl, vis) {
+                (Some(l), Some(v)) => 0.50 * l + 0.25 * v + 0.15 * role_eq + 0.10 * ord_sim,
+                (Some(l), None) => 0.65 * l + 0.20 * role_eq + 0.15 * ord_sim,
+                (None, Some(v)) => 0.75 * v + 0.15 * role_eq + 0.10 * ord_sim,
+                (None, None) => continue,
+            };
+            raw[i][j] = score;
+        }
+    }
+    raw
+}
+
+/// 팀·프라이버시 검열 문맥에서는 영-사이클 더스트빈 브리지로 전환하는 실호출 래퍼 (CN3-02).
+pub fn soft_checkpoint_bridge_team_aware(
+    ghost_cps: &[SoftCheckpointCandidate],
+    live_regions: &[SoftCheckpointCandidate],
+    min_raw: f32,
+    min_margin: f32,
+    team_or_privacy_censored: bool,
+    censored: &[bool],
+) -> Vec<Option<(usize, f32, f32)>> {
+    if ghost_cps.is_empty() {
+        return Vec::new();
+    }
+    if live_regions.is_empty() {
+        return vec![None; ghost_cps.len()];
+    }
+    if !team_or_privacy_censored {
+        return soft_checkpoint_bridge(ghost_cps, live_regions, min_raw, min_margin);
+    }
+    let raw = soft_checkpoint_raw_scores(ghost_cps, live_regions);
+    let src_ord: Vec<f32> = ghost_cps.iter().map(|g| g.ord_norm).collect();
+    let dst_ord: Vec<f32> = live_regions.iter().map(|r| r.ord_norm).collect();
+    let cfg = DustbinBridgeConfig {
+        min_raw,
+        min_margin,
+        ..DustbinBridgeConfig::default()
+    };
+    dustbin_sinkhorn_pfgw_bridge(&raw, &src_ord, &dst_ord, censored, cfg)
 }
 
 /// 더스트빈 Sinkhorn-pFGW 브리지 설정 (CN3-02).
@@ -387,6 +426,9 @@ pub fn dustbin_sinkhorn_pfgw_bridge(
         return vec![None; m];
     }
     let n = raw[0].len();
+    if raw.iter().any(|row| row.len() != n) || src_ord.len() != m || dst_ord.len() != n {
+        return vec![None; m];
+    }
     let clean = |v: f32| if v.is_finite() && v > 0.0 { v as f64 } else { 0.0 };
     let s: Vec<Vec<f64>> = raw.iter().map(|row| row.iter().map(|&v| clean(v)).collect()).collect();
 
@@ -999,6 +1041,25 @@ mod tests {
         assert!(uncensored[1].is_none(), "무예고 삭제 고아도 격리");
         assert_eq!(uncensored[0].map(|x| x.0), Some(0));
         assert_eq!(uncensored[2].map(|x| x.0), Some(2));
+    }
+
+    /// CN3-02: 팀 인식 래퍼가 실제 더스트빈 경로로 전환되고 빈 라이브를 안전 격리한다.
+    #[test]
+    fn cn302_team_aware_wrapper_uses_dustbin_path() {
+        let mk = |v: [f32; 2], ord: f32| SoftCheckpointCandidate {
+            id: format!("{v:?}"),
+            label_vec: Some(v.to_vec()),
+            vision_vec: None,
+            role_id: 1,
+            ord_norm: ord,
+        };
+        let ghost = vec![mk([1.0, 0.0], 0.0), mk([0.0, 1.0], 1.0)];
+        let live = vec![mk([1.0, 0.0], 0.0), mk([0.0, 1.0], 1.0)];
+        let out = soft_checkpoint_bridge_team_aware(&ghost, &live, 0.78, 0.08, true, &[false, false]);
+        assert_eq!(out[0].map(|x| x.0), Some(0));
+        assert_eq!(out[1].map(|x| x.0), Some(1));
+        let empty = soft_checkpoint_bridge_team_aware(&ghost, &[], 0.78, 0.08, true, &[false, true]);
+        assert!(empty.iter().all(Option::is_none));
     }
 
     /// D-04: 전 화면 민감 마스킹으로 라이브 후보가 0개(N=0)여도 ln(0) NaN 없이 빈 매칭.
