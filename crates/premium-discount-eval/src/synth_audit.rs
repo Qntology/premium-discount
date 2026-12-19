@@ -280,11 +280,211 @@ pub fn audit_team_corpus(queries: &[TeamSynthQuery<'_>], cfg: &TeamAuditCfg) -> 
     }
 }
 
-/// 셔플 불변 코퍼스 지문: 쿼리 id 를 정렬해 결합한다. 순서를 섞어도 지문이 같다 (CN3-08).
+const SHA256_K: [u32; 64] = [
+    0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+    0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+    0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+    0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+    0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+    0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+    0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+    0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+];
+
+/// 외부 크레이트 없는 FIPS 180-4 SHA-256 (wasm32 클린).
+pub fn sha256_hex(data: &[u8]) -> String {
+    let mut h: [u32; 8] = [
+        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
+        0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
+    ];
+    let bit_len = (data.len() as u64).wrapping_mul(8);
+    let mut msg = Vec::with_capacity(data.len() + 72);
+    msg.extend_from_slice(data);
+    msg.push(0x80);
+    while msg.len() % 64 != 56 {
+        msg.push(0);
+    }
+    msg.extend_from_slice(&bit_len.to_be_bytes());
+    for chunk in msg.chunks_exact(64) {
+        let mut w = [0u32; 64];
+        for i in 0..16 {
+            let o = i * 4;
+            w[i] = u32::from_be_bytes([chunk[o], chunk[o + 1], chunk[o + 2], chunk[o + 3]]);
+        }
+        for i in 16..64 {
+            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
+            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
+            w[i] = w[i - 16]
+                .wrapping_add(s0)
+                .wrapping_add(w[i - 7])
+                .wrapping_add(s1);
+        }
+        let (mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut hh) =
+            (h[0], h[1], h[2], h[3], h[4], h[5], h[6], h[7]);
+        for i in 0..64 {
+            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+            let ch = (e & f) ^ (!e & g);
+            let t1 = hh
+                .wrapping_add(s1)
+                .wrapping_add(ch)
+                .wrapping_add(SHA256_K[i])
+                .wrapping_add(w[i]);
+            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+            let maj = (a & b) ^ (a & c) ^ (b & c);
+            let t2 = s0.wrapping_add(maj);
+            hh = g;
+            g = f;
+            f = e;
+            e = d.wrapping_add(t1);
+            d = c;
+            c = b;
+            b = a;
+            a = t1.wrapping_add(t2);
+        }
+        for (dst, add) in h.iter_mut().zip([a, b, c, d, e, f, g, hh]) {
+            *dst = dst.wrapping_add(add);
+        }
+    }
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(64);
+    for word in h {
+        for byte in word.to_be_bytes() {
+            out.push(HEX[(byte >> 4) as usize] as char);
+            out.push(HEX[(byte & 0x0f) as usize] as char);
+        }
+    }
+    out
+}
+
+/// 셔플 불변 SHA-256 코퍼스 지문. ID뿐 아니라 역할·계보·보조 모드까지 포함한다 (CN3-08).
 pub fn team_corpus_fingerprint(queries: &[TeamSynthQuery<'_>]) -> String {
-    let mut ids: Vec<&str> = queries.iter().map(|q| q.id).collect();
-    ids.sort_unstable();
-    ids.join("|")
+    let mut rows: Vec<String> = queries
+        .iter()
+        .map(|q| {
+            format!(
+                "{}|role={}|lineage={}|account={}|mode={}",
+                q.id,
+                q.role_slot,
+                q.lineage_id,
+                q.account,
+                if q.assisted { "assisted" } else { "unassisted" }
+            )
+        })
+        .collect();
+    rows.sort_unstable();
+    sha256_hex(rows.join("\n").as_bytes())
+}
+
+/// 학습 코퍼스 한 행의 원문·정답 (CN3-08 힌트 유출 감사).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TeamSynthSample {
+    pub query_id: String,
+    pub role_id: u8,
+    pub lineage_id: String,
+    pub reflex_assisted: bool,
+    pub prompt_text: String,
+    pub gold_answer_token: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TeamCorpusAuditReport {
+    pub ok: bool,
+    pub sha256_fingerprint: String,
+    pub role_monopoly_rejected: bool,
+    pub lineage_duplication_rejected: bool,
+    pub mode_mixing_rejected: bool,
+    pub hint_or_pii_leak_count: usize,
+}
+
+fn contains_hint_or_pii_leak(prompt: &str, gold_answer_token: &str) -> bool {
+    let p = prompt.to_ascii_lowercase();
+    let gold = gold_answer_token.trim().to_ascii_lowercase();
+    if gold.len() >= 3 && p.contains(&gold) {
+        return true;
+    }
+    if let Some(pos) = p.find("0x") {
+        let tail = &p[pos + 2..];
+        if tail.chars().take_while(|c| c.is_ascii_hexdigit()).count() >= 8 {
+            return true;
+        }
+    }
+    if p.contains('@') && (p.contains(".com") || p.contains(".kr") || p.contains(".org")) {
+        return true;
+    }
+    let mut digit_run = 0usize;
+    for c in p.chars() {
+        if c.is_ascii_digit() {
+            digit_run += 1;
+            if digit_run >= 9 {
+                return true;
+            }
+        } else {
+            digit_run = 0;
+        }
+    }
+    false
+}
+
+pub fn team_corpus_fingerprint_full(samples: &[TeamSynthSample]) -> String {
+    let mut rows: Vec<String> = samples
+        .iter()
+        .map(|s| {
+            format!(
+                "{}|role={}|lineage={}|mode={}|p={}|g={}",
+                s.query_id,
+                s.role_id,
+                s.lineage_id,
+                if s.reflex_assisted { "assisted" } else { "unassisted" },
+                sha256_hex(s.prompt_text.as_bytes()),
+                sha256_hex(s.gold_answer_token.as_bytes())
+            )
+        })
+        .collect();
+    rows.sort_unstable();
+    sha256_hex(rows.join("\n").as_bytes())
+}
+
+/// 역할 독점·계보 복제·모드 혼입·정답/PII 유출을 한 번에 감사한다 (CN3-08).
+pub fn audit_team_corpus_full(
+    samples: &[TeamSynthSample],
+    expected_reflex_assisted: bool,
+    max_single_role_share: f64,
+) -> TeamCorpusAuditReport {
+    let fingerprint = team_corpus_fingerprint_full(samples);
+    if samples.is_empty() {
+        return TeamCorpusAuditReport {
+            ok: false,
+            sha256_fingerprint: fingerprint,
+            role_monopoly_rejected: true,
+            lineage_duplication_rejected: false,
+            mode_mixing_rejected: false,
+            hint_or_pii_leak_count: 0,
+        };
+    }
+    let mut role_counts: BTreeMap<u8, usize> = BTreeMap::new();
+    let mut lineage_counts: BTreeMap<&str, usize> = BTreeMap::new();
+    let mut mode_mixing = false;
+    let mut leaks = 0usize;
+    for s in samples {
+        *role_counts.entry(s.role_id).or_insert(0) += 1;
+        *lineage_counts.entry(s.lineage_id.as_str()).or_insert(0) += 1;
+        mode_mixing |= s.reflex_assisted != expected_reflex_assisted;
+        if contains_hint_or_pii_leak(&s.prompt_text, &s.gold_answer_token) {
+            leaks += 1;
+        }
+    }
+    let max_role = role_counts.values().copied().max().unwrap_or(0) as f64;
+    let role_monopoly = max_role / samples.len() as f64 > max_single_role_share.clamp(0.35, 0.85);
+    let lineage_dup = lineage_counts.values().any(|&n| n > 1);
+    let ok = !role_monopoly && !lineage_dup && !mode_mixing && leaks == 0;
+    TeamCorpusAuditReport {
+        ok,
+        sha256_fingerprint: fingerprint,
+        role_monopoly_rejected: role_monopoly,
+        lineage_duplication_rejected: lineage_dup,
+        mode_mixing_rejected: mode_mixing,
+        hint_or_pii_leak_count: leaks,
+    }
 }
 
 #[cfg(test)]
@@ -379,5 +579,48 @@ mod tests {
         shuffled.reverse();
         assert_eq!(team_corpus_fingerprint(&clean), team_corpus_fingerprint(&shuffled));
         assert_eq!(audit_team_corpus(&clean, &cfg), audit_team_corpus(&shuffled, &cfg));
+    }
+
+    /// CN3-08: SHA-256 지문은 64자이며 역할/모드 변조와 힌트·PII 유출을 감지한다.
+    #[test]
+    fn cn308_sha256_fingerprint_is_64_hex_shuffle_invariant_and_catches_hint_leak() {
+        assert_eq!(
+            sha256_hex(b"abc"),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+        let base = [
+            TeamSynthSample {
+                query_id: "q1".into(),
+                role_id: 0,
+                lineage_id: "L1".into(),
+                reflex_assisted: false,
+                prompt_text: "summarize the order".into(),
+                gold_answer_token: "SECRET-42".into(),
+            },
+            TeamSynthSample {
+                query_id: "q2".into(),
+                role_id: 1,
+                lineage_id: "L2".into(),
+                reflex_assisted: false,
+                prompt_text: "list the invoice".into(),
+                gold_answer_token: "OTHER-7".into(),
+            },
+        ];
+        let fp = team_corpus_fingerprint_full(&base);
+        assert_eq!(fp.len(), 64);
+        assert!(fp.chars().all(|c| c.is_ascii_hexdigit()));
+        let mut rev = base.clone();
+        rev.reverse();
+        assert_eq!(fp, team_corpus_fingerprint_full(&rev));
+
+        let mut role_tampered = base.clone();
+        role_tampered[0].role_id = 2;
+        assert_ne!(fp, team_corpus_fingerprint_full(&role_tampered));
+
+        let mut leaky = base;
+        leaky[0].prompt_text = "the answer is SECRET-42".into();
+        let report = audit_team_corpus_full(&leaky, false, 0.8);
+        assert!(!report.ok);
+        assert_eq!(report.hint_or_pii_leak_count, 1);
     }
 }

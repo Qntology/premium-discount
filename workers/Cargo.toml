@@ -44,6 +44,7 @@ premium-discount-nav = { path = "../crates/premium-discount-nav" }
 premium-discount-relay = { path = "../crates/premium-discount-relay" }
 premium-discount-schema = { path = "../crates/premium-discount-schema" }
 premium-discount-nms = { path = "../crates/premium-discount-nms" }
+premium-discount-sds = { path = "../crates/premium-discount-sds" }
 premium-discount-worker-common = { path = "common" }
 
 [profile.release]

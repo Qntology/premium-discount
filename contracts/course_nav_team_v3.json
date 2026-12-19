@@ -1,0 +1,167 @@
+{
+  "contract": "course_nav_team_v3",
+  "scenario": "team_distill_v3",
+  "title": "그룹·팀 코스·체크포인트 합성 증류 통합 계약 (16 cases, 메타코스 CN3-01..20 무충돌)",
+  "params": {
+    "max_steps_solo": 10,
+    "max_team_steps": 16,
+    "protected_accessible_traits_hex": "0x0003",
+    "cohort_spherical_dp_k_min": 5,
+    "cohort_spherical_dp_sigma": 0.044,
+    "org_export_min_active_cohort": 3,
+    "mcth_manifest_param_count": 2777088,
+    "wire_bytes": {
+      "q8_block": 36,
+      "skellam_secagg_packet": 124,
+      "stratified_team_descriptor": 944,
+      "meta_team_baton_carry": 2368,
+      "orthogonal_role_adapter_bank": 34816
+    }
+  },
+  "cases": [
+    {
+      "id": "CN3-TEAM-01",
+      "doc_alias": "CN3-01",
+      "axis": "multimodal_role_medoid_cohort_dp",
+      "repo": "premium-discount",
+      "crate": "premium-discount-team",
+      "path": "crates/premium-discount-team/src/team_dp.rs",
+      "test": "cohort_dp_suppresses_below_kmin_and_preserves_utility"
+    },
+    {
+      "id": "CN3-TEAM-02",
+      "doc_alias": "CN3-02",
+      "axis": "zero_cycle_dustbin_sinkhorn_pfgw_bridge_wiring",
+      "repo": "premium-discount",
+      "crate": "premium-discount-nms",
+      "path": "crates/premium-discount-nms/src/spatial.rs",
+      "test": "cn302_team_aware_wrapper_uses_dustbin_path"
+    },
+    {
+      "id": "CN3-TEAM-03",
+      "doc_alias": "CN3-03",
+      "axis": "jacobi_psd_nnls_ising_ess_and_choice_book",
+      "repo": "premium-discount",
+      "crate": "premium-discount-sds",
+      "path": "crates/premium-discount-sds/src/team_ess.rs",
+      "test": "correlated_macro_choice_block_cannot_outvote_independent_seniors"
+    },
+    {
+      "id": "CN3-TEAM-04",
+      "doc_alias": "CN3-04",
+      "axis": "loo_eb_shrinkage_reanchor_and_assisted_isolation",
+      "repo": "premium-discount",
+      "crate": "premium-discount-sds",
+      "path": "crates/premium-discount-sds/src/team_ess.rs",
+      "test": "eb_shrinkage_keeps_scope_alive_at_loo_cliff"
+    },
+    {
+      "id": "CN3-TEAM-05",
+      "doc_alias": "CN3-05",
+      "axis": "symmetric_gdn_conscience_wta_ptd_soft_dtw",
+      "repo": "premium-discount",
+      "crate": "premium-discount-distill",
+      "path": "tools/distill/distill_team_mcth.py",
+      "test": "symmetric_gdn_contracts_over_no_write_horizon"
+    },
+    {
+      "id": "CN3-TEAM-06",
+      "doc_alias": "CN3-06",
+      "axis": "ct_merging_34kib_role_adapter_koopman_ipo",
+      "repo": "premium-discount",
+      "crate": "premium-discount-distill",
+      "path": "crates/premium-discount-distill/src/team_distill.rs",
+      "test": "koopman_guard_bounds_burst_spectral_radius"
+    },
+    {
+      "id": "CN3-TEAM-07",
+      "doc_alias": "CN3-07",
+      "axis": "team_reflex_promotion_and_revocation_wiring",
+      "repo": "raon-zena",
+      "crate": "zena-core",
+      "path": "crates/zena-core/src/coach.rs",
+      "test": "coach_compiler_enforces_team_gate_and_revocation"
+    },
+    {
+      "id": "CN3-TEAM-08",
+      "doc_alias": "CN3-08",
+      "axis": "sha256_team_corpus_and_leak_audit",
+      "repo": "premium-discount",
+      "crate": "premium-discount-eval",
+      "path": "crates/premium-discount-eval/src/synth_audit.rs",
+      "test": "cn308_sha256_fingerprint_is_64_hex_shuffle_invariant_and_catches_hint_leak"
+    },
+    {
+      "id": "CN3-81",
+      "doc_alias": "CN3-81",
+      "axis": "mazurkiewicz_baton_dag_hash",
+      "repo": "premium-discount",
+      "crate": "premium-discount-nav",
+      "path": "crates/premium-discount-nav/src/team.rs",
+      "test": "seventy_interleavings_converge_to_one_hash"
+    },
+    {
+      "id": "CN3-82",
+      "doc_alias": "CN3-82",
+      "axis": "atomic_16step_baton_reducer_and_critical_path",
+      "repo": "premium-discount",
+      "crate": "premium-discount-nav",
+      "path": "crates/premium-discount-nav/src/team.rs",
+      "test": "repeated_baton_hub_returns_never_exceed_sixteen_or_duplicate_adjacent"
+    },
+    {
+      "id": "CN3-83",
+      "doc_alias": "CN3-83",
+      "axis": "adaptive_quorum_power_user_cap",
+      "repo": "premium-discount",
+      "crate": "premium-discount-sds",
+      "path": "crates/premium-discount-sds/src/team_ess.rs",
+      "test": "single_power_user_cannot_reach_quorum"
+    },
+    {
+      "id": "CN3-84",
+      "doc_alias": "CN3-84",
+      "axis": "pace_scale_and_quota_d_0x0003_ghost_lane",
+      "repo": "premium-discount",
+      "crate": "premium-discount-nav",
+      "path": "crates/premium-discount-nav/src/team.rs",
+      "test": "pace_normalization_rejects_sighted_detour_and_promotes_screenreader_shortcut"
+    },
+    {
+      "id": "CN3-85",
+      "doc_alias": "CN3-85",
+      "axis": "monotone_3state_polarity_lock_and_bocpd",
+      "repo": "premium-discount",
+      "crate": "premium-discount-sds",
+      "path": "crates/premium-discount-sds/src/team_ess.rs",
+      "test": "repeated_negative_and_same_sign_new_events_are_rejected"
+    },
+    {
+      "id": "CN3-86",
+      "doc_alias": "CN3-86",
+      "axis": "vmf_944b_and_two_layer_wy_baton_2368b",
+      "repo": "premium-discount",
+      "crate": "premium-discount-distill",
+      "path": "crates/premium-discount-distill/src/team_distill.rs",
+      "test": "d02_two_layer_wy_baton_matches_reference_and_isolates_private"
+    },
+    {
+      "id": "CN3-87",
+      "doc_alias": "CN3-87",
+      "axis": "reverse_topological_multihop_baton_shapley",
+      "repo": "premium-discount",
+      "crate": "premium-discount-eval",
+      "path": "crates/premium-discount-eval/src/trajectory.rs",
+      "test": "baton_chain_reverse_topological_charges_root_not_middle"
+    },
+    {
+      "id": "CN3-88",
+      "doc_alias": "CN3-88",
+      "axis": "skellam_124b_brewer_nash_and_full_2368b_volatile_zeroize",
+      "repo": "premium-discount",
+      "crate": "premium-discount-schema",
+      "path": "crates/premium-discount-schema/src/team_wire.rs",
+      "test": "baton_carry_zeroize_wipes_header_and_all_blocks"
+    }
+  ]
+}

@@ -116,9 +116,9 @@ pub use trial::{
     SPLIT_UNIT_MS, TIER_MIN_DECIDED, TRAIT_LOW_DENSITY_CALM, TRAIT_NO_FINE_GESTURE, TRAIT_ONE_HAND_SAFE, TRAIT_TACTILE_PROBED, TRAIT_TREE_ACCESSIBLE, TRIAL_SCHEMA,
 };
 pub use team::{
-    canonical_split_ms, legs_from_events, shortcut_wins_team_v3, team_dag_hash,
-    team_dag_hash_from_events, BatonEdge, TeamEvent, TeamLeg, TeamSubtrack, BATON_DEFECT_GATE_Z,
-    TEAM_MIN_SHORTCUT_MARGIN, TEAM_MIN_SHORTCUT_SAVED_MS,
+    canonical_split_ms, legs_from_events, normalize_team_course_run_v3, shortcut_wins_team_v3,
+    team_dag_hash, team_dag_hash_from_events, BatonEdge, NormalizedTeamRunV3, TeamEvent, TeamLeg,
+    TeamSubtrack, BATON_DEFECT_GATE_Z, TEAM_MIN_SHORTCUT_MARGIN, TEAM_MIN_SHORTCUT_SAVED_MS,
 };
 
 #[cfg(test)]

@@ -21,6 +21,7 @@ premium-discount-nav.workspace = true
 premium-discount-relay.workspace = true
 premium-discount-schema.workspace = true
 premium-discount-nms.workspace = true
+premium-discount-sds.workspace = true
 indexmap.workspace = true
 serde = { version = "1", features = ["derive"] }
 url.workspace = true

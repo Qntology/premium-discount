@@ -6,7 +6,15 @@
 use std::path::{Path, PathBuf};
 
 use premium_discount_distill::mcdh::{McdhHead, McdhInput, McdhOutput, MCDH_PARAM_COUNT};
-use premium_discount_distill::mcth::{McthHead, McthInput, McthOutput, MCTH_PARAM_COUNT};
+use premium_discount_distill::mcth::{
+    step_mcth_two_layer_symmetric, McthHead, McthInput, McthOutput, MCTH_PARAM_COUNT,
+};
+use premium_discount_distill::team_distill::{
+    OrthogonalRoleAdapterBank34K, GDN_DK, GDN_DV,
+};
+use premium_discount_schema::team_wire::{
+    volatile_zeroize_slice, MetaTeamBatonCarry, StratifiedTeamDescriptor,
+};
 use premium_discount_schema::{
     EpochScopeToken, MetaBridgeEdge, MetaCheckpointDescriptor, MetaContextCarry, MetaCourseChain,
     MetaDomainKind, RouteOpKind,
@@ -87,6 +95,120 @@ pub fn verify_meta_head_manifest(dir: &Path) -> Result<MetaHeadManifest, AppErro
     Ok(manifest)
 }
 
+pub const L0_STRATIFIED_BRIDGE_GATE_COS: f32 = 0.80;
+
+/// Tier 2 팀 추론 컨텍스트: 2계층 GDN 상태, 대기 배턴, 34 KiB 역할 어댑터.
+#[derive(Debug, Clone)]
+pub struct TeamMetaRuntimeContext {
+    pub state_l0: [[f32; GDN_DK]; GDN_DV],
+    pub state_l1: [[f32; GDN_DK]; GDN_DV],
+    pub pending_baton: Option<MetaTeamBatonCarry>,
+    pub role_adapters: OrthogonalRoleAdapterBank34K,
+    pub active_role_id: u8,
+    pub caller_trait_mask: u16,
+    pub privacy_locked: bool,
+}
+
+impl Default for TeamMetaRuntimeContext {
+    fn default() -> Self {
+        Self {
+            state_l0: [[0.0; GDN_DK]; GDN_DV],
+            state_l1: [[0.0; GDN_DK]; GDN_DV],
+            pending_baton: None,
+            role_adapters: OrthogonalRoleAdapterBank34K::default(),
+            active_role_id: 0,
+            caller_trait_mask: 0,
+            privacy_locked: false,
+        }
+    }
+}
+
+impl TeamMetaRuntimeContext {
+    pub fn stage_incoming_baton(&mut self, mut carry: MetaTeamBatonCarry) -> bool {
+        if self.privacy_locked {
+            carry.volatile_zeroize();
+            return false;
+        }
+        self.pending_baton = Some(carry);
+        true
+    }
+
+    pub fn on_dual_plane_privacy_interrupt(&mut self, locked: bool) {
+        self.privacy_locked = locked;
+        if !locked {
+            return;
+        }
+        if let Some(ref mut carry) = self.pending_baton {
+            carry.volatile_zeroize();
+        }
+        self.pending_baton = None;
+        for row in &mut self.state_l0 {
+            volatile_zeroize_slice(row);
+        }
+        for row in &mut self.state_l1 {
+            volatile_zeroize_slice(row);
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn step_team_inference(
+        &mut self,
+        op: RouteOpKind,
+        descriptor: &StratifiedTeamDescriptor,
+        z256_obs: &[f32; 256],
+        backbone_in384: &[f32; 384],
+        k_l0: &[f32; GDN_DK],
+        v_l0: &[f32; GDN_DV],
+        alpha_l0: f32,
+        beta_l0: f32,
+        k_l1: &[f32; GDN_DK],
+        v_l1: &[f32; GDN_DV],
+        alpha_l1: f32,
+        beta_l1: f32,
+    ) -> Option<([f32; 384], [f32; 256], usize)> {
+        if self.privacy_locked {
+            self.on_dual_plane_privacy_interrupt(true);
+            return None;
+        }
+        let (matched_slot, _) =
+            descriptor.evaluate_stratified_gate(z256_obs, self.caller_trait_mask, L0_STRATIFIED_BRIDGE_GATE_COS)?;
+        let mut baton = if op == RouteOpKind::HandoffBaton {
+            self.pending_baton.take()
+        } else {
+            None
+        };
+        if let Some(ref carry) = baton {
+            self.active_role_id = carry.role_id;
+        }
+        step_mcth_two_layer_symmetric(
+            &mut self.state_l0,
+            &mut self.state_l1,
+            op,
+            baton.as_ref(),
+            k_l0,
+            v_l0,
+            alpha_l0,
+            beta_l0,
+            k_l1,
+            v_l1,
+            alpha_l1,
+            beta_l1,
+        );
+        if let Some(ref mut carry) = baton {
+            carry.volatile_zeroize();
+        }
+        let mut h_out = *backbone_in384;
+        let mut z_bridge = *z256_obs;
+        self.role_adapters.apply_role_delta(
+            self.active_role_id as usize,
+            backbone_in384,
+            &mut h_out,
+            &mut z_bridge,
+        );
+        Some((h_out, z_bridge, matched_slot))
+    }
+}
+
 #[derive(Debug)]
 pub struct MetaRuntime {
     pub mcdh: McdhHead,
@@ -94,6 +216,7 @@ pub struct MetaRuntime {
     pub gate: L0BridgeGate,
     pub chain: MetaCourseChain,
     pub chain_path: PathBuf,
+    pub team: TeamMetaRuntimeContext,
 }
 
 impl MetaRuntime {
@@ -110,6 +233,7 @@ impl MetaRuntime {
             gate: L0BridgeGate::default(),
             chain,
             chain_path,
+            team: TeamMetaRuntimeContext::default(),
         }
     }
 
@@ -150,6 +274,29 @@ impl MetaRuntime {
 
     pub fn predict_next(&self, input: &McthInput) -> McthOutput {
         self.mcth.forward(input)
+    }
+
+    /// 팀 메타-코스 추론 경로: 944 B vMF 게이트 → 2계층 대칭 GDN/WY 배턴 → 역할 어댑터.
+    #[allow(clippy::too_many_arguments)]
+    pub fn predict_team_step(
+        &mut self,
+        op: RouteOpKind,
+        descriptor: &StratifiedTeamDescriptor,
+        z256_obs: &[f32; 256],
+        backbone_in384: &[f32; 384],
+        k_l0: &[f32; GDN_DK],
+        v_l0: &[f32; GDN_DV],
+        alpha_l0: f32,
+        beta_l0: f32,
+        k_l1: &[f32; GDN_DK],
+        v_l1: &[f32; GDN_DV],
+        alpha_l1: f32,
+        beta_l1: f32,
+    ) -> Option<([f32; 384], [f32; 256], usize)> {
+        self.team.step_team_inference(
+            op, descriptor, z256_obs, backbone_in384, k_l0, v_l0, alpha_l0, beta_l0, k_l1, v_l1,
+            alpha_l1, beta_l1,
+        )
     }
 
     pub fn record_transition(
@@ -254,6 +401,55 @@ mod tests {
         .unwrap();
         assert!(verify_meta_head_manifest(&dir).is_err());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn team_runtime_gates_infers_and_zeroizes_on_dualplane_lock() {
+        use premium_discount_distill::team_distill::StratifiedVmfRoleBank;
+        use premium_discount_schema::team_wire::{MetaTeamBatonCarry, ZeroFp16Q8Block};
+        let mut bank = StratifiedVmfRoleBank::<3>::new();
+        let mut z64 = [0.0f64; 256];
+        z64[0] = 1.0;
+        bank.observe(&z64, 0, 0.86);
+        let descriptor = bank.export_wire_descriptor([1; 20], [2; 8], 5);
+        let mut z = [0.0f32; 256];
+        z[0] = 1.0;
+        let mut ctx = TeamMetaRuntimeContext::default();
+        ctx.state_l0[0][0] = 1.0;
+        ctx.state_l1[0][0] = 1.0;
+        let carry = MetaTeamBatonCarry {
+            source_cp_hash20: [0; 20],
+            target_cp_hash20: [0; 20],
+            epoch_scope_tag: [0; 8],
+            role_id: 1,
+            layer_count: 2,
+            shared_channels: 16,
+            flags: 0,
+            reserved: [0; 8],
+            blocks: [ZeroFp16Q8Block::default(); 64],
+        };
+        assert!(ctx.stage_incoming_baton(carry));
+        let k = [0.0f32; GDN_DK];
+        let v = [0.0f32; GDN_DV];
+        let out = ctx.step_team_inference(
+            RouteOpKind::ConsultToExecute,
+            &descriptor,
+            &z,
+            &[0.0; 384],
+            &k,
+            &v,
+            0.9,
+            0.5,
+            &k,
+            &v,
+            0.9,
+            0.5,
+        );
+        assert!(out.is_some());
+        ctx.on_dual_plane_privacy_interrupt(true);
+        assert!(ctx.pending_baton.is_none());
+        assert!(ctx.state_l0.iter().flatten().all(|&x| x == 0.0));
+        assert!(ctx.state_l1.iter().flatten().all(|&x| x == 0.0));
     }
 
     #[test]

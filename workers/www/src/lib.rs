@@ -36,6 +36,7 @@ pub mod projection;
 pub mod ratelimit;
 pub mod render;
 pub mod session;
+pub mod team_distill;
 pub mod util;
 
 /// worker-build 의 진입 모듈이 부르는 `fetch` 내보내기 (worker-macros 0.8.7 의 `#[event(fetch)]` 와 같은 꼴,
