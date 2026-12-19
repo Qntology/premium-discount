@@ -47,6 +47,7 @@ pub mod scope;
 pub mod signal;
 pub mod stats;
 pub mod team_drift;
+pub mod team_ess;
 pub mod temporal;
 
 mod persist;
@@ -55,6 +56,11 @@ pub use csls::{compute_gallery_rt, csls_score, QbBankAffineStats, QbNormStats};
 pub use lapjv::{lapjv_exclusive_assign, lapjv_max, LapJvResult};
 pub use ledger::{Band, Ledger, Level};
 pub use ring_moments::RingMomentTracker;
+pub use team_ess::{
+    adaptive_team_quorum, eb_shrinkage, ising_saturated_ess, nnls_vote_weights, psd_project_corr,
+    BocpdRunLength, EpochCommittedTeamDrift, TeamDriftDecision, BOCPD_BASE_HALF_LIFE_DAYS,
+    BOCPD_CP_GAIN, BOCPD_MAX_RUN, BOCPD_MIN_HALF_LIFE_DAYS, EB_TAU0, ESS_WINS_MIN, ISING_LAMBDA,
+};
 pub use matrix::{
     bank_neutral_key_matrix, bank_neutral_key_matrix_spherical,
     bank_neutral_key_matrix_spherical_with_prejudice, bank_neutral_key_matrix_with_prejudice,

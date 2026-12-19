@@ -38,6 +38,7 @@ mod privacy;
 mod region;
 mod resume;
 mod speech;
+pub mod team;
 mod trial;
 
 pub use behavior::{
@@ -107,12 +108,17 @@ pub use resume::{
 pub use speech::{group_repeats, repeat_template, CoalesceOutcome, RepeatGroup, SpeechChunkMerger, SpeechCoalescer, SPEECH_COALESCE_WINDOW_MS};
 pub use trial::{
     checkpoint_id, cold_start_abstains, compute_interaction_traits, compute_interaction_traits_with_access, contextual_ghost_utility, course_chain, course_hash,
-    dead_end_mark_if_eligible, ghost_utility, ghost_utility_v3, is_course_superseded, reduce_course_points, route_marks, route_marks_v2, selection_gesture, shortcut_wins,
+    dead_end_mark_if_eligible, ghost_utility, ghost_utility_v3, is_course_superseded, reduce_course_points, reduce_course_points_v3, route_marks, route_marks_v2, selection_gesture, shortcut_wins,
     shortcut_wins_v2, tier, verify_accessible_trait_purity, AbandonContext, AccessibilityRoutePrefs, Added, Checkpoint, CheckpointTally, ChoiceOrigin, Collection, CourseEntry,
     DeadEndMark, ExploreCandidate, ForkChoice, ForkGhostPin, ForkGhostPinPolicy, ForkHints, GhostSyncState, Guide, LiveGuide, MarkOutcome, PersonalPaceProfile, PublicCourse,
     ReduceOptions, RouteEvalContext, Run, ShortcutKind, ShortcutWin, ShortcutWinV2, Step, StepKind, StepRef, TrialError, VerdictSummary, DEAD_END_MIN_FRICTION_Z, MAX_COURSES,
-    MAX_DETOUR_LOOP_MS, MAX_RUN_MS, MAX_STEPS, MIN_SHORTCUT_MARGIN, MIN_SHORTCUT_SAVED_MS, SCROLL_REWIND_MS, SELECTION_SWIPE_MIN_PX, SLRU_MAX_PINNED, SLRU_PROTECTED_MIN_RUNS,
+    MAX_DETOUR_LOOP_MS, MAX_RUN_MS, MAX_STEPS, MAX_TEAM_STEPS, MIN_SHORTCUT_MARGIN, MIN_SHORTCUT_SAVED_MS, SCROLL_REWIND_MS, SELECTION_SWIPE_MIN_PX, SLRU_MAX_PINNED, SLRU_PROTECTED_MIN_RUNS,
     SPLIT_UNIT_MS, TIER_MIN_DECIDED, TRAIT_LOW_DENSITY_CALM, TRAIT_NO_FINE_GESTURE, TRAIT_ONE_HAND_SAFE, TRAIT_TACTILE_PROBED, TRAIT_TREE_ACCESSIBLE, TRIAL_SCHEMA,
+};
+pub use team::{
+    canonical_split_ms, legs_from_events, shortcut_wins_team_v3, team_dag_hash,
+    team_dag_hash_from_events, BatonEdge, TeamEvent, TeamLeg, TeamSubtrack, BATON_DEFECT_GATE_Z,
+    TEAM_MIN_SHORTCUT_MARGIN, TEAM_MIN_SHORTCUT_SAVED_MS,
 };
 
 #[cfg(test)]

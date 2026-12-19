@@ -43,6 +43,8 @@ use crate::mark::{normalized, MarkError, MarkType, MarkVector};
 pub const TRIAL_SCHEMA: &str = "trial/1";
 /// 플로우(코스) 하나의 체크포인트 수 상한
 pub const MAX_STEPS: usize = 10;
+/// 다중 역할 배턴-DAG 팀 코스의 체크포인트 수 상한 (CN3-82). 단일 역할 런은 [`MAX_STEPS`] 를 그대로 쓴다
+pub const MAX_TEAM_STEPS: usize = 16;
 /// 앱 · 웹마다 콜렉션에 두는 코스 수 상한
 pub const MAX_COURSES: usize = 10;
 /// 구간 시간의 단위. 이 단위로 반올림해 기기 · 사람마다의 미세한 시간 차이를 지운다
@@ -288,7 +290,7 @@ struct Point {
 
 /// 시간순 · 해시를 확인하고, 되감은 스크롤을 합치고(Stage 2), 잇달아 같은 체크포인트를 처음 도착한 것 하나로 합치고, 곁길을
 /// 접는다(Stage 1). `finish` 면 마지막 체크포인트를 결승으로 본다: 결승이 시작으로 돌아온 왕복은 접지 않는다(접으면 런이 없어진다)
-fn canonical(checkpoints: &[Checkpoint], opts: &ReduceOptions<'_>, finish: bool) -> Result<Vec<Point>, TrialError> {
+fn canonical(checkpoints: &[Checkpoint], opts: &ReduceOptions<'_>, finish: bool, protected: &[StepRef]) -> Result<Vec<Point>, TrialError> {
     let mut points: Vec<Point> = Vec::with_capacity(checkpoints.len());
     let mut prev = i64::MIN;
     for c in checkpoints {
@@ -310,11 +312,12 @@ fn canonical(checkpoints: &[Checkpoint], opts: &ReduceOptions<'_>, finish: bool)
     let mut deduped: Vec<Point> = Vec::with_capacity(points.len());
     for p in points {
         match deduped.last_mut() {
-            Some(last) if last.step == p.step => last.committed |= p.committed,
+            // 보호된 배턴 노드는 인접 중복이라도 합치지 않는다 (D-01).
+            Some(last) if last.step == p.step && !protected.contains(&p.step) => last.committed |= p.committed,
             _ => deduped.push(p),
         }
     }
-    Ok(erase_loops(deduped, opts, finish))
+    Ok(erase_loops(deduped, opts, finish, protected))
 }
 
 /// 스크롤 제스처의 (세로 축인가, 아래 · 오른쪽인가)
@@ -364,7 +367,7 @@ fn unwind_scrolls(points: &mut [Point]) {
 /// Stage 1: 곁길 접기 (스택으로 걷는 loop-erased walk). 지금 체크포인트를 이미 지나왔으면 그 사이(곁길)를 접는다. 곁길에 상태를
 /// 확정한 체크포인트가 있거나 곁길에 머문 유효 시간이 `max_detour_loop_ms` 를 넘으면 일부러 들른 길로 보고 남긴다. 접을 때 앞
 /// 체크포인트의 처음 도착 시각을 그대로 두므로, 곁길에서 쓴 시간은 다음 체크포인트의 구간 시간에 남는다(헤맨 런이 빨라지지 않는다)
-fn erase_loops(points: Vec<Point>, opts: &ReduceOptions<'_>, finish: bool) -> Vec<Point> {
+fn erase_loops(points: Vec<Point>, opts: &ReduceOptions<'_>, finish: bool, protected: &[StepRef]) -> Vec<Point> {
     let last = points.len().saturating_sub(1);
     let mut stack: Vec<Point> = Vec::with_capacity(points.len());
     for (i, p) in points.into_iter().enumerate() {
@@ -372,7 +375,8 @@ fn erase_loops(points: Vec<Point>, opts: &ReduceOptions<'_>, finish: bool) -> Ve
             let detour = &stack[at + 1..];
             let dwell = detour.first().map_or(0, |d| effective(d.at, p.at, opts.frozen_spans));
             let round_trip = finish && i == last && at == 0;
-            if !round_trip && dwell <= opts.max_detour_loop_ms && !detour.iter().any(|q| q.committed) {
+            // 보호된 배턴 복귀 노드는 곁길 접기에서 제외한다 (D-01).
+            if !round_trip && !protected.contains(&p.step) && dwell <= opts.max_detour_loop_ms && !detour.iter().any(|q| q.committed) {
                 stack.truncate(at + 1);
                 stack[at].committed |= p.committed;
                 continue;
@@ -435,9 +439,112 @@ fn thin(points: Vec<Point>, opts: &ReduceOptions<'_>) -> Vec<Point> {
 /// 체크포인트를 코스로 다듬는다: 시간순 · 해시 확인, 되감은 스크롤 합치기, 곁길 접기, 시작 · 결승을 둔 중요도 솎기.
 /// 결과는 [`MAX_STEPS`] 개 이하의 체크포인트와, 진짜 시작부터의 유효 경과 시간(ms, 동결 구간을 뺀 것, 첫 값은 0, 반올림 전)이다
 pub fn reduce_course_points(checkpoints: &[Checkpoint], opts: &ReduceOptions<'_>) -> Result<Vec<(i64, StepRef)>, TrialError> {
-    let points = thin(canonical(checkpoints, opts, true)?, opts);
+    let points = thin(canonical(checkpoints, opts, true, &[])?, opts);
     let start = points.first().map_or(0, |p| p.at);
     Ok(points.into_iter().map(|p| (effective(start, p.at, opts.frozen_spans), p.step)).collect())
+}
+
+/// 배턴 보존 축약기 v3 (CN3-82). v1 의 시간·스크롤·곁길 정리는 그대로 쓰되, 솎기 단계에서 배턴 인계
+/// 체크포인트(`baton_steps`, `RouteOpKind::HandoffBaton` 송수신 끝점)를 중요도 최상위에 두고 노드 상한을
+/// [`MAX_TEAM_STEPS`] 로 늘린다. 체류가 짧고 `committed == false` 인 스테이징 배턴 노드가 사라져 역할 간
+/// 부분 궤적 이어붙이기 그래프가 끊기는 것을 막는다. 단일 역할 런은 기존 [`reduce_course_points`] 를 쓴다
+pub fn reduce_course_points_v3(
+    checkpoints: &[Checkpoint],
+    opts: &ReduceOptions<'_>,
+    baton_steps: &[StepRef],
+) -> Result<Vec<(i64, StepRef)>, TrialError> {
+    // D-01 수리 1단계: canonical 의 인접 중복 제거·곁길 접기가 미확정 배턴 노드를 먼저
+    // 증발시키지 않도록 baton_steps 를 보호 집합으로 전달한다.
+    let points = thin_team(canonical(checkpoints, opts, true, baton_steps)?, opts, baton_steps, MAX_TEAM_STEPS);
+    let start = points.first().map_or(0, |p| p.at);
+    Ok(points.into_iter().map(|p| (effective(start, p.at, opts.frozen_spans), p.step)).collect())
+}
+
+/// Stage 3 팀 변형 (D-01 수리): 배턴 노드를 강제 보존하고, 미선택 중간 분리 노드로 인해
+/// 양옆 kept 이웃과 step 이 충돌하는 배턴은 최고 가중치 분리 노드를 원자적으로 동반 승격
+/// (Co-Promotion)시켜 인접 중복 0건과 배턴 생존 100%를 동시에 달성한다. 남은 예산만 일반
+/// 노드로 채운다. 가중치 튜플 `(is_baton, committed, is_ghost, is_screen, duration)`.
+fn thin_team(points: Vec<Point>, opts: &ReduceOptions<'_>, baton_steps: &[StepRef], cap: usize) -> Vec<Point> {
+    if points.len() <= cap {
+        return points;
+    }
+    let last = points.len() - 1;
+    let elapsed: Vec<i64> = points.iter().map(|p| effective(points[0].at, p.at, opts.frozen_spans)).collect();
+    let total = elapsed[last].max(1) as f64;
+    let flag = |on: bool| if on { 1.0 } else { 0.0 };
+    let weight = |i: usize| -> f64 {
+        let p = &points[i];
+        let share = (elapsed[i] - elapsed[i - 1]) as f64 / total;
+        100.0 * flag(baton_steps.contains(&p.step))
+            + 4.0 * flag(p.committed)
+            + 3.0 * flag(opts.ghost_steps.contains(&p.step))
+            + 2.0 * flag(matches!(p.step.kind, StepKind::Screen | StepKind::Page))
+            + (5.0 * share).min(1.5)
+    };
+    let mut keep = vec![false; points.len()];
+    keep[0] = true;
+    keep[last] = true;
+    // 1) 배턴 노드 강제 보존.
+    let baton_idx: Vec<usize> = (1..last).filter(|&i| baton_steps.contains(&points[i].step)).collect();
+    for &i in &baton_idx {
+        keep[i] = true;
+    }
+    // 2) 동반 승격: 배턴의 좌우 kept 이웃과 step 이 같으면 그 사이 최고 가중치 미선택
+    //    분리 노드를 승격해 인접 중복을 깬다. 수렴할 때까지 반복.
+    loop {
+        let mut changed = false;
+        for &i in &baton_idx {
+            if let Some(p) = (0..i).rev().find(|&j| keep[j]) {
+                if points[p].step == points[i].step {
+                    if let Some(sep) = (p + 1..i).filter(|&j| !keep[j]).max_by(|&a, &b| weight(a).total_cmp(&weight(b))) {
+                        keep[sep] = true;
+                        changed = true;
+                    }
+                }
+            }
+            if let Some(n) = (i + 1..=last).find(|&j| keep[j]) {
+                if points[n].step == points[i].step {
+                    if let Some(sep) = (i + 1..n).filter(|&j| !keep[j]).max_by(|&a, &b| weight(a).total_cmp(&weight(b))) {
+                        keep[sep] = true;
+                        changed = true;
+                    }
+                }
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    // 3) 남은 예산을 일반(비배턴) 노드로 채운다.
+    let budget = cap.saturating_sub(2);
+    let mut kept = keep.iter().filter(|&&k| k).count().saturating_sub(2);
+    let mut ranked: Vec<(usize, f64)> = (1..last)
+        .filter(|&i| !baton_steps.contains(&points[i].step))
+        .map(|i| (i, weight(i)))
+        .collect();
+    ranked.sort_by(|a, b| b.1.total_cmp(&a.1).then(b.0.cmp(&a.0)));
+    loop {
+        let before = kept;
+        for &(i, _) in &ranked {
+            if kept >= budget {
+                break;
+            }
+            if keep[i] {
+                continue;
+            }
+            let prev = (0..i).rev().find(|&j| keep[j]).unwrap_or(0);
+            let next = (i + 1..=last).find(|&j| keep[j]).unwrap_or(last);
+            if points[prev].step == points[i].step || points[next].step == points[i].step {
+                continue;
+            }
+            keep[i] = true;
+            kept += 1;
+        }
+        if kept == before || kept >= budget {
+            break;
+        }
+    }
+    points.into_iter().zip(keep).filter_map(|(p, k)| k.then_some(p)).collect()
 }
 
 /// 영역 · 요소를 고른 획의 제스처 ([`crate::classify_stroke`] 대신 쓴다). 스와이프 기준을 겨우 넘긴 짧은 획(시작에서 끝까지
@@ -463,7 +570,7 @@ impl Run {
     /// 총 시간 · 한 시간 상한에서 뺀다), 곁길을 접는 시간. 결승 날짜는 동결 구간을 빼지 않은 실제 결승 시각으로 정한다
     pub fn from_checkpoints_with(app: &str, checkpoints: &[Checkpoint], kind: Option<MarkType>, opts: &ReduceOptions<'_>) -> Result<Run, TrialError> {
         let app = address(app).ok_or(TrialError::Hash)?;
-        let points = thin(canonical(checkpoints, opts, true)?, opts);
+        let points = thin(canonical(checkpoints, opts, true, &[])?, opts);
         let (Some(start), Some(finish)) = (points.first().map(|p| p.at), points.last().map(|p| p.at)) else {
             return Err(TrialError::TooShort);
         };
@@ -1678,7 +1785,7 @@ impl Collection {
     /// 솎기는 하지 않는다(코스는 10개까지라 그보다 긴 진행은 어느 코스의 앞부분도 아니다). 곁길 · 지름길 · 제자리 헤맴까지 보는
     /// 안내는 [`Collection::guide_live`] 다
     pub fn guide(&self, app: &str, progress: &[Checkpoint], others: &[PublicCourse]) -> Option<Guide> {
-        let points = canonical(progress, &ReduceOptions::default(), false).ok()?;
+        let points = canonical(progress, &ReduceOptions::default(), false, &[]).ok()?;
         let start = points.first()?.at;
         let now = points.last()?.at;
         let elapsed = round_split(now - start) as i64;
@@ -1726,7 +1833,7 @@ impl Collection {
     /// 안내한다. 구간 시간의 차이는 코스마다 마지막으로 지난 체크포인트에서
     /// 견주고(다시 들어서면 그 자리에서 다시 견준다), `live_overrun_ms` 는 지금 시각 `now_ms` 로 잰다. 시작이 같은 코스가 없으면 None
     pub fn guide_live(&self, app: &str, progress: &[Checkpoint], others: &[PublicCourse], now_ms: i64, opts: &ReduceOptions<'_>) -> Option<LiveGuide> {
-        let points = canonical(progress, opts, false).ok()?;
+        let points = canonical(progress, opts, false, &[]).ok()?;
         let start = points.first()?.at;
         let latest = points.last()?.at;
         let spans = opts.frozen_spans;
@@ -1850,7 +1957,7 @@ impl Collection {
         opts: &ReduceOptions<'_>,
         hints: &ForkHints<'_>,
     ) -> Option<Vec<ForkChoice>> {
-        let refs: Vec<StepRef> = canonical(progress, opts, false)
+        let refs: Vec<StepRef> = canonical(progress, opts, false, &[])
             .ok()
             .map(|points| points.into_iter().map(|p| p.step).collect())
             .unwrap_or_default();

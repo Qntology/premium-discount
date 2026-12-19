@@ -296,6 +296,160 @@ pub fn soft_checkpoint_bridge(
         .collect()
 }
 
+/// 더스트빈 Sinkhorn-pFGW 브리지 설정 (CN3-02).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DustbinBridgeConfig {
+    /// 엔트로피 정규화 온도.
+    pub tau: f64,
+    /// pFGW 순번 역전 구조 보정 가중치.
+    pub lambda_fgw: f64,
+    /// 더스트빈 경계 포텐셜(유효 매칭 임계치).
+    pub z_dust: f64,
+    /// 프라이버시 검열 노드의 더스트빈 가산치.
+    pub delta_priv: f64,
+    /// 원점수 하한.
+    pub min_raw: f32,
+    /// 경쟁 후보 대비 유효 마진 하한.
+    pub min_margin: f32,
+    /// Log-Sum-Exp 교대 정규화 반복 수.
+    pub iters: usize,
+}
+
+impl Default for DustbinBridgeConfig {
+    fn default() -> Self {
+        Self {
+            tau: 0.012,
+            lambda_fgw: 0.16,
+            z_dust: 0.84,
+            delta_priv: 0.12,
+            min_raw: 0.78,
+            min_margin: 0.08,
+            iters: 40,
+        }
+    }
+}
+
+fn logsumexp(xs: &[f64]) -> f64 {
+    let m = xs.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
+    if !m.is_finite() {
+        return m;
+    }
+    m + xs.iter().map(|x| (x - m).exp()).sum::<f64>().ln()
+}
+
+/// 로그 도메인 엔트로피 Sinkhorn. `score`(점수 행렬)를 온도로 나눈 커널에 대해 교대 정규화하여
+/// 수송 확률 행렬 `P`를 낸다. 주변 분포 `a`(행), `b`(열)는 합이 같아야 한다.
+fn sinkhorn_log(a: &[f64], b: &[f64], score: &[Vec<f64>], tau: f64, iters: usize) -> Vec<Vec<f64>> {
+    let m = a.len();
+    let n = b.len();
+    let k: Vec<Vec<f64>> = score.iter().map(|row| row.iter().map(|s| s / tau).collect()).collect();
+    let log_a: Vec<f64> = a.iter().map(|x| x.ln()).collect();
+    let log_b: Vec<f64> = b.iter().map(|x| x.ln()).collect();
+    let mut log_u = vec![0.0; m];
+    let mut log_v = vec![0.0; n];
+    for _ in 0..iters {
+        for i in 0..m {
+            let row: Vec<f64> = (0..n).map(|j| k[i][j] + log_v[j]).collect();
+            log_u[i] = log_a[i] - logsumexp(&row);
+        }
+        for j in 0..n {
+            let col: Vec<f64> = (0..m).map(|i| k[i][j] + log_u[i]).collect();
+            log_v[j] = log_b[j] - logsumexp(&col);
+        }
+    }
+    (0..m)
+        .map(|i| (0..n).map(|j| (k[i][j] + log_u[i] + log_v[j]).exp()).collect())
+        .collect()
+}
+
+/// 영-사이클 보정 더스트빈 Sinkhorn + 1-스텝 부분 융합 Gromov-Wasserstein 브리지 (CN3-02).
+///
+/// `soft_checkpoint_bridge` 의 이중 중심화는 검열되어 대응 영역이 없는 고아 체크포인트의 행·열
+/// 평균을 차감해 상대 점수를 부풀리고, 인접 형제 버튼을 강제 1:1 매칭하는 하이재킹을 일으킨다.
+/// 여기서는 더스트빈 행·열을 증강하되 우하단 더스트빈-대-더스트빈 모서리를 `z_dust` 로 두는
+/// **영-사이클 보정**(`S[M,N] = z_dust`)으로 유효 임계치를 정확히 `z_dust` 에 고정한다.
+///
+/// * `raw`: M×N 원시 유사도(음수/ABSENT 는 0 으로 간주).
+/// * `src_ord`/`dst_ord`: 읽기 순번 정규화 좌표(pFGW 순서 일관성).
+/// * `censored`: M 길이 PrivacyStateMachine 검열 플래그.
+///
+/// 반환은 [`soft_checkpoint_bridge`] 와 같은 형식(`Option<(live_index, raw_score, margin)>`)이며
+/// 더스트빈에 흡수된 고아는 `None` 으로 격리된다.
+pub fn dustbin_sinkhorn_pfgw_bridge(
+    raw: &[Vec<f32>],
+    src_ord: &[f32],
+    dst_ord: &[f32],
+    censored: &[bool],
+    cfg: DustbinBridgeConfig,
+) -> Vec<Option<(usize, f32, f32)>> {
+    let m = raw.len();
+    if m == 0 || raw[0].is_empty() {
+        return vec![None; m];
+    }
+    let n = raw[0].len();
+    let clean = |v: f32| if v.is_finite() && v > 0.0 { v as f64 } else { 0.0 };
+    let s: Vec<Vec<f64>> = raw.iter().map(|row| row.iter().map(|&v| clean(v)).collect()).collect();
+
+    // 증강 행렬 구성: 더스트빈 행 M, 더스트빈 열 N, 영-사이클 모서리 S[M,N]=z_dust.
+    let augment = |base: &[Vec<f64>]| -> Vec<Vec<f64>> {
+        let mut a = vec![vec![0.0; n + 1]; m + 1];
+        for i in 0..m {
+            for j in 0..n {
+                a[i][j] = base[i][j];
+            }
+            a[i][n] = cfg.z_dust + if censored.get(i).copied().unwrap_or(false) { cfg.delta_priv } else { 0.0 };
+        }
+        for j in 0..n {
+            a[m][j] = cfg.z_dust;
+        }
+        a[m][n] = cfg.z_dust; // 영-사이클 보정
+        a
+    };
+    let marg_a: Vec<f64> = (0..m).map(|_| 1.0).chain(std::iter::once(n as f64)).collect();
+    let marg_b: Vec<f64> = (0..n).map(|_| 1.0).chain(std::iter::once(m as f64)).collect();
+
+    // 1차 패스 → P0, pFGW 순번 역전 구조 보정.
+    let p0 = sinkhorn_log(&marg_a, &marg_b, &augment(&s), cfg.tau, cfg.iters);
+    let mut s_fgw = s.clone();
+    for i in 0..m {
+        for j in 0..n {
+            let mut penalty = 0.0;
+            for ip in 0..m {
+                for jp in 0..n {
+                    let ds = src_ord[i] - src_ord[ip];
+                    let dd = dst_ord[j] - dst_ord[jp];
+                    if ds * dd < 0.0 {
+                        penalty += p0[ip][jp];
+                    }
+                }
+            }
+            s_fgw[i][j] = (s[i][j] - cfg.lambda_fgw * penalty).max(0.0);
+        }
+    }
+    // 2차 패스 → 최종 수송 확률.
+    let p = sinkhorn_log(&marg_a, &marg_b, &augment(&s_fgw), cfg.tau, cfg.iters);
+
+    (0..m)
+        .map(|i| {
+            // 더스트빈 흡수 확률을 넘는 최적 라이브 후보.
+            let best = (0..n).max_by(|&a, &b| p[i][a].total_cmp(&p[i][b]))?;
+            if p[i][best] <= p[i][n] {
+                return None; // 고아 → 더스트빈 격리
+            }
+            let score = raw[i][best];
+            if score < cfg.min_raw {
+                return None;
+            }
+            let second = (0..n)
+                .filter(|&k| k != best)
+                .map(|k| p[i][k])
+                .fold(f64::NEG_INFINITY, f64::max);
+            let margin = (p[i][best] - second) as f32;
+            (margin >= cfg.min_margin).then_some((best, score, margin))
+        })
+        .collect()
+}
+
 /// One cell of a multi-level table addressed by `[row × column × role]`: cells that share a label ("total",
 /// "amount") under different headers get distinct addresses and distinct embedding texts, so requests no longer
 /// tie across them.
@@ -820,6 +974,51 @@ mod tests {
         ];
         let vis_match = soft_checkpoint_bridge(&g_vis, &l_vis, 0.78, 0.08);
         assert_eq!(vis_match[0].map(|x| x.0), Some(1));
+    }
+
+    /// CN3-02: PrivacyStateMachine 검열 고아 노드는 더스트빈으로 격리되고 형제 하이재킹 0건.
+    #[test]
+    fn cn302_dustbin_bridge_isolates_censored_orphan_without_sibling_hijack() {
+        // ghost [CP0 결제, CP1 SSO(검열 고아), CP2 주문확정],
+        // live  [Live_CP0, Live_CP0_형제, Live_CP2].
+        let raw = vec![
+            vec![0.90_f32, 0.80, 0.20],
+            vec![0.81, 0.20, 0.20], // 고아 CP1: 형제 외형 유사 0.81
+            vec![0.20, 0.20, 0.90],
+        ];
+        let src_ord = [0.0_f32, 0.5, 1.0];
+        let dst_ord = [0.0_f32, 0.1, 1.0];
+        let censored = [false, true, false];
+        let out = dustbin_sinkhorn_pfgw_bridge(&raw, &src_ord, &dst_ord, &censored, DustbinBridgeConfig::default());
+        assert_eq!(out[0].map(|x| x.0), Some(0), "CP0 → Live_CP0 유지");
+        assert!(out[1].is_none(), "검열 고아 CP1 → 더스트빈 격리 (하이재킹 0건)");
+        assert_eq!(out[2].map(|x| x.0), Some(2), "CP2 → Live_CP2 유지");
+
+        // 검열 플래그가 없어도 원점수 0.81 < z_dust 0.84 이면 고아는 격리된다.
+        let uncensored = dustbin_sinkhorn_pfgw_bridge(&raw, &src_ord, &dst_ord, &[false, false, false], DustbinBridgeConfig::default());
+        assert!(uncensored[1].is_none(), "무예고 삭제 고아도 격리");
+        assert_eq!(uncensored[0].map(|x| x.0), Some(0));
+        assert_eq!(uncensored[2].map(|x| x.0), Some(2));
+    }
+
+    /// D-04: 전 화면 민감 마스킹으로 라이브 후보가 0개(N=0)여도 ln(0) NaN 없이 빈 매칭.
+    #[test]
+    fn cn302_dustbin_bridge_empty_live_candidates_no_nan() {
+        let raw: Vec<Vec<f32>> = vec![vec![], vec![]]; // M=2, N=0
+        let out = dustbin_sinkhorn_pfgw_bridge(&raw, &[0.0, 1.0], &[], &[false, true], DustbinBridgeConfig::default());
+        assert_eq!(out.len(), 2);
+        assert!(out.iter().all(|o| o.is_none()), "빈 라이브는 전부 더스트빈 격리");
+        let empty: Vec<Vec<f32>> = vec![];
+        assert!(dustbin_sinkhorn_pfgw_bridge(&empty, &[], &[], &[], DustbinBridgeConfig::default()).is_empty());
+    }
+
+    /// CN3-02: 검열 없는 정상 매칭은 보존된다(재현율).
+    #[test]
+    fn cn302_dustbin_bridge_preserves_clean_matching() {
+        let raw = vec![vec![0.92_f32, 0.20], vec![0.20, 0.91]];
+        let out = dustbin_sinkhorn_pfgw_bridge(&raw, &[0.0, 1.0], &[0.0, 1.0], &[false, false], DustbinBridgeConfig::default());
+        assert_eq!(out[0].map(|x| x.0), Some(0));
+        assert_eq!(out[1].map(|x| x.0), Some(1));
     }
 
     fn table_4x5(label: &str, headers: bool) -> Vec<TableCellContext> {

@@ -100,6 +100,7 @@ fn route_index(route: RouteOpKind) -> u8 {
         RouteOpKind::ExecuteToConsult => 2,
         RouteOpKind::AuthInterruptResume => 3,
         RouteOpKind::AccessibilityRelay => 4,
+        RouteOpKind::HandoffBaton => 4,
         RouteOpKind::Isolated => 0,
     }
 }

@@ -46,6 +46,13 @@ pub use sds_audit::{
     parse_sds_trace_jsonl, sd_mode_matches, summarize_sds_trace, verify_sds_trace_stream, SdsDialect, SdsInvariantReport,
     SdsTraceLineV1, UnifiedSdsAuditSummary,
 };
-pub use synth_audit::{audit_synthetic_corpus, SynthAuditCfg, SynthAuditReport, SynthDoc, SynthQuery, SynthVerdict};
-pub use trajectory::{score_trajectory, summarize_trajectories, GateCheck, GateReportV1, TrajectoryScore, TrajectorySummary};
+pub use synth_audit::{
+    audit_synthetic_corpus, audit_team_corpus, team_corpus_fingerprint, SynthAuditCfg,
+    SynthAuditReport, SynthDoc, SynthQuery, SynthVerdict, TeamAuditCfg, TeamSynthQuery,
+};
+pub use trajectory::{
+    attribute_baton_chain, attribute_baton_shapley, score_trajectory, summarize_trajectories,
+    symmetric_cocarry_share, BatonAttribution, GateCheck, GateReportV1, TrajectoryScore,
+    TrajectorySummary, BATON_DEFECT_GATE_Z, BATON_HOP_DECAY, DOWNSTREAM_FAULT_Z, UPSTREAM_FAULT_Z,
+};
 pub use rule::{judge, likeness, median, sd, summarize_scenarios, EvalCell, Rule, RuleVerdict, ScenarioSummary, SdMode};
