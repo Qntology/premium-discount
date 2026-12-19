@@ -138,6 +138,8 @@ fn route_index(op: RouteOpKind) -> usize {
         RouteOpKind::ExecuteToConsult => 2,
         RouteOpKind::AuthInterruptResume => 3,
         RouteOpKind::AccessibilityRelay => 4,
+        // 배턴 인계는 relay 슬롯을 공유한다(매니페스트 5 route ops 보존, CN3-86).
+        RouteOpKind::HandoffBaton => 4,
         RouteOpKind::Isolated => 0,
     }
 }

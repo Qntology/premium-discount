@@ -162,6 +162,9 @@ pub enum RouteOpKind {
     ExecuteToConsult,
     AuthInterruptResume,
     AccessibilityRelay,
+    /// 역할 간 상차장 배턴 인계 (CN3-05, CN3-86). Tier 0 배턴-DAG 의 인계 연산자 라벨.
+    /// MCTH-X 신경망 매니페스트(5 route ops)를 보존하기 위해 임베딩은 relay 슬롯을 공유한다.
+    HandoffBaton,
     Isolated,
 }
 
@@ -242,6 +245,14 @@ mod tests {
         };
         assert_eq!(blind.active_count(), 3);
         assert!((blind.energy_scale() - 4.0 / 3.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn handoff_baton_route_op_serde_round_trips() {
+        let op = RouteOpKind::HandoffBaton;
+        let json = serde_json::to_string(&op).unwrap();
+        assert_eq!(json, "\"handoff_baton\"");
+        assert_eq!(serde_json::from_str::<RouteOpKind>(&json).unwrap(), op);
     }
 
     #[test]

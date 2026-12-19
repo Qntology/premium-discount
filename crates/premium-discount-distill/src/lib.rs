@@ -18,6 +18,7 @@ pub mod procrustes;
 pub mod q8_cache;
 pub mod role;
 pub mod shards;
+pub mod team_distill;
 
 #[cfg(test)]
 mod tests {

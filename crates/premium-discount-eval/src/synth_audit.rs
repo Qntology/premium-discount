@@ -196,6 +196,97 @@ pub fn audit_synthetic_corpus(
     report
 }
 
+/// 팀 합성 코퍼스 감사 설정 (CN3-08).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TeamAuditCfg {
+    /// 단일 역할이 전체 쿼리를 독점하는 최대 점유율.
+    pub max_role_share: f64,
+    /// 서로 다른 계정이 공유하는 계보 복제 최대 비율.
+    pub max_lineage_dup_rate: f64,
+    /// 최소 독립 역할 수.
+    pub min_roles: usize,
+    /// 보조(assisted)·비보조(unassisted) 주행 혼입 금지 (SDS 불변식 #8).
+    pub forbid_mode_mixing: bool,
+}
+
+impl Default for TeamAuditCfg {
+    fn default() -> Self {
+        Self {
+            max_role_share: 0.80,
+            max_lineage_dup_rate: 0.02,
+            min_roles: 2,
+            forbid_mode_mixing: true,
+        }
+    }
+}
+
+/// 역할·계보·주행 모드가 태그된 팀 합성 쿼리 (CN3-08).
+#[derive(Debug, Clone, Copy)]
+pub struct TeamSynthQuery<'a> {
+    pub id: &'a str,
+    pub role_slot: u16,
+    pub lineage_id: &'a str,
+    pub account: &'a str,
+    /// 0ms Lv2 반사 코칭·고스트 안내를 켜고 주행한 보조 기록.
+    pub assisted: bool,
+}
+
+/// 팀 합성 코퍼스 감사 (CN3-08). 개인 전용 감사([`audit_synthetic_corpus`])가 못 잡는
+/// 역할 독점·계보 복제·모드 혼입을 거부한다. 판정은 쿼리 순서에 불변이다(셔플 지문 일치).
+pub fn audit_team_corpus(queries: &[TeamSynthQuery<'_>], cfg: &TeamAuditCfg) -> SynthVerdict {
+    let n = queries.len();
+    if n == 0 {
+        return SynthVerdict::Unverifiable(vec!["empty team corpus".to_string()]);
+    }
+    let mut reasons = Vec::new();
+    // 역할 분포.
+    let mut role_counts: BTreeMap<u16, usize> = BTreeMap::new();
+    for q in queries {
+        *role_counts.entry(q.role_slot).or_insert(0) += 1;
+    }
+    let max_role = role_counts.values().copied().max().unwrap_or(0);
+    let role_share = max_role as f64 / n as f64;
+    if role_share > cfg.max_role_share {
+        reasons.push(format!("role_monopoly share {role_share:.3} > {:.3}", cfg.max_role_share));
+    }
+    if role_counts.len() < cfg.min_roles {
+        reasons.push(format!("{} roles < {}", role_counts.len(), cfg.min_roles));
+    }
+    // 계보 복제: 동일 lineage 를 서로 다른 계정이 공유.
+    let mut lineage_accounts: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+    for q in queries {
+        lineage_accounts.entry(q.lineage_id).or_default().insert(q.account);
+    }
+    let dup_queries: usize = queries
+        .iter()
+        .filter(|q| lineage_accounts.get(q.lineage_id).is_some_and(|a| a.len() > 1))
+        .count();
+    let dup_rate = dup_queries as f64 / n as f64;
+    if dup_rate > cfg.max_lineage_dup_rate {
+        reasons.push(format!("lineage_duplication rate {dup_rate:.3} > {:.3}", cfg.max_lineage_dup_rate));
+    }
+    // 모드 혼입 (SDS #8).
+    if cfg.forbid_mode_mixing {
+        let assisted = queries.iter().filter(|q| q.assisted).count();
+        let unassisted = n - assisted;
+        if assisted > 0 && unassisted > 0 {
+            reasons.push(format!("mode_mixing assisted={assisted} unassisted={unassisted} (SDS #8)"));
+        }
+    }
+    if reasons.is_empty() {
+        SynthVerdict::Usable
+    } else {
+        SynthVerdict::Unverifiable(reasons)
+    }
+}
+
+/// 셔플 불변 코퍼스 지문: 쿼리 id 를 정렬해 결합한다. 순서를 섞어도 지문이 같다 (CN3-08).
+pub fn team_corpus_fingerprint(queries: &[TeamSynthQuery<'_>]) -> String {
+    let mut ids: Vec<&str> = queries.iter().map(|q| q.id).collect();
+    ids.sort_unstable();
+    ids.join("|")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -247,5 +338,46 @@ mod tests {
         // short ids are not searched for (too many accidental hits)
         assert_eq!(r.id_leak_rate, 0.0);
         assert!(audit_synthetic_corpus(&[], &[], 1, None, &SynthAuditCfg::default()).verdict != SynthVerdict::Usable);
+    }
+
+    fn tq(id: &'static str, role: u16, lineage: &'static str, account: &'static str, assisted: bool) -> TeamSynthQuery<'static> {
+        TeamSynthQuery { id, role_slot: role, lineage_id: lineage, account, assisted }
+    }
+
+    /// CN3-08: 역할 독점·계보 복제·모드 혼입을 전수 거부하고 셔플 지문은 불변.
+    #[test]
+    fn team_corpus_audit_rejects_monopoly_duplication_and_mode_mixing() {
+        let cfg = TeamAuditCfg::default();
+        // 균형 잡힌 2역할, 고유 계보, 비보조 전용 → Usable.
+        let clean = [
+            tq("q1", 0, "L1", "a1", false),
+            tq("q2", 1, "L2", "a2", false),
+            tq("q3", 0, "L3", "a1", false),
+            tq("q4", 1, "L4", "a2", false),
+        ];
+        assert_eq!(audit_team_corpus(&clean, &cfg), SynthVerdict::Usable);
+
+        // 역할 독점(역할 0 이 100%).
+        let monopoly = [tq("q1", 0, "L1", "a1", false), tq("q2", 0, "L2", "a2", false)];
+        assert!(matches!(audit_team_corpus(&monopoly, &cfg), SynthVerdict::Unverifiable(w) if w.iter().any(|x| x.starts_with("role_monopoly"))));
+
+        // 계보 복제: 동일 L1 을 4개 계정이 공유.
+        let dup = [
+            tq("q1", 0, "L1", "a1", false),
+            tq("q2", 1, "L1", "a2", false),
+            tq("q3", 0, "L1", "a3", false),
+            tq("q4", 1, "L1", "a4", false),
+        ];
+        assert!(matches!(audit_team_corpus(&dup, &cfg), SynthVerdict::Unverifiable(w) if w.iter().any(|x| x.starts_with("lineage_duplication"))));
+
+        // 모드 혼입(SDS #8): 보조 + 비보조.
+        let mixed = [tq("q1", 0, "L1", "a1", false), tq("q2", 1, "L2", "a2", true)];
+        assert!(matches!(audit_team_corpus(&mixed, &cfg), SynthVerdict::Unverifiable(w) if w.iter().any(|x| x.starts_with("mode_mixing"))));
+
+        // 셔플 불변 지문.
+        let mut shuffled = clean;
+        shuffled.reverse();
+        assert_eq!(team_corpus_fingerprint(&clean), team_corpus_fingerprint(&shuffled));
+        assert_eq!(audit_team_corpus(&clean, &cfg), audit_team_corpus(&shuffled, &cfg));
     }
 }
