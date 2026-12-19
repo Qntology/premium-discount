@@ -28,6 +28,7 @@ pub mod lvq4;
 #[cfg(feature = "mine")]
 pub mod mine;
 pub mod mrl_funnel;
+pub mod mrl_q8m1;
 pub mod nvfp;
 pub mod probe;
 pub mod pyramid;
@@ -36,4 +37,8 @@ pub mod trim;
 pub mod vocab;
 pub mod vocab_plan;
 
+pub use mrl_q8m1::{
+    build_overlay_vocab_ids, decode_q8m1_f32, dot_q8m1_f32, encode_mrl_q8m1_unit64,
+    OverlayAwareVocabPlan, Q8m1Block36, Q8M1_BLOCK_BYTES, Q8M1_BLOCK_DIM,
+};
 pub use trim::NetGainGate;

@@ -162,6 +162,65 @@ impl TeamCoordinator {
         evaluate_org_export(ctx)
     }
 
+    /// Derives a scope/epoch-separated blinding key from the coordinator
+    /// signing key, then computes the lexicon concept tag. The long-lived
+    /// signing key itself is never used directly as the HMAC blinding key.
+    pub fn blind_lexicon_concept_tag(
+        &self,
+        scope_bitmap: u64,
+        epoch_id: u32,
+        normalized_term: &str,
+    ) -> [u8; 20] {
+        let mut mac =
+            HmacSha256::new_from_slice(&self.signing_key).expect("HMAC accepts any key length");
+        mac.update(b"PD-LEXICON-EPOCH-KEY-V1:");
+        mac.update(&scope_bitmap.to_le_bytes());
+        mac.update(&epoch_id.to_le_bytes());
+        let derived = mac.finalize().into_bytes();
+        let mut epoch_secret = [0u8; 32];
+        epoch_secret.copy_from_slice(&derived);
+        crate::lexicon_federation::compute_blinded_concept_tag(
+            &epoch_secret,
+            scope_bitmap,
+            epoch_id,
+            normalized_term,
+        )
+    }
+
+    pub fn lexicon_export_decision(
+        &self,
+        input: &crate::lexicon_federation::OrgExportAuditInput,
+    ) -> crate::lexicon_federation::LexiconOrgExportDecision {
+        crate::lexicon_federation::evaluate_lexicon_org_export(input)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn aggregate_lexicon_cohort(
+        &self,
+        scope_bitmap: u64,
+        concept_tag: [u8; 20],
+        assisted_flags: &[bool],
+        member_run_counts: &[u32],
+        pairwise_corr: f64,
+        mrl_unit_vectors: &[Vec<f32>],
+        gaussian_noise_z: &[f32],
+        quorum_ess_min: f64,
+        budget_ledger: &mut crate::lexicon_federation::ScopePrivacyBudgetLedger,
+    ) -> Result<Vec<f32>, String> {
+        crate::lexicon_federation::aggregate_cohort_rfa_spherical_dp(
+            scope_bitmap,
+            concept_tag,
+            assisted_flags,
+            member_run_counts,
+            pairwise_corr,
+            mrl_unit_vectors,
+            gaussian_noise_z,
+            quorum_ess_min,
+            budget_ledger,
+        )
+        .map_err(|e| e.to_string())
+    }
+
     pub fn snapshot(&self) -> CoordinatorSnapshot {
         CoordinatorSnapshot {
             scope: self.scope.clone(),

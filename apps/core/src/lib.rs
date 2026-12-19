@@ -29,6 +29,7 @@ pub mod quant {
 pub mod error;
 pub mod filter;
 pub mod idle_distill;
+pub mod idle_lexicon_worker;
 pub mod items_draft;
 pub mod laya;
 pub mod local;
@@ -75,6 +76,11 @@ pub use idle_distill::{
     recall_at_1, run_idle_distill, CanaryBaseline, CanaryReport, CanaryVerdict, GenerationPointer,
     GenerationStore, HoldGate, IdleDecision, IdleDistillConfig, IdleDistillScheduler, IdlePlan,
     IdleRunOutcome, IdleSignals,
+};
+pub use idle_lexicon_worker::{
+    evaluate_lexicon_preload_gate, run_guarded_lexicon_synthesis,
+    verify_synthesis_fact_gate, PreemptionHoldTracker, PreloadGateDecision,
+    ScopedInteractiveHold, SynthesisFactVerdict, VerifiedValueSheet,
 };
 pub use local::{LocalDb, LocalMatch, LocalRecord, LocalState};
 pub use meta_runtime::{

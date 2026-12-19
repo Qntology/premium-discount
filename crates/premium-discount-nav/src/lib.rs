@@ -28,6 +28,7 @@ mod dom;
 mod gesture;
 mod hash;
 mod ime;
+pub mod lexicon_verifier;
 mod logscan;
 mod mark;
 pub mod meta_course;
@@ -61,6 +62,11 @@ pub use gesture::{
     MODIFIER_SLIP_RECOVERY_MS, SPASTIC_BOUNCE_MS,
 };
 pub use ime::{AgentAction, ImeDecision, ImeGate, IME_COMMIT_WAIT_MS, IME_MAX_PENDING};
+pub use lexicon_verifier::{
+    evaluate_pd_verdict_v1, FrictionMoments, LexiconQuarantineLedger, PdVerdictOut,
+    PositionDebiasedTally, PrivacyLookbackGate, StagedLexiconEvent, VerdictObs, VerdictTier,
+    PRIVACY_LOOKBACK_PURGE_MS, PROTECTED_ACCESSIBLE_TRAITS_MASK,
+};
 pub use logscan::{first_error, log_errors, LogHit};
 pub use hash::{app_hash, element_hash, hash_id, hash_message, page_hash, region_hash, screen_hash, structure_template, url_template};
 pub use mark::{

@@ -897,6 +897,32 @@ impl VocabPlan {
         }
         set.into_iter().collect()
     }
+
+    /// 동적 사전 `grade == +2` 토큰을 page/fill 보다 먼저 보존하는 요청별 출력 어휘.
+    /// 반환값은 `(ids, ids_sha256)` 이며 ids 는 64의 배수다.
+    pub fn ids_for_with_overlay(
+        &self,
+        promoted_lexicon_ids: &[u32],
+        page_ids: &[u32],
+    ) -> (Vec<u32>, [u8; 32]) {
+        self.try_ids_for_with_overlay(promoted_lexicon_ids, page_ids)
+            .expect("overlay vocab plan cannot satisfy 64-row alignment")
+    }
+
+    pub fn try_ids_for_with_overlay(
+        &self,
+        promoted_lexicon_ids: &[u32],
+        page_ids: &[u32],
+    ) -> std::result::Result<(Vec<u32>, [u8; 32]), String> {
+        premium_discount_quant::mrl_q8m1::build_overlay_vocab_ids(
+            &self.required,
+            &self.fill,
+            self.size,
+            promoted_lexicon_ids,
+            page_ids,
+        )
+        .map_err(|e| e.to_string())
+    }
 }
 
 /// 출력 어휘 마이닝 (지시서의 lm_head 비대칭 Trimming): 크기는 64의 배수.
@@ -1115,6 +1141,22 @@ mod quant_trim_tests {
     use super::*;
     use premium_discount_quant::lmhead::MeanCenteredCsGuard;
     use premium_discount_quant::trim::{kind_of, Kind};
+
+    #[test]
+    fn overlay_vocab_plan_preserves_promoted_tokens() {
+        let plan = VocabPlan {
+            required: (0..60).collect(),
+            fill: (1000..1200).collect(),
+            size: 128,
+        };
+        let promoted = [90_001, 90_002, 90_003];
+        let page: Vec<u32> = (500..600).collect();
+        let (ids, audit) = plan.ids_for_with_overlay(&promoted, &page);
+        assert_eq!(ids.len(), 128);
+        assert_eq!(ids.len() % 64, 0);
+        assert!(promoted.iter().all(|id| ids.contains(id)));
+        assert_ne!(audit, [0u8; 32]);
+    }
 
     #[test]
     fn quant_trim_and_q8_simd_kernels_wire_cleanly() {
