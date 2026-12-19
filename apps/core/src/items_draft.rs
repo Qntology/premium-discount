@@ -106,6 +106,28 @@ fn unescape(s: &str) -> String {
 
 /// 잘라 낸 출력 헤드로 초안을 만든다: 고정 어휘에 이 페이지의 토큰을 더한 16,384개 (요청마다 행 1~2만 개를 매핑에서 읽는다)
 pub fn draft_trimmed(model: &Qwen35, plan: &VocabPlan, page: &str, link: &str) -> Result<ItemDraft, AppError> {
+    draft_trimmed_with_lexicon(model, plan, page, link, &[])
+}
+
+/// `draft_trimmed` + 동적 사전 `grade == +2` 승인 토큰 우선 보존.
+pub fn draft_trimmed_with_lexicon(
+    model: &Qwen35,
+    plan: &VocabPlan,
+    page: &str,
+    link: &str,
+    promoted_lexicon_ids: &[u32],
+) -> Result<ItemDraft, AppError> {
+    Ok(draft_trimmed_with_lexicon_audit(model, plan, page, link, promoted_lexicon_ids)?.0)
+}
+
+/// `draft_trimmed_with_lexicon` 와 같되 최종 출력 어휘 SHA-256 을 함께 돌려준다.
+pub fn draft_trimmed_with_lexicon_audit(
+    model: &Qwen35,
+    plan: &VocabPlan,
+    page: &str,
+    link: &str,
+    promoted_lexicon_ids: &[u32],
+) -> Result<(ItemDraft, [u8; 32]), AppError> {
     let raw_page_ids = model.encode(page);
     let truncated_page = if raw_page_ids.len() > MAX_PAGE_TOKENS {
         model.decode(&raw_page_ids[..MAX_PAGE_TOKENS])
@@ -115,8 +137,11 @@ pub fn draft_trimmed(model: &Qwen35, plan: &VocabPlan, page: &str, link: &str) -
     let mut vocab_ids = raw_page_ids;
     vocab_ids.truncate(MAX_PAGE_TOKENS);
     vocab_ids.extend(model.encode(link));
-    let head = model.trimmed_head(plan.ids_for(&vocab_ids)).map_err(err)?;
-    draft_preprocessed(model, &head, &truncated_page, link)
+    let (selected, audit) = plan
+        .try_ids_for_with_overlay(promoted_lexicon_ids, &vocab_ids)
+        .map_err(AppError::Embed)?;
+    let head = model.trimmed_head(selected).map_err(err)?;
+    Ok((draft_preprocessed(model, &head, &truncated_page, link)?, audit))
 }
 
 /// 페이지 글과 링크로 초안을 만든다

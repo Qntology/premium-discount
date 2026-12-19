@@ -12,6 +12,7 @@ anyhow.workspace = true
 daachorse.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
 premium-discount-sds.workspace = true
 premium-discount-schema = { path = "../premium-discount-schema" }
 # 기능 `neural`: granite 임베딩, `stanza`: + Stanza 역할 분석 (ONNX Runtime)

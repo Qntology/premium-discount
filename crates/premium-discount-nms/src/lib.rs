@@ -28,6 +28,7 @@ pub mod fusion;
 pub mod graph;
 pub mod korean;
 pub mod lexicon;
+pub mod lexicon_overlay;
 pub mod mathsrc;
 pub mod meta_bridge;
 pub mod morph;
@@ -45,6 +46,11 @@ pub use abc_index::{
     AbcSparseIndex, ABC_BLOCK_SIZE, ABC_SUBBLOCK_SIZE, RISE_MAXSCORE_TERM_THRESHOLD,
 };
 pub use domain::{BankBackend, BankMatch, DomainBank, DomainEntry, DomainSpec, Hit};
+pub use lexicon_overlay::{
+    route_candidate_term, AnalyzedWord, BiasedTieredOverlayBank, CompiledTierBank,
+    LexiconNodeSpec, LexiconTier, OovDustbinCandidate, OverlayEmbedder, OverlayTeamFate,
+    SlotRouteDecision,
+};
 pub use surface::{label_embed_surface, match_piece_with_optional_space, LabelCaseVocab};
 
 /// granite 모델이 설치된 곳 (시험 · 진단용)

@@ -444,6 +444,25 @@ impl<B: EvalBackend, E: Embedder, F: ProfanityFilter> AppCore<B, E, F> {
         &self.interactive_hold
     }
 
+    /// 유휴 사전 증류가 모델을 적재하기 전, 현재 대화형 명령 점유와 최근
+    /// 팩트 게이트 폐기율을 함께 평가한다.
+    pub fn lexicon_preload_gate(
+        &self,
+        llm_currently_resident: bool,
+        recent_fact_drop_rate: f32,
+        skip_drop_threshold: f32,
+    ) -> crate::idle_lexicon_worker::PreloadGateDecision {
+        let tracker = crate::idle_lexicon_worker::PreemptionHoldTracker::from_counter(
+            Arc::clone(&self.interactive_hold),
+        );
+        crate::idle_lexicon_worker::evaluate_lexicon_preload_gate(
+            &tracker,
+            llm_currently_resident,
+            recent_fact_drop_rate,
+            skip_drop_threshold,
+        )
+    }
+
     pub fn privacy_epoch(&self) -> &Arc<AtomicU64> {
         &self.privacy_epoch
     }
