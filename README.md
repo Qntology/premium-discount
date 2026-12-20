@@ -219,6 +219,7 @@ python contracts/check_scenario_contracts.py      # 시나리오 계약 ↔ 생�
 python contracts/check_scenario_contracts_v3.py   # CN3 메타 체크포인트·코스 20사례 + MCDH/MCTH manifest
 python contracts/check_team_distill_contracts_v3.py --run-cargo # 팀 16 + CL-OVF 8 + OrgXSD 브리지
 python contracts/check_closed_loop_contracts.py --run-cargo      # CL-SD-01~10 폐루프 소유 시험 사슬
+python ../louis-vision/contracts/check_vision_nn_distill_v1.py --pd-root . --run-tests # LV-VNN-01..18 교차 저장소 비전 N:N 사슬
 python contracts/gen_verdict_v1.py                # 계약 JSON 재생성 (기준 변경 시)
 python contracts/gen_verdict_v2.py
 python tools/distill/train_mcdh_mcth.py --out-dir <dir> --synthetic-smoke

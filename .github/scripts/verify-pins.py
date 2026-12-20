@@ -46,7 +46,9 @@ def check_manifest_rules(manifest: Path, repo_root: Path, errs: list[str], candl
     if repo_root.name == "logis-center" and rel == "tools/cpu-embed-bench/Cargo.toml":
         return
     allow_parent_crates = (
-        (rel == "apps/Cargo.toml" and repo_root.name == "premium-discount")
+        # premium-discount's apps/ workspace is Tier 2-A: every member may
+        # point at the repository's own crates via ../../crates/*.
+        (rel.startswith("apps/") and repo_root.name == "premium-discount")
         or (rel.startswith("apps/") and repo_root.name == "louis-vision")
         or ((rel.startswith("apps/") or rel.startswith("crates/")) and repo_root.name == "logis-center")
     )

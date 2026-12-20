@@ -112,3 +112,23 @@ python contracts/check_course_nn_guard_v1.py --run-cargo
 수소·전력은 0 kg 임계치(양의 질량이면 CBAM 보고서 필수), 철강은 50,000 kg부터 보고서 필수다.
 `audit_team_corpus_v2`는 전역 ESS가 아니라 클리크 구성원별 ESS로 격리 대상을 판정하고,
 `CourseNnLedger`는 실패한 카나리아 세대의 포인터를 움직이지 않으면서 밀려난 표준 코스를 복권한다.
+
+## 6. 비전 N:N 합성 증류 브리지 (LV-VNN-15/16/18)
+
+`louis-vision/contracts/vision_nn_distill_v1.json`의 18대 비전 N:N 폐루프 중
+premium-discount가 소유한 3개 시나리오를
+`crates/premium-discount-vision-eval/src/louis_vision_nn_bridge.rs`에 구현했다.
+`apps/` 멤버이므로 `check_tier0` 경계를 넘지 않고, 기존 정준 타입
+`StratifiedTeamDescriptor`(944 B), `MetaTeamBatonCarry`(2,368 B), `PaceScale`을
+그대로 재사용한다.
+
+| 시나리오 | 핵심 불변량 |
+| --- | --- |
+| LV-VNN-15 | Quota D(0x0003) Slot 1 고정, 정안인 60회 유입에도 생존율 1.0, P2 PaceScale 15,000 → 5,000 ms, 원시 건강 데이터 반출 0 B |
+| LV-VNN-16 | Brewer-Nash 이해상충·Classified→Open·구면 DP k<5 반출 0 B, FullLockdown 2,368 B 배턴 전 바이트 0 소거, 5초 소급 프라이버시 |
+| LV-VNN-18 | P1·P2·P5 쌍대 부트스트랩 CI97.5 ≤ 0.0 ms로 Gen 0 → Gen 1 → Gen 2 승격, Gen 2b 카나리아 자동 롤백, 구 표준 코스 복권, nn-panel B1/B2/B3 스냅숏 동기화 |
+
+```bash
+cargo test --manifest-path apps/Cargo.toml -p premium-discount-vision-eval lv_vnn_ --lib -- --test-threads=1
+python ../louis-vision/contracts/check_vision_nn_distill_v1.py --pd-root . --run-tests
+```
