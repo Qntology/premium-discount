@@ -94,3 +94,21 @@ cargo test --manifest-path apps/Cargo.toml -p premium-discount-vision-eval state
 - CL-SD-01..10 폐루프 소유 시험 42개: PASS
 - 상태 전이형 Gen 0 → Gen 1 → Gen 2 및 자동 복권 E2E: PASS
 - workers wasm32-unknown-unknown check: PASS
+
+## 5. N:N 가드 1차 실행 슬라이스 (CNN-36/43/44/48)
+
+48개 전체 시나리오가 아니라, 실제 코드와 소유 시험이 있는 네 케이스만 계약으로 고정했다.
+
+- 계약: `contracts/course_nn_guard_v1.json`
+- 검증기: `contracts/check_course_nn_guard_v1.py`
+- 스텝 범위 논리곱 술어: `crates/premium-discount-eval/src/course_nn.rs`
+- 동조 클리크·fold-atomic 감사 v2: `crates/premium-discount-eval/src/synth_audit.rs`
+- 영속 N:N 원장: `apps/core/src/course_nn_ledger.rs`
+
+```bash
+python contracts/check_course_nn_guard_v1.py --run-cargo
+```
+
+수소·전력은 0 kg 임계치(양의 질량이면 CBAM 보고서 필수), 철강은 50,000 kg부터 보고서 필수다.
+`audit_team_corpus_v2`는 전역 ESS가 아니라 클리크 구성원별 ESS로 격리 대상을 판정하고,
+`CourseNnLedger`는 실패한 카나리아 세대의 포인터를 움직이지 않으면서 밀려난 표준 코스를 복권한다.

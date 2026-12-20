@@ -487,6 +487,543 @@ pub fn audit_team_corpus_full(
     }
 }
 
+// ── N:N peer-coadaptation audit and fold-atomic split guard (CNN-44) ─────────
+
+/// A team-synthesis query with the provenance needed to catch a shared macro
+/// or copycat course across different `lineage_id` strings.
+#[derive(Debug, Clone, Copy)]
+pub struct TeamSynthQueryV2<'a> {
+    pub id: &'a str,
+    pub account: &'a str,
+    pub lineage_id: &'a str,
+    pub role_slot: u16,
+    pub assisted: bool,
+    pub domain_cc: &'a str,
+    pub canonical_course_hash: &'a str,
+    /// L2-normalised behavioural signature over checkpoint choice / time residuals.
+    pub behavioral_signature: &'a [f64],
+    /// CORD counterfactual early-answer support ratio (0..=1).
+    pub cord_early_answer_fraction: f64,
+}
+
+/// Configuration for [`audit_team_corpus_v2`].  Defaults are intentionally
+/// conservative: a single-role corpus, an exposed lineage duplicate, a mixed
+/// assisted/unassisted corpus, or a low-CORD query makes the corpus unusable.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TeamAuditCfgV2 {
+    pub max_role_share: f64,
+    pub min_roles: usize,
+    pub max_lineage_dup_rate: f64,
+    pub forbid_mode_mixing: bool,
+    pub peer_coadapt_cos_threshold: f64,
+    pub min_independent_behavioral_ess: f64,
+    pub max_coadapted_clique_query_share: f64,
+    pub cord_min_early_answer_fraction: f64,
+    pub min_signature_dim: usize,
+}
+
+impl Default for TeamAuditCfgV2 {
+    fn default() -> Self {
+        Self {
+            max_role_share: 0.65,
+            min_roles: 2,
+            max_lineage_dup_rate: 0.05,
+            forbid_mode_mixing: true,
+            peer_coadapt_cos_threshold: 0.85,
+            min_independent_behavioral_ess: 2.0,
+            max_coadapted_clique_query_share: 0.45,
+            cord_min_early_answer_fraction: 0.30,
+            min_signature_dim: 1,
+        }
+    }
+}
+
+/// Result of the v2 team-corpus audit.  `detected_coadapted_cliques` are
+/// **quarantined** account clusters: callers must drop their queries before
+/// building a shared training shard even when the rest of the corpus is
+/// `Usable`.  `Unverifiable` means the corpus cannot be repaired by filtering
+/// only those clusters.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum SynthVerdictV2 {
+    Usable {
+        behavioral_ess: f64,
+        detected_coadapted_cliques: Vec<Vec<String>>,
+        quarantined_query_count: usize,
+    },
+    Unverifiable {
+        reasons: Vec<String>,
+        behavioral_ess: Option<f64>,
+        detected_coadapted_cliques: Vec<Vec<String>>,
+        quarantined_query_count: usize,
+    },
+}
+
+/// Symmetric Jacobi eigendecomposition followed by PSD projection.  Pure
+/// Rust, deterministic, and safe for wasm32: no BLAS and no global state.
+pub fn project_correlation_psd(corr: &[f64], n: usize, eig_floor: f64) -> Vec<f64> {
+    assert_eq!(corr.len(), n * n, "correlation matrix must be n*n");
+    if n == 0 {
+        return Vec::new();
+    }
+    let mut a = corr.to_vec();
+    // Symmetrise before rotating.  Callers may pass a matrix assembled with
+    // round-off differences between the two triangles.
+    for i in 0..n {
+        for j in 0..i {
+            let avg = 0.5 * (a[i * n + j] + a[j * n + i]);
+            a[i * n + j] = avg;
+            a[j * n + i] = avg;
+        }
+    }
+    let mut v = vec![0.0f64; n * n];
+    for i in 0..n {
+        v[i * n + i] = 1.0;
+    }
+
+    for _sweep in 0..64 {
+        let mut max_off = 0.0f64;
+        let (mut p, mut q) = (0usize, 1usize);
+        for i in 0..n {
+            for j in (i + 1)..n {
+                let val = a[i * n + j].abs();
+                if val > max_off {
+                    max_off = val;
+                    p = i;
+                    q = j;
+                }
+            }
+        }
+        if n < 2 || max_off < 1e-12 {
+            break;
+        }
+        let app = a[p * n + p];
+        let aqq = a[q * n + q];
+        let apq = a[p * n + q];
+        let tau = (aqq - app) / (2.0 * apq);
+        let t = if tau >= 0.0 {
+            1.0 / (tau + (1.0 + tau * tau).sqrt())
+        } else {
+            -1.0 / (-tau + (1.0 + tau * tau).sqrt())
+        };
+        let c = 1.0 / (1.0 + t * t).sqrt();
+        let s = t * c;
+
+        a[p * n + p] = app - t * apq;
+        a[q * n + q] = aqq + t * apq;
+        a[p * n + q] = 0.0;
+        a[q * n + p] = 0.0;
+        for r in 0..n {
+            if r != p && r != q {
+                let arp = a[r * n + p];
+                let arq = a[r * n + q];
+                a[r * n + p] = c * arp - s * arq;
+                a[p * n + r] = a[r * n + p];
+                a[r * n + q] = s * arp + c * arq;
+                a[q * n + r] = a[r * n + q];
+            }
+            let vrp = v[r * n + p];
+            let vrq = v[r * n + q];
+            v[r * n + p] = c * vrp - s * vrq;
+            v[r * n + q] = s * vrp + c * vrq;
+        }
+    }
+
+    let floor = eig_floor.max(0.0);
+    let mut out = vec![0.0f64; n * n];
+    for i in 0..n {
+        for j in 0..n {
+            let mut sum = 0.0f64;
+            for k in 0..n {
+                let lam = a[k * n + k].max(floor);
+                sum += v[i * n + k] * lam * v[j * n + k];
+            }
+            out[i * n + j] = sum;
+        }
+    }
+    out
+}
+
+fn unit_signature(vec: &[f64]) -> Option<Vec<f64>> {
+    if vec.iter().any(|v| !v.is_finite()) {
+        return None;
+    }
+    let norm = vec.iter().map(|x| x * x).sum::<f64>().sqrt();
+    if norm <= 1e-12 {
+        return None;
+    }
+    Some(vec.iter().map(|x| x / norm).collect())
+}
+
+fn ising_ess(weights: &[f64], corr: &[f64], n: usize) -> f64 {
+    let w_sum: f64 = weights.iter().sum();
+    let mut denom = 0.0f64;
+    for i in 0..n {
+        for j in 0..n {
+            denom += weights[i] * corr[i * n + j] * weights[j];
+        }
+    }
+    if denom > 1e-12 {
+        (w_sum * w_sum) / denom
+    } else {
+        0.0
+    }
+}
+
+/// Audits a team corpus for cross-account coadaptation that the legacy
+/// `lineage_id` equality check cannot see.  Returns `Unverifiable` when the
+/// corpus as a whole fails a quorum/mode/CORD gate, and otherwise returns the
+/// clusters the caller must quarantine before shard generation.
+pub fn audit_team_corpus_v2(
+    queries: &[TeamSynthQueryV2<'_>],
+    cfg: &TeamAuditCfgV2,
+) -> SynthVerdictV2 {
+    let n = queries.len();
+    if n == 0 {
+        return SynthVerdictV2::Unverifiable {
+            reasons: vec!["empty team corpus".to_string()],
+            behavioral_ess: None,
+            detected_coadapted_cliques: Vec::new(),
+            quarantined_query_count: 0,
+        };
+    }
+    let mut reasons = Vec::new();
+
+    // Role distribution.
+    let mut role_counts: BTreeMap<u16, usize> = BTreeMap::new();
+    for q in queries {
+        *role_counts.entry(q.role_slot).or_insert(0) += 1;
+    }
+    let max_role = role_counts.values().copied().max().unwrap_or(0);
+    let role_share = max_role as f64 / n as f64;
+    if role_share > cfg.max_role_share {
+        reasons.push(format!(
+            "role_monopoly share {role_share:.3} > {:.3}",
+            cfg.max_role_share
+        ));
+    }
+    if role_counts.len() < cfg.min_roles {
+        reasons.push(format!("{} roles < {}", role_counts.len(), cfg.min_roles));
+    }
+
+    // Explicit lineage duplication.
+    let mut lineage_accounts: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+    for q in queries {
+        lineage_accounts.entry(q.lineage_id).or_default().insert(q.account);
+    }
+    let dup_queries = queries
+        .iter()
+        .filter(|q| lineage_accounts.get(q.lineage_id).is_some_and(|a| a.len() > 1))
+        .count();
+    let dup_rate = dup_queries as f64 / n as f64;
+    if dup_rate > cfg.max_lineage_dup_rate {
+        reasons.push(format!(
+            "lineage_duplication rate {dup_rate:.3} > {:.3}",
+            cfg.max_lineage_dup_rate
+        ));
+    }
+
+    // Assisted and unassisted traces must not be mixed in one shard.
+    if cfg.forbid_mode_mixing {
+        let assisted = queries.iter().filter(|q| q.assisted).count();
+        let unassisted = n - assisted;
+        if assisted > 0 && unassisted > 0 {
+            reasons.push(format!(
+                "mode_mixing assisted={assisted} unassisted={unassisted} (SDS #8)"
+            ));
+        }
+    }
+
+    // CORD causal-faithfulness floor.
+    let cord_failures = queries
+        .iter()
+        .filter(|q| {
+            !q.cord_early_answer_fraction.is_finite()
+                || q.cord_early_answer_fraction < cfg.cord_min_early_answer_fraction
+        })
+        .count();
+    if cord_failures > 0 {
+        reasons.push(format!(
+            "cord_causal_faithfulness_failed count={cord_failures} (< {:.2})",
+            cfg.cord_min_early_answer_fraction
+        ));
+    }
+
+    // Validate signature shape and finiteness before aggregating.  A zero or
+    // malformed signature must be rejected rather than treated as independent.
+    let sig_dim = queries[0].behavioral_signature.len();
+    if sig_dim == 0 {
+        reasons.push("behavioral_signature_empty".to_string());
+    }
+    if sig_dim < cfg.min_signature_dim {
+        reasons.push(format!(
+            "behavioral_signature_dim {sig_dim} < {}",
+            cfg.min_signature_dim
+        ));
+    }
+    let mut bad_shape = 0usize;
+    let mut nonfinite = 0usize;
+    let mut zero_norm = 0usize;
+    for q in queries {
+        if q.behavioral_signature.len() != sig_dim {
+            bad_shape += 1;
+        } else if q.behavioral_signature.iter().any(|v| !v.is_finite()) {
+            nonfinite += 1;
+        } else if unit_signature(q.behavioral_signature).is_none() {
+            zero_norm += 1;
+        }
+    }
+    if bad_shape > 0 {
+        reasons.push(format!("behavioral_signature_dim_mismatch count={bad_shape}"));
+    }
+    if nonfinite > 0 {
+        reasons.push(format!("behavioral_signature_nonfinite count={nonfinite}"));
+    }
+    if zero_norm > 0 {
+        reasons.push(format!("behavioral_signature_zero_norm count={zero_norm}"));
+    }
+
+    if sig_dim == 0
+        || bad_shape > 0
+        || nonfinite > 0
+        || zero_norm > 0
+        || reasons.iter().any(|r| r.starts_with("behavioral_signature_dim "))
+    {
+        return SynthVerdictV2::Unverifiable {
+            reasons,
+            behavioral_ess: None,
+            detected_coadapted_cliques: Vec::new(),
+            quarantined_query_count: 0,
+        };
+    }
+
+    // Aggregate per account in a canonical order so the audit is shuffle
+    // invariant even for floating-point sums.
+    let mut ordered: Vec<&TeamSynthQueryV2<'_>> = queries.iter().collect();
+    ordered.sort_by(|a, b| {
+        a.account
+            .cmp(b.account)
+            .then_with(|| a.id.cmp(b.id))
+            .then_with(|| a.lineage_id.cmp(b.lineage_id))
+    });
+    let mut acct_counts: BTreeMap<&str, usize> = BTreeMap::new();
+    let mut acct_sig_sums: BTreeMap<&str, Vec<f64>> = BTreeMap::new();
+    for q in &ordered {
+        *acct_counts.entry(q.account).or_insert(0) += 1;
+        let entry = acct_sig_sums
+            .entry(q.account)
+            .or_insert_with(|| vec![0.0; sig_dim]);
+        for (dst, src) in entry.iter_mut().zip(q.behavioral_signature.iter()) {
+            *dst += *src;
+        }
+    }
+    let accounts: Vec<&str> = acct_counts.keys().copied().collect();
+    let m = accounts.len();
+    let norm_sigs_opt: Vec<Option<Vec<f64>>> = accounts
+        .iter()
+        .map(|a| unit_signature(&acct_sig_sums[a]))
+        .collect();
+    let cancelled = norm_sigs_opt.iter().filter(|sig| sig.is_none()).count();
+    if cancelled > 0 {
+        reasons.push(format!(
+            "behavioral_signature_account_cancellation count={cancelled}"
+        ));
+        return SynthVerdictV2::Unverifiable {
+            reasons,
+            behavioral_ess: None,
+            detected_coadapted_cliques: Vec::new(),
+            quarantined_query_count: 0,
+        };
+    }
+    let norm_sigs: Vec<Vec<f64>> = norm_sigs_opt.into_iter().map(Option::unwrap).collect();
+
+    // Saturating account weight.  The draft's min(1, 3*c/(c+2)) is identically
+    // 1 for every integer c >= 1, so it did not actually damp repeated-account
+    // dominance; c/(c+2) grows monotonically from 1/3 toward 1.
+    let weights: Vec<f64> = accounts
+        .iter()
+        .map(|a| {
+            let c = acct_counts[a] as f64;
+            c / (c + 2.0)
+        })
+        .collect();
+
+    let mut raw_corr = vec![0.0f64; m * m];
+    for i in 0..m {
+        raw_corr[i * m + i] = 1.0;
+        for j in (i + 1)..m {
+            let cos: f64 = norm_sigs[i]
+                .iter()
+                .zip(norm_sigs[j].iter())
+                .map(|(x, y)| x * y)
+                .sum();
+            let pos_cos = if cos.is_finite() { cos.clamp(0.0, 1.0) } else { 0.0 };
+            raw_corr[i * m + j] = pos_cos;
+            raw_corr[j * m + i] = pos_cos;
+        }
+    }
+    let psd_corr = project_correlation_psd(&raw_corr, m, 1e-8);
+    let behavioral_ess = ising_ess(&weights, &psd_corr, m);
+
+    // Connected components on the raw positive-cosine graph.  A component is
+    // quarantined when its *own* Ising ESS is below the independent quorum.
+    // Looking only at the global ESS would let a small clique slip through.
+    let mut parent: Vec<usize> = (0..m).collect();
+    fn find(parent: &mut [usize], mut x: usize) -> usize {
+        while parent[x] != x {
+            parent[x] = parent[parent[x]];
+            x = parent[x];
+        }
+        x
+    }
+    for i in 0..m {
+        for j in (i + 1)..m {
+            if raw_corr[i * m + j] >= cfg.peer_coadapt_cos_threshold {
+                let ri = find(&mut parent, i);
+                let rj = find(&mut parent, j);
+                if ri != rj {
+                    parent[ri] = rj;
+                }
+            }
+        }
+    }
+    let mut components: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+    for i in 0..m {
+        let root = find(&mut parent, i);
+        components.entry(root).or_default().push(i);
+    }
+
+    let mut detected_coadapted_cliques: Vec<Vec<String>> = Vec::new();
+    let mut quarantined_query_count = 0usize;
+    for members in components.values() {
+        if members.len() < 2 {
+            continue;
+        }
+        let k = members.len();
+        let mut sub_corr = vec![0.0f64; k * k];
+        let mut sub_weights = Vec::with_capacity(k);
+        for (a, &i) in members.iter().enumerate() {
+            sub_weights.push(weights[i]);
+            for (b, &j) in members.iter().enumerate() {
+                sub_corr[a * k + b] = psd_corr[i * m + j];
+            }
+        }
+        let clique_ess = ising_ess(&sub_weights, &sub_corr, k);
+        if clique_ess < cfg.min_independent_behavioral_ess {
+            let mut names: Vec<String> =
+                members.iter().map(|&i| accounts[i].to_string()).collect();
+            names.sort();
+            for &i in members {
+                quarantined_query_count += acct_counts[accounts[i]];
+            }
+            detected_coadapted_cliques.push(names);
+        }
+    }
+    detected_coadapted_cliques.sort();
+    let coadapted_share = quarantined_query_count as f64 / n as f64;
+    if coadapted_share > cfg.max_coadapted_clique_query_share {
+        reasons.push(format!(
+            "peer_coadapted_clique_dominance share={coadapted_share:.3} > {:.3} cliques={detected_coadapted_cliques:?}",
+            cfg.max_coadapted_clique_query_share
+        ));
+    }
+    if behavioral_ess < cfg.min_independent_behavioral_ess {
+        reasons.push(format!(
+            "behavioral_ess_below_quorum ess={behavioral_ess:.4} < {:.2}",
+            cfg.min_independent_behavioral_ess
+        ));
+    }
+
+    if reasons.is_empty() {
+        SynthVerdictV2::Usable {
+            behavioral_ess,
+            detected_coadapted_cliques,
+            quarantined_query_count,
+        }
+    } else {
+        SynthVerdictV2::Unverifiable {
+            reasons,
+            behavioral_ess: Some(behavioral_ess),
+            detected_coadapted_cliques,
+            quarantined_query_count,
+        }
+    }
+}
+
+/// Split guard knobs for [`audit_fold_atomic_split_with_cfg`].  Course hashes
+/// are always checked; the other atomic keys are opt-out for evaluation
+/// designs that deliberately hold out a whole domain (for example a
+/// cross-domain transfer study).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FoldAtomicSplitCfg {
+    pub require_account_disjoint: bool,
+    pub require_lineage_disjoint: bool,
+    pub require_domain_disjoint: bool,
+}
+
+impl Default for FoldAtomicSplitCfg {
+    fn default() -> Self {
+        Self {
+            require_account_disjoint: true,
+            require_lineage_disjoint: true,
+            require_domain_disjoint: false,
+        }
+    }
+}
+
+/// Backwards-compatible wrapper: checks course hashes, accounts and lineages
+/// always, and domains only when requested.
+pub fn audit_fold_atomic_split(
+    train: &[TeamSynthQueryV2<'_>],
+    holdout: &[TeamSynthQueryV2<'_>],
+    require_domain_disjoint: bool,
+) -> Result<(), Vec<String>> {
+    audit_fold_atomic_split_with_cfg(
+        train,
+        holdout,
+        &FoldAtomicSplitCfg {
+            require_domain_disjoint,
+            ..FoldAtomicSplitCfg::default()
+        },
+    )
+}
+
+/// Checks that no atomic unit (course, account, lineage, optionally domain)
+/// appears on both sides of a train/holdout split.  Merely comparing course
+/// hashes is not enough: the same account or lineage can leak through a
+/// different course hash.
+pub fn audit_fold_atomic_split_with_cfg(
+    train: &[TeamSynthQueryV2<'_>],
+    holdout: &[TeamSynthQueryV2<'_>],
+    cfg: &FoldAtomicSplitCfg,
+) -> Result<(), Vec<String>> {
+    let train_courses: BTreeSet<&str> = train.iter().map(|q| q.canonical_course_hash).collect();
+    let train_accounts: BTreeSet<&str> = train.iter().map(|q| q.account).collect();
+    let train_lineages: BTreeSet<&str> = train.iter().map(|q| q.lineage_id).collect();
+    let train_domains: BTreeSet<&str> = train.iter().map(|q| q.domain_cc).collect();
+    let mut leaks = Vec::new();
+    for q in holdout {
+        if train_courses.contains(q.canonical_course_hash) {
+            leaks.push(format!("course_hash_leak:{}", q.canonical_course_hash));
+        }
+        if cfg.require_account_disjoint && train_accounts.contains(q.account) {
+            leaks.push(format!("account_leak:{}", q.account));
+        }
+        if cfg.require_lineage_disjoint && train_lineages.contains(q.lineage_id) {
+            leaks.push(format!("lineage_leak:{}", q.lineage_id));
+        }
+        if cfg.require_domain_disjoint && train_domains.contains(q.domain_cc) {
+            leaks.push(format!("domain_cc_leak:{}", q.domain_cc));
+        }
+    }
+    leaks.sort();
+    leaks.dedup();
+    if leaks.is_empty() {
+        Ok(())
+    } else {
+        Err(leaks)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -622,5 +1159,132 @@ mod tests {
         let report = audit_team_corpus_full(&leaky, false, 0.8);
         assert!(!report.ok);
         assert_eq!(report.hint_or_pii_leak_count, 1);
+    }
+
+    fn v2_query<'a>(
+        id: &'a str,
+        account: &'a str,
+        lineage: &'a str,
+        role: u16,
+        domain: &'a str,
+        course: &'a str,
+        signature: &'a [f64],
+    ) -> TeamSynthQueryV2<'a> {
+        TeamSynthQueryV2 {
+            id,
+            account,
+            lineage_id: lineage,
+            role_slot: role,
+            assisted: false,
+            domain_cc: domain,
+            canonical_course_hash: course,
+            behavioral_signature: signature,
+            cord_early_answer_fraction: 0.5,
+        }
+    }
+
+    /// CNN-44: two distinct lineage ids sharing one behavioural macro must be
+    /// detected as a quarantined clique, and the split audit must catch both
+    /// course-hash and account leakage (not only course-hash leakage).
+    #[test]
+    fn cnn44_team_audit_v2_rejects_whisper_clique_and_fold_leaks() {
+        let shared_a = [0.82, -0.31, 0.44, 0.19, -0.05, 0.11, 0.02, -0.08];
+        let shared_b = [0.81, -0.32, 0.45, 0.18, -0.04, 0.10, 0.03, -0.07];
+        let whisper = [
+            v2_query("q1", "alice", "lin_alice", 0, "costco.kr", "course_a", &shared_a),
+            v2_query("q2", "bob", "lin_bob", 1, "costco.kr", "course_b", &shared_b),
+        ];
+        let verdict = audit_team_corpus_v2(&whisper, &TeamAuditCfgV2::default());
+        let SynthVerdictV2::Unverifiable {
+            reasons,
+            behavioral_ess,
+            detected_coadapted_cliques,
+            quarantined_query_count,
+        } = &verdict
+        else {
+            panic!("a whisper dyad must not pass as an independent org corpus: {verdict:?}");
+        };
+        assert!(reasons.iter().any(|r| r.contains("behavioral_ess_below_quorum")));
+        assert!(reasons.iter().any(|r| r.contains("peer_coadapted_clique_dominance")));
+        assert_eq!(detected_coadapted_cliques, &vec![vec!["alice".to_string(), "bob".to_string()]]);
+        assert_eq!(*quarantined_query_count, 2);
+        assert!(behavioral_ess.is_some_and(|ess| ess < 1.5), "{behavioral_ess:?}");
+
+        let leaked = [whisper[0]];
+        let err = audit_fold_atomic_split(&whisper, &leaked, false).unwrap_err();
+        assert!(err.iter().any(|r| r.starts_with("course_hash_leak:")));
+        assert!(err.iter().any(|r| r.starts_with("account_leak:")));
+
+        // Same account with a *different* course is still a fold leak.
+        let same_account = [v2_query("q3", "alice", "lin_new", 1, "other.kr", "course_c", &shared_a)];
+        let err = audit_fold_atomic_split(&whisper, &same_account, false).unwrap_err();
+        assert!(err.iter().any(|r| r == "account_leak:alice"), "{err:?}");
+
+        // Domain-disjoint checking is opt-in; lineage leakage is always checked.
+        let clean = [v2_query("q4", "carol", "lin_carol", 1, "costco.kr", "course_d", &shared_a)];
+        assert!(audit_fold_atomic_split(&whisper, &clean, false).is_ok());
+        let domain_err = audit_fold_atomic_split(&whisper, &clean, true).unwrap_err();
+        assert!(domain_err.iter().any(|r| r == "domain_cc_leak:costco.kr"));
+    }
+
+    /// A small coadapted clique inside a large independent corpus is returned
+    /// for quarantine even when the corpus as a whole is usable.  This is the
+    /// case a global-ESS-only audit lets through.
+    #[test]
+    fn cnn44_small_quarantined_clique_does_not_hide_behind_global_ess() {
+        let basis: Vec<Vec<f64>> = (0..5)
+            .map(|i| {
+                let mut v = vec![0.0; 5];
+                v[i] = 1.0;
+                v
+            })
+            .collect();
+        let queries = vec![
+            v2_query("q0", "a0", "l0", 0, "d0", "c0", &basis[0]),
+            v2_query("q1", "a1", "l1", 1, "d1", "c1", &basis[0]),
+            v2_query("q2", "a2", "l2", 0, "d2", "c2", &basis[1]),
+            v2_query("q3", "a3", "l3", 1, "d3", "c3", &basis[2]),
+            v2_query("q4", "a4", "l4", 0, "d4", "c4", &basis[3]),
+            v2_query("q5", "a5", "l5", 1, "d5", "c5", &basis[4]),
+        ];
+        let verdict = audit_team_corpus_v2(&queries, &TeamAuditCfgV2::default());
+        let SynthVerdictV2::Usable {
+            behavioral_ess,
+            detected_coadapted_cliques,
+            quarantined_query_count,
+        } = &verdict
+        else {
+            panic!("independent accounts should be usable: {verdict:?}");
+        };
+        assert!(*behavioral_ess > 2.0, "{behavioral_ess}");
+        assert_eq!(detected_coadapted_cliques, &vec![vec!["a0".to_string(), "a1".to_string()]]);
+        assert_eq!(*quarantined_query_count, 2);
+
+        let mut reversed = queries.clone();
+        reversed.reverse();
+        assert_eq!(verdict, audit_team_corpus_v2(&reversed, &TeamAuditCfgV2::default()));
+
+        let mut zero = queries.clone();
+        let zero_sig = [0.0; 5];
+        zero[2] = v2_query("q2", "a2", "l2", 0, "d2", "c2", &zero_sig);
+        assert!(matches!(
+            audit_team_corpus_v2(&zero, &TeamAuditCfgV2::default()),
+            SynthVerdictV2::Unverifiable { reasons, .. }
+                if reasons.iter().any(|r| r.contains("behavioral_signature_zero_norm"))
+        ));
+
+        // Two individually valid queries from one account can cancel to a
+        // zero aggregate.  That must not be mistaken for independence.
+        let neg_basis: Vec<f64> = basis[0].iter().map(|v| -v).collect();
+        let mut cancelling = queries.clone();
+        cancelling[0] = v2_query("q0a", "a0", "l0", 0, "d0", "c0", &basis[0]);
+        cancelling.push(v2_query("q0b", "a0", "l0", 0, "d0", "c0b", &neg_basis));
+        assert!(matches!(
+            audit_team_corpus_v2(&cancelling, &TeamAuditCfgV2::default()),
+            SynthVerdictV2::Unverifiable { reasons, .. }
+                if reasons
+                    .iter()
+                    .any(|r| r.contains("behavioral_signature_account_cancellation"))
+        ));
     }
 }

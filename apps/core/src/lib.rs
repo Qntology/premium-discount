@@ -8,6 +8,7 @@ pub mod analytic;
 pub mod api;
 pub mod commands;
 pub mod course_summary;
+pub mod course_nn_ledger;
 pub mod distill_basket;
 pub mod embedding;
 pub mod embeddinggemma;
@@ -76,6 +77,9 @@ pub use idle_distill::{
     recall_at_1, run_idle_distill, CanaryBaseline, CanaryReport, CanaryVerdict, GenerationPointer,
     GenerationStore, HoldGate, IdleDecision, IdleDistillConfig, IdleDistillScheduler, IdlePlan,
     IdleRunOutcome, IdleSignals,
+};
+pub use course_nn_ledger::{
+    CourseNnLedger, GenerationMetrics, GenerationRecord, COURSE_NN_LEDGER_FILE,
 };
 pub use idle_lexicon_worker::{
     evaluate_lexicon_preload_gate, run_guarded_lexicon_synthesis,
