@@ -1,47 +1,137 @@
 #!/usr/bin/env python3
-"""Unified Team-Distill v3 contract harness.
+"""Unified Team-Distill v3 + Overfit Isolation v1 contract harness.
 
 Keeps team CN3-TEAM-01..08 and CN3-81..88 disjoint from the existing
-meta-course CN3-01..20 manifest, then runs the owning Rust/Python tests.
+meta-course CN3-01..20 manifest and the new CL-OVF-01..06 overfitting
+isolation manifest, then runs the owning Rust/Python tests.
 """
-from __future__ import annotations;
+from __future__ import annotations
 
 import argparse
 import json
+import re
 import subprocess
 import sys
 from pathlib import Path
 
-
-def check_no_id_collision_with_metacourse_v3(repo_root: Path, team_cases: list[dict]) -> None:
-    meta_v3_json = repo_root / "contracts" / "course_nav_v3.json"
-    if not meta_v3_json.exists():
-        return
-    meta_doc = json.loads(meta_v3_json.read_text(encoding="utf-8"))
-    meta_ids = {c["id"] for c in meta_doc.get("cases", [])}
-    team_ids = {c["id"] for c in team_cases}
-    overlap = meta_ids & team_ids
-    if overlap:
-        raise RuntimeError(f"Contract ID collision with course_nav_v3.json: {sorted(overlap)}")
+SEALED_SEED_TOKENS = ("20261126", "2026_1126")
 
 
-def run_suite(repo_root: Path, raon_zena_root: Path | None, run_cargo: bool) -> int:
-    manifest_path = repo_root / "contracts" / "course_nav_team_v3.json"
-    doc = json.loads(manifest_path.read_text(encoding="utf-8"))
-    cases = doc["cases"]
-    if len(cases) != 16:
-        raise RuntimeError(f"Expected 16 team CN3 cases, found {len(cases)}")
+def check_no_id_collisions(
+    repo_root: Path,
+    team_cases: list[dict],
+    overfit_cases: list[dict],
+) -> None:
+    buckets: dict[str, set[str]] = {
+        "course_nav_team_v3.json": {c["id"] for c in team_cases},
+        "course_overfit_isolation_v1.json": {c["id"] for c in overfit_cases},
+    }
+    for extra in ("course_nav_v3.json", "org_xsd_v1.json"):
+        p = repo_root / "contracts" / extra
+        if p.exists():
+            doc = json.loads(p.read_text(encoding="utf-8"))
+            buckets[extra] = {c["id"] for c in doc.get("cases", [])}
+
+    names = list(buckets)
+    for i in range(len(names)):
+        for j in range(i + 1, len(names)):
+            overlap = buckets[names[i]] & buckets[names[j]]
+            if overlap:
+                raise RuntimeError(
+                    f"Contract ID collision between {names[i]} and {names[j]}: {sorted(overlap)}"
+                )
+
+
+def verify_overfit_manifest(repo_root: Path) -> list[dict]:
+    overfit_path = repo_root / "contracts" / "course_overfit_isolation_v1.json"
+    raw = overfit_path.read_text(encoding="utf-8")
+    for tok in SEALED_SEED_TOKENS:
+        if tok in raw:
+            raise RuntimeError(
+                f"Sealed holdout seed literal ({tok}) is forbidden in {overfit_path.name}"
+            )
+
+    doc = json.loads(raw)
+    if doc.get("contract") != "course_overfit_isolation_v1":
+        raise RuntimeError("Unexpected overfit contract id")
+    if doc.get("params", {}).get("holdout_policy") != "sealed_external_release_only":
+        raise RuntimeError("Overfit contract must use sealed_external_release_only")
+
+    cases = doc.get("cases", [])
+    if len(cases) != 6:
+        raise RuntimeError(f"Expected 6 CL-OVF cases, found {len(cases)}")
     ids = [c["id"] for c in cases]
     if len(set(ids)) != len(ids):
+        raise RuntimeError("Duplicate CL-OVF case ids")
+
+    covered_cn4: set[int] = set()
+    for c in cases:
+        indices = c.get("cn4_gate_indices", [])
+        if not indices or any(not (0 <= idx < 12) for idx in indices):
+            raise RuntimeError(f"Invalid cn4_gate_indices in {c['id']}: {indices}")
+        covered_cn4.update(indices)
+
+        owner_file = repo_root / c["path"]
+        if not owner_file.exists():
+            raise RuntimeError(f"Missing owning Rust harness file: {owner_file}")
+        rs_src = owner_file.read_text(encoding="utf-8")
+        pattern = rf"\bfn\s+{re.escape(c['test'])}\w*\s*\("
+        if not re.search(pattern, rs_src):
+            raise RuntimeError(f"Owning test fn '{c['test']}' not found in {owner_file}")
+
+    if covered_cn4 != set(range(12)):
+        missing = sorted(set(range(12)) - covered_cn4)
+        raise RuntimeError(
+            f"CL-OVF cases do not cover all 12 OrgXdGateInput slots; missing {missing}"
+        )
+
+    return cases
+
+
+def _case_target_root(repo_root: Path, raon_zena_root: Path | None, case: dict) -> Path | None:
+    if case.get("crate") == "premium-discount-vision-eval":
+        return repo_root / "apps"
+    if case.get("repo") == "premium-discount":
+        return repo_root
+    if case.get("repo") == "raon-zena" and raon_zena_root and raon_zena_root.exists():
+        return raon_zena_root
+    return None
+
+
+def run_suite(
+    repo_root: Path,
+    raon_zena_root: Path | None,
+    run_cargo: bool,
+    skip_overfit: bool = False,
+) -> int:
+    manifest_path = repo_root / "contracts" / "course_nav_team_v3.json"
+    doc = json.loads(manifest_path.read_text(encoding="utf-8"))
+    team_cases = doc["cases"]
+    if len(team_cases) != 16:
+        raise RuntimeError(f"Expected 16 team CN3 cases, found {len(team_cases)}")
+    team_ids = [c["id"] for c in team_cases]
+    if len(set(team_ids)) != len(team_ids):
         raise RuntimeError("Duplicate team CN3 ids")
-    check_no_id_collision_with_metacourse_v3(repo_root, cases)
+
+    overfit_cases = [] if skip_overfit else verify_overfit_manifest(repo_root)
+    check_no_id_collisions(repo_root, team_cases, overfit_cases)
 
     required_wiring_files = [
         repo_root / "workers" / "migrations" / "0020_team_distill_v3.sql",
         repo_root / "workers" / "www" / "src" / "team_distill.rs",
         repo_root / "apps" / "core" / "src" / "meta_runtime.rs",
         repo_root / "tools" / "distill" / "distill_team_mcth.py",
+        repo_root / "crates" / "premium-discount-vision-eval" / "src" / "org_xsd_gate.rs",
     ]
+    if not skip_overfit:
+        required_wiring_files.append(
+            repo_root
+            / "crates"
+            / "premium-discount-vision-eval"
+            / "src"
+            / "overfit_isolation.rs"
+        )
+
     for wf in required_wiring_files:
         if not wf.exists():
             print(f"[FAIL] Missing production wiring artifact: {wf}", file=sys.stderr)
@@ -50,6 +140,7 @@ def run_suite(repo_root: Path, raon_zena_root: Path | None, run_cargo: bool) -> 
     py_cmd = [sys.executable, str(repo_root / "tools" / "distill" / "distill_team_mcth.py")]
     subprocess.run(py_cmd, cwd=str(repo_root), check=True)
 
+    all_cases = list(team_cases) + list(overfit_cases)
     if run_cargo:
         subprocess.run(
             [
@@ -67,16 +158,25 @@ def run_suite(repo_root: Path, raon_zena_root: Path | None, run_cargo: bool) -> 
             cwd=str(repo_root / "workers"),
             check=True,
         )
-        for c in cases:
-            if c["repo"] == "premium-discount":
-                target_root = repo_root
-            elif c["repo"] == "raon-zena" and raon_zena_root and raon_zena_root.exists():
-                target_root = raon_zena_root
-            else:
+        for c in all_cases:
+            target_root = _case_target_root(repo_root, raon_zena_root, c)
+            if target_root is None:
                 continue
             subprocess.run(
                 ["cargo", "test", "-p", c["crate"], c["test"]],
                 cwd=str(target_root),
+                check=True,
+            )
+        if not skip_overfit:
+            subprocess.run(
+                [
+                    "cargo",
+                    "test",
+                    "-p",
+                    "premium-discount-vision-eval",
+                    "overfit_isolation_feeds_org_xsd_gate",
+                ],
+                cwd=str(repo_root / "apps"),
                 check=True,
             )
 
@@ -84,7 +184,11 @@ def run_suite(repo_root: Path, raon_zena_root: Path | None, run_cargo: bool) -> 
         json.dumps(
             {
                 "contract": doc["contract"],
-                "verified_cases": len(cases),
+                "overfit_contract": None
+                if skip_overfit
+                else "course_overfit_isolation_v1",
+                "verified_team_cases": len(team_cases),
+                "verified_overfit_cases": len(overfit_cases),
                 "cargo_executed": run_cargo,
                 "status": "PASS",
             },
@@ -101,9 +205,10 @@ def main() -> int:
     )
     parser.add_argument("--raon-zena-root", type=Path, default=None)
     parser.add_argument("--run-cargo", action="store_true")
+    parser.add_argument("--skip-overfit", action="store_true")
     args = parser.parse_args()
     rz = args.raon_zena_root or (args.repo_root.parent / "raon-zena")
-    return run_suite(args.repo_root, rz, args.run_cargo)
+    return run_suite(args.repo_root, rz, args.run_cargo, args.skip_overfit)
 
 
 if __name__ == "__main__":

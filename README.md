@@ -89,7 +89,7 @@ flowchart TD
 | `tools/distill/` | 오프라인 Python 자기 증류 트레이너 · shard I/O ([tools/distill/README.md](tools/distill/README.md)) |
 | `scripts/` | Windows `.bat` 빌드/시험 래퍼(CUDA · ROCm · Vulkan)와 `workers-diff/`(원본 TS 워커 ↔ workers-rs 비교 시험대) |
 | `.github/scripts/verify-pins.py` | 핀 · 순도 검증기 (아래 §7) |
-| `docs/` | [DEVLOG_2026-11.md](docs/DEVLOG_2026-11.md)(보관본), [workers-rs.md](docs/workers-rs.md) |
+| `docs/` | [DEVLOG_2026-11.md](docs/DEVLOG_2026-11.md)(보관본), [workers-rs.md](docs/workers-rs.md), [course_checkpoint_closed_loop.md](docs/course_checkpoint_closed_loop.md)(코스 체크포인트 합성 증류 폐루프) |
 | `contracts/course_nav_v3.json` | MCDH/MCTH·교차 도메인 CN3-01~20 계약 (`gen_scenario_contracts_v3.py`, `check_scenario_contracts_v3.py`) |
 | `test-support/` | TypeScript 시험용 가짜 · resolver 보조 |
 
@@ -160,7 +160,7 @@ flowchart TD
 
 ### contracts/
 
-서버 · 앱 · 소비 저장소가 맞추는 기준값입니다: `verdict_v1/v2.json`(PD-Verdict), `wallet_v1.json`(요청 서명 `pd-wallet/1`), `analytic_blob_v1.json` · `analytic_pug_v1.json`, 시나리오 계약(`course_nav` · `proactive_friction` · `contextual_rag` · `feedback_credit` · `web_analytic` · `privacy_shield`), `accessible_nav_v1` · `blind_*` 계열. 생성기(`gen_*.py` / `*.mjs`)와 검사기(`check_*.py`)가 같이 있습니다. 자세한 사용법: [contracts/README.md](contracts/README.md).
+서버 · 앱 · 소비 저장소가 맞추는 기준값입니다: `verdict_v1/v2.json`(PD-Verdict), `wallet_v1.json`(요청 서명 `pd-wallet/1`), `analytic_blob_v1.json` · `analytic_pug_v1.json`, 시나리오 계약(`course_nav` · `proactive_friction` · `contextual_rag` · `feedback_credit` · `web_analytic` · `privacy_shield`), `accessible_nav_v1` · `blind_*` 계열, 그리고 `course_overfit_isolation_v1`(CL-OVF-01~06) · `course_closed_loop_v1`(CL-SD-01~10)입니다. 생성기(`gen_*.py` / `*.mjs`)와 검사기(`check_*.py`)가 같이 있습니다. 자세한 사용법: [contracts/README.md](contracts/README.md).
 
 ### tools/distill/
 
@@ -217,6 +217,8 @@ python .github/scripts/verify-pins.py --all       # logis-center · noto-sandbox
 ```powershell
 python contracts/check_scenario_contracts.py      # 시나리오 계약 ↔ 생성기 일치, 사례마다 시험 존재 (없으면 종료 코드 1)
 python contracts/check_scenario_contracts_v3.py   # CN3 메타 체크포인트·코스 20사례 + MCDH/MCTH manifest
+python contracts/check_team_distill_contracts_v3.py --run-cargo # 팀 16 + CL-OVF 6 + OrgXSD 브리지
+python contracts/check_closed_loop_contracts.py --run-cargo      # CL-SD-01~10 폐루프 소유 시험 사슬
 python contracts/gen_verdict_v1.py                # 계약 JSON 재생성 (기준 변경 시)
 python contracts/gen_verdict_v2.py
 python tools/distill/train_mcdh_mcth.py --out-dir <dir> --synthetic-smoke
@@ -298,6 +300,7 @@ cargo test -p premium-discount-eval -j 1 -- --test-threads=1
 | [contracts/README.md](contracts/README.md) | 계약 파일 · 생성기 · PD-Verdict v1/v2 · 요청 서명 |
 | [tools/distill/README.md](tools/distill/README.md) | 증류 트레이너와 시드 규칙 |
 | [docs/workers-rs.md](docs/workers-rs.md) | TypeScript → workers-rs 이식 기록 |
+| [docs/course_checkpoint_closed_loop.md](docs/course_checkpoint_closed_loop.md) | 코스 체크포인트 OOV 방어·과적합 분리·CL-SD 폐루프 반영 및 실행 순서 |
 | [docs/DEVLOG_2026-11.md](docs/DEVLOG_2026-11.md) | **보관본**: 평가 시스템 정리(초안) 1~27절, 2026-11-19 |
 | `workers/www/README.md` | Cloudflare D1 템플릿 기본 문서(프로젝트 고유 내용 아님) |
 

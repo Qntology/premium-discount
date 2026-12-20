@@ -496,6 +496,12 @@ pub struct OovDustbinCandidate {
     pub margin_vs_none: f64,
 }
 
+/// Raw similarity above which a span is treated as a known-domain observation
+/// even when a small-sample double-centred margin is negative.  This is the
+/// same high-confidence raw band used by the soft checkpoint bridge; it keeps
+/// two spans of one known term out of the OOV discovery queue.
+const KNOWN_RAW_FALLBACK: f64 = 0.78;
+
 /// Four-tier atomic hot-swap lexicon overlay.
 pub struct BiasedTieredOverlayBank<M, E: OverlayEmbedder> {
     embedder: Arc<E>,
@@ -701,6 +707,7 @@ impl<M: Clone + Send + Sync, E: OverlayEmbedder> BiasedTieredOverlayBank<M, E> {
             let mut best_col = 0usize;
             let mut best_res = f64::NEG_INFINITY;
             let mut best_raw = 0.0f32;
+            let mut best_raw_col = 0usize;
 
             for c in 0..n_dom {
                 let res = s_ext[r][c] - row_means[r] - col_means[c] + grand_mean;
@@ -710,17 +717,33 @@ impl<M: Clone + Send + Sync, E: OverlayEmbedder> BiasedTieredOverlayBank<M, E> {
                 }
                 if (s_ext[r][c] as f32) > best_raw {
                     best_raw = s_ext[r][c] as f32;
+                    best_raw_col = c;
                 }
             }
 
             let margin_vs_none = best_res - r_none;
-            // A single-row/single-domain matrix double-centres to an all-zero
-            // residual tie. In that degenerate case the raw score against the
-            // dustbin prior is the only informative signal.
-            let wins_none = margin_vs_none > 0.0
-                || (margin_vs_none.abs() <= f64::EPSILON && (best_raw as f64) >= tau_none);
-            if wins_none {
-                let (ref dom_key, dom_tier) = active_keys[best_col];
+            // The constant NONE_CLASS column cancels out of every double-centred
+            // margin, so a positive residual margin is not sufficient evidence
+            // for a known domain.  In particular, an all-OOV multi-span query can
+            // give its least-bad span a positive margin.  Apply the raw dustbin
+            // floor first; a single-row matrix also degenerates to a zero
+            // residual tie and must fall back to the same raw-score guard.
+            let raw_floor_pass = (best_raw as f64) >= tau_none;
+            let residual_wins = margin_vs_none > 0.0 || margin_vs_none.abs() <= f64::EPSILON;
+            let known_fallback = (best_raw as f64) >= KNOWN_RAW_FALLBACK;
+            if raw_floor_pass && residual_wins {
+                let col = if margin_vs_none.abs() <= f64::EPSILON {
+                    best_raw_col
+                } else {
+                    best_col
+                };
+                let (ref dom_key, dom_tier) = active_keys[col];
+                assignments[span_idx] = Some((dom_key.clone(), dom_tier, margin_vs_none));
+            } else if known_fallback {
+                // Two spans of the same known term can have a negative
+                // small-sample residual margin even though their raw scores
+                // are both high.  Keep them out of the OOV queue.
+                let (ref dom_key, dom_tier) = active_keys[best_raw_col];
                 assignments[span_idx] = Some((dom_key.clone(), dom_tier, margin_vs_none));
             } else {
                 let ws = &spans[span_idx];
@@ -741,10 +764,12 @@ impl<M: Clone + Send + Sync, E: OverlayEmbedder> BiasedTieredOverlayBank<M, E> {
                     .collect::<Vec<_>>()
                     .join(" ");
 
-                if !matches!(
-                    route_candidate_term(&lemma_phrase),
-                    SlotRouteDecision::RejectIdLeak { .. }
-                ) {
+                if !raw_floor_pass
+                    && !matches!(
+                        route_candidate_term(&lemma_phrase),
+                        SlotRouteDecision::RejectIdLeak { .. }
+                    )
+                {
                     oov_candidates.push(OovDustbinCandidate {
                         span_index: span_idx,
                         surface_phrase,
@@ -773,6 +798,17 @@ mod tests {
             }
             let norm = v.iter().map(|x| x * x).sum::<f32>().sqrt().max(1e-6);
             v.into_iter().map(|x| x / norm).collect()
+        }
+    }
+
+    struct AxisEmbedder;
+    impl OverlayEmbedder for AxisEmbedder {
+        fn embed_unit(&self, text: &str) -> Vec<f32> {
+            match text {
+                "a" | "x" => vec![1.0, 0.0],
+                "b" | "y" => vec![0.0, 1.0],
+                _ => vec![0.0, 0.0],
+            }
         }
     }
 
@@ -916,5 +952,86 @@ mod tests {
         let (_, oov) = bank.evaluate_spans_and_detect_oov(&spans, 0.35);
         assert_eq!(oov.len(), 1);
         assert_eq!(oov[0].lemma_phrase, "탄소국경조정");
+    }
+
+    #[test]
+    fn raw_dustbin_floor_blocks_positive_margin_all_oov_multi_span_assignment() {
+        let emb = Arc::new(AxisEmbedder);
+        let bank = BiasedTieredOverlayBank::new(emb, std::iter::empty());
+        let specs = vec![
+            LexiconNodeSpec {
+                key: "domain_a".into(),
+                tier: LexiconTier::L0StaticBase,
+                payload: (),
+                semantic: None,
+                bias: vec![("a".into(), 0.22)],
+                prejudice: vec![],
+                exact: vec![],
+                surface: vec![],
+            },
+            LexiconNodeSpec {
+                key: "domain_b".into(),
+                tier: LexiconTier::L0StaticBase,
+                payload: (),
+                semantic: None,
+                bias: vec![("b".into(), 0.15)],
+                prejudice: vec![],
+                exact: vec![],
+                surface: vec![],
+            },
+        ];
+        bank.hot_swap_tier(LexiconTier::L0StaticBase, &specs)
+            .unwrap();
+
+        // The first span has a positive double-centred margin over NONE_CLASS
+        // even though its best raw similarity is only 0.22 < tau_none = 0.35.
+        let spans = vec![vec![word("x", "x", "NOUN")], vec![word("y", "y", "NOUN")]];
+        let (assigned, oov) = bank.evaluate_spans_and_detect_oov(&spans, 0.35);
+        assert!(assigned.iter().all(Option::is_none));
+        assert_eq!(oov.len(), 2);
+        assert!(oov.iter().any(|c| c.margin_vs_none > 0.0));
+        assert!(oov.iter().all(|c| (c.best_raw_similarity as f64) < 0.35));
+    }
+
+    #[test]
+    fn high_raw_duplicate_known_spans_do_not_contaminate_oov_queue() {
+        struct KnownEmbedder;
+        impl OverlayEmbedder for KnownEmbedder {
+            fn embed_unit(&self, text: &str) -> Vec<f32> {
+                match text {
+                    "a" | "known_hi" => vec![1.0, 0.0],
+                    "known_lo" => vec![0.87, (1.0f32 - 0.87f32 * 0.87f32).sqrt()],
+                    _ => vec![0.0, 0.0],
+                }
+            }
+        }
+
+        let emb = Arc::new(KnownEmbedder);
+        let bank = BiasedTieredOverlayBank::new(emb, std::iter::empty());
+        let specs = vec![LexiconNodeSpec {
+            key: "known".into(),
+            tier: LexiconTier::L0StaticBase,
+            payload: (),
+            semantic: None,
+            bias: vec![("a".into(), 1.0)],
+            prejudice: vec![],
+            exact: vec![],
+            surface: vec![],
+        }];
+        bank.hot_swap_tier(LexiconTier::L0StaticBase, &specs)
+            .unwrap();
+
+        let spans = vec![
+            vec![word("known_hi", "known_hi", "NOUN")],
+            vec![word("known_lo", "known_lo", "NOUN")],
+        ];
+        let (assigned, oov) = bank.evaluate_spans_and_detect_oov(&spans, 0.35);
+        assert!(oov.is_empty());
+        assert!(assigned
+            .iter()
+            .all(|a| a.as_ref().is_some_and(|(k, _, _)| k == "known")));
+        assert!(assigned[1]
+            .as_ref()
+            .is_some_and(|(_, _, margin)| *margin < 0.0));
     }
 }

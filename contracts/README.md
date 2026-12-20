@@ -18,7 +18,10 @@
 | `course_nav_v1.json` | 시나리오 1 타임트라이얼 코스 내비게이션 & 고스트 코칭 CN-01 ~ 12: 서브루프 축약 · 기점 보존 압축, 무점멸 번호(StickyNumberer), 3트랙 고스트(LiveGuide), CourseBrief |
 | `course_nav_v3.json` | 메타 체크포인트·코스 CN3-01 ~ 20: f64 소프트 브리지, 교차 도메인 L0 게이트, 에포크 코스 v2, 재귀 비붕괴·무재색인·카나리, 코호트 프라이버시 |
 | `course_nav_team_v3.json` | 팀 합성 증류 16 계약: CN3-TEAM-01 ~ 08(문서 별칭 CN3-01 ~ 08) + CN3-81 ~ 88. 메타코스 CN3-01 ~ 20과 ID 교집합 없음 |
-| `check_team_distill_contracts_v3.py` | 팀 16 계약 소유 시험·Python 학습기·D1/런타임 배선 존재 검사. `--run-cargo` 로 실제 시험 실행 |
+| `check_team_distill_contracts_v3.py` | 팀 16 계약 + CL-OVF 6 계약 소유 시험·Python 학습기·D1/런타임 배선 검사. `--run-cargo` 로 실제 시험 실행 |
+| `course_overfit_isolation_v1.json` | 개인→조직 합성 증류 과적합 분리 6 계약(CL-OVF-01 ~ 06): 계보 중복·ESS/I²·직교 어댑터·CORD·Quota D·N2SF/BOCPD. CN4-01 ~ 12 전 슬롯 매핑 |
+| `course_closed_loop_v1.json` | 실사용 체크포인트→OOV/사전→합성 감사→세대별 증류→반출 봉인→자동 복권의 CL-SD-01 ~ 10 폐루프 사슬과 소유 시험 |
+| `check_closed_loop_contracts.py` | CL-SD-01 ~ 10 사슬 순서·ID 무충돌·소유 시험 존재 검사. `--run-cargo` 로 사슬 순서대로 실행 |
 | `org_xsd_v1.json` | 조직·팀 CN4-01 ~ 12 정준 계약: 12 cases × Part A/B × 3 vectors = 72 vectors. 이전 문서의 CN4 번호는 `org_xsd_legacy_map.md` 참조 |
 | `org_xsd_as_built.md` | 현재 실행 코드 기준의 헤드 구조·Sinkhorn·결정론·보안·하드웨어 정본 |
 | `proactive_friction_v1.json` | 시나리오 2 실시간 마찰 · 비간섭 선제 코칭 PF-01 ~ 12: peek_live, 5중 InterruptGate · 보류 훅, 비차단 예열(45초 임대) · 서킷 브레이커, 피로도 |
@@ -32,7 +35,8 @@ python contracts/gen_scenario_contracts_v1.py   # 여섯 파일을 다시 쓴다
 python contracts/check_scenario_contracts.py    # 사례마다 시험이 있는지 (없으면 종료 코드 1)
 python contracts/gen_scenario_contracts_v3.py   # CN3 메타 체크포인트·코스 계약
 python contracts/check_scenario_contracts_v3.py # CN3 생성기·소유 시험 대조
-python contracts/check_team_distill_contracts_v3.py --run-cargo # 팀 16 계약 + Python/Rust 패리티
+python contracts/check_team_distill_contracts_v3.py --run-cargo # 팀 16 + CL-OVF 6 계약 + Python/Rust 패리티
+python contracts/check_closed_loop_contracts.py --run-cargo # CL-SD-01 ~ 10 폐루프 소유 시험 사슬
 python contracts/gen_org_xsd_v1.py              # CN4 조직·팀 정준 계약
 python contracts/check_org_xsd_v1.py            # CN4 생성기·72 벡터·소유 시험 대조
 powershell contracts/check_org_xsd_cross_runtime.ps1  # 네이티브·wasm 결정론 벡터 대조(선택)
