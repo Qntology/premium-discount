@@ -24,6 +24,8 @@
 | `check_closed_loop_contracts.py` | CL-SD-01 ~ 10 사슬 순서·ID 무충돌·소유 시험 존재 검사. `--run-cargo` 로 사슬 순서대로 실행 |
 | `course_nn_guard_v1.json` | N:N 48개 계획의 첫 실행 슬라이스(CNN-36/43/44/48): 스텝 범위 술어, 동조 클리크 감사, 영속 원장, 카나리아 복권 |
 | `check_course_nn_guard_v1.py` | 위 4개 케이스의 소유 시험 8개를 검사·실행. 나머지 CNN 범위는 계약에 `not_claimed` 로 명시 |
+| `../louis-vision/contracts/vision_nn_distill_v1.json` (교차 저장소) | 18대 비전 N:N 합성 증류 폐루프 LV-VNN-01 ~ 18. 이 저장소는 LV-VNN-15/16/18을 소유(`crates/premium-discount-vision-eval/src/louis_vision_nn_bridge.rs`) |
+| `../louis-vision/contracts/check_vision_nn_distill_v1.py` | 위 18대 사슬의 정적 감사 + 소유 Rust/Python 시험 실행. `--pd-root . --run-tests` 로 premium-discount 브리지 3건 포함 |
 | `org_xsd_v1.json` | 조직·팀 CN4-01 ~ 12 정준 계약: 12 cases × Part A/B × 3 vectors = 72 vectors. 이전 문서의 CN4 번호는 `org_xsd_legacy_map.md` 참조 |
 | `org_xsd_as_built.md` | 현재 실행 코드 기준의 헤드 구조·Sinkhorn·결정론·보안·하드웨어 정본 |
 | `proactive_friction_v1.json` | 시나리오 2 실시간 마찰 · 비간섭 선제 코칭 PF-01 ~ 12: peek_live, 5중 InterruptGate · 보류 훅, 비차단 예열(45초 임대) · 서킷 브레이커, 피로도 |
@@ -40,6 +42,7 @@ python contracts/check_scenario_contracts_v3.py # CN3 생성기·소유 시험 �
 python contracts/check_team_distill_contracts_v3.py --run-cargo # 팀 16 + CL-OVF 8 계약 + Python/Rust 패리티
 python contracts/check_closed_loop_contracts.py --run-cargo # CL-SD-01 ~ 10 폐루프 소유 시험 사슬
 python contracts/check_course_nn_guard_v1.py --run-cargo # CNN-36/43/44/48 가드 슬라이스
+python ../louis-vision/contracts/check_vision_nn_distill_v1.py --pd-root . --run-tests # LV-VNN-01..18 교차 저장소 사슬
 python contracts/gen_org_xsd_v1.py              # CN4 조직·팀 정준 계약
 python contracts/check_org_xsd_v1.py            # CN4 생성기·72 벡터·소유 시험 대조
 powershell contracts/check_org_xsd_cross_runtime.ps1  # 네이티브·wasm 결정론 벡터 대조(선택)

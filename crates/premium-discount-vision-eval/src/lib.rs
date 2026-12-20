@@ -9,6 +9,7 @@ pub mod coachmark_eval;
 pub mod cross_hygiene;
 pub mod embodied_sds;
 pub mod doc_eval;
+pub mod louis_vision_nn_bridge;
 pub mod meta_nav_gate;
 pub mod overfit_isolation;
 pub mod org_xsd_gate;
