@@ -335,6 +335,18 @@
           "crate": "premium-discount-distill",
           "path": "crates/premium-discount-distill/src/team_distill.rs",
           "test": "koopman_guard_bounds_burst_spectral_radius"
+        },
+        {
+          "repo": "premium-discount",
+          "crate": "premium-discount-distill",
+          "path": "crates/premium-discount-distill/src/org_merge.rs",
+          "test": "sub_threshold_coadaptation_blocked_from_shared_shell"
+        },
+        {
+          "repo": "premium-discount",
+          "crate": "premium-discount-distill",
+          "path": "crates/premium-discount-distill/src/org_merge.rs",
+          "test": "multi_epoch_reclamation_prevents_rank_starvation"
         }
       ]
     },
@@ -418,6 +430,12 @@
           "crate": "zena-core",
           "path": "crates/zena-core/src/team_reflex.rs",
           "test": "coach_compiler_enforces_team_gate_and_revocation"
+        },
+        {
+          "repo": "premium-discount",
+          "crate": "premium-discount-vision-eval",
+          "path": "crates/premium-discount-vision-eval/src/closed_loop_e2e.rs",
+          "test": "stateful_closed_loop_proves_gen0_gen1_gen2_gains_and_quarantine_reinstatement"
         }
       ]
     }

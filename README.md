@@ -160,7 +160,7 @@ flowchart TD
 
 ### contracts/
 
-서버 · 앱 · 소비 저장소가 맞추는 기준값입니다: `verdict_v1/v2.json`(PD-Verdict), `wallet_v1.json`(요청 서명 `pd-wallet/1`), `analytic_blob_v1.json` · `analytic_pug_v1.json`, 시나리오 계약(`course_nav` · `proactive_friction` · `contextual_rag` · `feedback_credit` · `web_analytic` · `privacy_shield`), `accessible_nav_v1` · `blind_*` 계열, 그리고 `course_overfit_isolation_v1`(CL-OVF-01~06) · `course_closed_loop_v1`(CL-SD-01~10)입니다. 생성기(`gen_*.py` / `*.mjs`)와 검사기(`check_*.py`)가 같이 있습니다. 자세한 사용법: [contracts/README.md](contracts/README.md).
+서버 · 앱 · 소비 저장소가 맞추는 기준값입니다: `verdict_v1/v2.json`(PD-Verdict), `wallet_v1.json`(요청 서명 `pd-wallet/1`), `analytic_blob_v1.json` · `analytic_pug_v1.json`, 시나리오 계약(`course_nav` · `proactive_friction` · `contextual_rag` · `feedback_credit` · `web_analytic` · `privacy_shield`), `accessible_nav_v1` · `blind_*` 계열, 그리고 `course_overfit_isolation_v1`(CL-OVF-01~08) · `course_closed_loop_v1`(CL-SD-01~10)입니다. 생성기(`gen_*.py` / `*.mjs`)와 검사기(`check_*.py`)가 같이 있습니다. 자세한 사용법: [contracts/README.md](contracts/README.md).
 
 ### tools/distill/
 
@@ -217,7 +217,7 @@ python .github/scripts/verify-pins.py --all       # logis-center · noto-sandbox
 ```powershell
 python contracts/check_scenario_contracts.py      # 시나리오 계약 ↔ 생성기 일치, 사례마다 시험 존재 (없으면 종료 코드 1)
 python contracts/check_scenario_contracts_v3.py   # CN3 메타 체크포인트·코스 20사례 + MCDH/MCTH manifest
-python contracts/check_team_distill_contracts_v3.py --run-cargo # 팀 16 + CL-OVF 6 + OrgXSD 브리지
+python contracts/check_team_distill_contracts_v3.py --run-cargo # 팀 16 + CL-OVF 8 + OrgXSD 브리지
 python contracts/check_closed_loop_contracts.py --run-cargo      # CL-SD-01~10 폐루프 소유 시험 사슬
 python contracts/gen_verdict_v1.py                # 계약 JSON 재생성 (기준 변경 시)
 python contracts/gen_verdict_v2.py

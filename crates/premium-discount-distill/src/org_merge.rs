@@ -26,7 +26,10 @@ impl LoraAdapter {
             return Err("adapter name/dimensions/rank are required".into());
         }
         if self.b.len() != self.out_dim * self.rank || self.a.len() != self.rank * self.in_dim {
-            return Err(format!("adapter {} has inconsistent factor shapes", self.name));
+            return Err(format!(
+                "adapter {} has inconsistent factor shapes",
+                self.name
+            ));
         }
         Ok(())
     }
@@ -171,11 +174,7 @@ fn jacobi_eigen_symmetric(matrix: &[f64], n: usize) -> (Vec<f64>, Vec<Vec<f64>>)
     let values = order.iter().map(|&i| a[i * n + i].max(0.0)).collect();
     let vectors = order
         .into_iter()
-        .map(|i| {
-            (0..n)
-                .map(|r| vectors[r][i])
-                .collect::<Vec<f64>>()
-        })
+        .map(|i| (0..n).map(|r| vectors[r][i]).collect::<Vec<f64>>())
         .collect();
     (values, vectors)
 }
@@ -345,7 +344,10 @@ pub fn merge_adapters(
         if adapter.out_dim != out_dim || adapter.in_dim != in_dim {
             return Err("all adapters must share dimensions".into());
         }
-        let ratio = norm_ratios.get(&adapter.name).copied().unwrap_or(f64::INFINITY);
+        let ratio = norm_ratios
+            .get(&adapter.name)
+            .copied()
+            .unwrap_or(f64::INFINITY);
         if !ratio.is_finite() || ratio > config.norm_ratio_max {
             rejected.push(adapter.name.clone());
             continue;
@@ -510,11 +512,504 @@ pub fn shared_only_error(adapters: &[LoraAdapter], merged: &MergedOrg) -> f64 {
     total / adapters.len().max(1) as f64
 }
 
+// ── ESS-quorum guarded merge and multi-epoch rank reclamation ──────────────
+
+/// 접근성 보호 특성 비트 (Quota D: 전맹 스크린리더 및 보조공학 보호 레인).
+pub const PROTECTED_ACCESSIBLE_TRAITS: u16 = 0x0003;
+
+/// 행동 상관 클리크와 탈상관 Ising ESS 가중치가 결합된 어댑터 후보.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EssAdapterCandidate {
+    pub adapter: LoraAdapter,
+    /// 동일 계정 계보 버킷 또는 행동 상관계수(ρ >= 0.85) 동조 클러스터 ID.
+    pub clique_id: String,
+    /// `ising_saturated_ess_and_weights`가 산출한 개별 유효 표본 가중치.
+    pub ess_weight: f64,
+    pub traits_mask: u16,
+}
+
+/// ESS-정족수 및 부호 합의가 강화된 조직 병합 설정.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EssGuardedMergeConfig {
+    pub base: OrgMergeConfig,
+    /// 공유 백본 SVD 투표권을 얻기 위한 최소 클리크 합산 Ising ESS.
+    pub min_shared_clique_ess: f64,
+    /// 공유 특이 성분별 최소 ESS 가중 부호 합의 비율.
+    pub min_shared_sign_consensus: f64,
+    /// 공유 랭크 + 모든 활성 전문가 랭크 합계의 상한.
+    pub max_total_rank: usize,
+    /// 노름 비율 계산에 쓰는 기준 모델 프로베니우스 노름.
+    pub base_weight_norm: f64,
+}
+
+impl Default for EssGuardedMergeConfig {
+    fn default() -> Self {
+        Self {
+            base: OrgMergeConfig {
+                shared_rank: 2,
+                expert_rank: 2,
+                norm_ratio_max: 0.15,
+            },
+            min_shared_clique_ess: 2.0,
+            min_shared_sign_consensus: 0.67,
+            max_total_rank: 8,
+            base_weight_norm: 10.0,
+        }
+    }
+}
+
+/// ESS-정족수 및 직교 진단 메타데이터가 포함된 확장 병합 결과물.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EssGuardedMergedOrg {
+    pub merged: MergedOrg,
+    pub shared_voter_cliques: Vec<String>,
+    pub quarantined_cliques: Vec<String>,
+    /// 결합 직교 기저 Q = [U_shared, B_1, ..., B_m]의 최대 비직교 오차.
+    pub max_orthogonality_error: f64,
+    pub used_total_rank: usize,
+}
+
+/// 다중 에폭 직교 전문가 슬롯 생명주기 항목.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ManagedExpertSlot {
+    pub id: String,
+    pub rank: usize,
+    pub evidence: f64,
+    pub traits_mask: u16,
+    /// 평시 14일, BOCPD 변화점 감지 시 <= 5일로 수축된 유효 반감기.
+    pub effective_half_life_days: f64,
+    pub active: bool,
+}
+
+/// 다중 에폭 직교 랭크 예산 회수 레지스트리 (CL-OVF-08).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ExpertLifecycleRegistry {
+    pub shared_rank: usize,
+    pub max_total_rank: usize,
+    pub epoch_days: f64,
+    pub min_retain_evidence: f64,
+    pub slots: Vec<ManagedExpertSlot>,
+}
+
+impl ExpertLifecycleRegistry {
+    pub fn new(
+        shared_rank: usize,
+        max_total_rank: usize,
+        epoch_days: f64,
+        min_retain_evidence: f64,
+    ) -> Self {
+        Self {
+            shared_rank,
+            max_total_rank,
+            epoch_days,
+            min_retain_evidence,
+            slots: Vec::new(),
+        }
+    }
+
+    pub fn used_rank(&self) -> usize {
+        self.shared_rank
+            + self
+                .slots
+                .iter()
+                .filter(|s| s.active)
+                .map(|s| s.rank)
+                .sum::<usize>()
+    }
+
+    /// 에폭 경계 전환: 재주행 근거를 반영하고 미달 과적합 슬롯을 퇴역시킨다.
+    /// `0x0003` Quota D 접근성 보호 슬롯은 퇴역에서 영구 면제한다.
+    pub fn advance_epoch_and_reclaim(
+        &mut self,
+        replay_evidence_by_id: &BTreeMap<String, f64>,
+    ) -> Vec<String> {
+        let mut retired = Vec::new();
+        for slot in &mut self.slots {
+            if !slot.active {
+                continue;
+            }
+            let half_life = slot.effective_half_life_days.max(0.5);
+            let decay = 2.0f64.powf(-self.epoch_days / half_life);
+            let replay = replay_evidence_by_id.get(&slot.id).copied().unwrap_or(0.0);
+            slot.evidence = slot.evidence * decay + replay;
+
+            let protected =
+                (slot.traits_mask & PROTECTED_ACCESSIBLE_TRAITS) == PROTECTED_ACCESSIBLE_TRAITS;
+            if !protected && slot.evidence < self.min_retain_evidence {
+                slot.active = false;
+                retired.push(slot.id.clone());
+            }
+        }
+        retired
+    }
+
+    pub fn try_admit(&mut self, candidate: ManagedExpertSlot) -> bool {
+        if self.used_rank() + candidate.rank <= self.max_total_rank {
+            self.slots.push(candidate);
+            true
+        } else {
+            false
+        }
+    }
+}
+
+fn bilinear_dot(u: &[f64], w: &[f64], v: &[f64], out_dim: usize, in_dim: usize) -> f64 {
+    let mut acc = 0.0;
+    for r in 0..out_dim {
+        let row = &w[r * in_dim..(r + 1) * in_dim];
+        for c in 0..in_dim {
+            acc += u[r] * row[c] * v[c];
+        }
+    }
+    acc
+}
+
+fn residual_against_shared(
+    delta: &[f64],
+    shared: &[f64],
+    basis_cols: &[Vec<f64>],
+    out_dim: usize,
+    in_dim: usize,
+) -> Vec<f64> {
+    let mut residual: Vec<f64> = delta.iter().zip(shared).map(|(d, s)| d - s).collect();
+    for _ in 0..2 {
+        for q in basis_cols {
+            for c in 0..in_dim {
+                let mut projection = 0.0;
+                for r in 0..out_dim {
+                    projection += q[r] * residual[r * in_dim + c];
+                }
+                for r in 0..out_dim {
+                    residual[r * in_dim + c] -= projection * q[r];
+                }
+            }
+        }
+    }
+    residual
+}
+
+fn orthonormalize_against(v: &mut [f64], basis: &[Vec<f64>]) {
+    for _ in 0..2 {
+        for q in basis {
+            let dot: f64 = v.iter().zip(q).map(|(x, y)| x * y).sum();
+            for (x, y) in v.iter_mut().zip(q) {
+                *x -= dot * y;
+            }
+        }
+    }
+}
+
+fn canonicalize_sign(v: &mut [f64]) {
+    let mut best_idx = 0usize;
+    let mut best_abs = -1.0f64;
+    for (i, &value) in v.iter().enumerate() {
+        if value.abs() > best_abs + 1e-14 {
+            best_abs = value.abs();
+            best_idx = i;
+        }
+    }
+    if !v.is_empty() && v[best_idx] < 0.0 {
+        for x in v {
+            *x = -*x;
+        }
+    }
+}
+
+fn build_orthogonal_expert(
+    id: &str,
+    residual: &[f64],
+    out_dim: usize,
+    in_dim: usize,
+    max_rank: usize,
+    active_basis_cols: &mut Vec<Vec<f64>>,
+) -> Option<LoraAdapter> {
+    let residual_svd = svd(residual, out_dim, in_dim);
+    let mut b_cols: Vec<Vec<f64>> = Vec::new();
+    for col in residual_svd.u.iter().take(max_rank) {
+        let mut candidate = col.clone();
+        orthonormalize_against(&mut candidate, active_basis_cols);
+        orthonormalize_against(&mut candidate, &b_cols);
+        let norm = frobenius(&candidate);
+        if norm <= 1e-10 {
+            continue;
+        }
+        for x in &mut candidate {
+            *x /= norm;
+        }
+        canonicalize_sign(&mut candidate);
+        active_basis_cols.push(candidate.clone());
+        b_cols.push(candidate);
+    }
+    if b_cols.is_empty() {
+        return None;
+    }
+
+    let rank = b_cols.len();
+    let mut b = vec![0.0; out_dim * rank];
+    for (col_idx, col) in b_cols.iter().enumerate() {
+        for r in 0..out_dim {
+            b[r * rank + col_idx] = col[r];
+        }
+    }
+    let mut a = vec![0.0; rank * in_dim];
+    for (col_idx, col) in b_cols.iter().enumerate() {
+        for c in 0..in_dim {
+            let mut sum = 0.0;
+            for r in 0..out_dim {
+                sum += col[r] * residual[r * in_dim + c];
+            }
+            a[col_idx * in_dim + c] = sum;
+        }
+    }
+    Some(LoraAdapter {
+        name: id.to_string(),
+        out_dim,
+        rank,
+        in_dim,
+        b,
+        a,
+    })
+}
+
+/// 결합 직교 기저의 최대 비직교 편차 `max |Q^T Q - I|`.
+pub fn max_orthonormality_deviation(cols: &[Vec<f64>]) -> f64 {
+    let mut max_err = 0.0f64;
+    for (i, a) in cols.iter().enumerate() {
+        for (j, b) in cols.iter().enumerate() {
+            let dot: f64 = a.iter().zip(b).map(|(x, y)| x * y).sum();
+            let expected = if i == j { 1.0 } else { 0.0 };
+            max_err = max_err.max((dot - expected).abs());
+        }
+    }
+    max_err
+}
+
+/// 임계치 미만(`norm_ratio <= 0.15`) 동조 과적합 클리크의 공유 백본 오염을
+/// ESS 정족수 + 부호 합의로 차단하고 상호 직교 전문가 여공간으로 격리한다.
+pub fn merge_adapters_ess_guarded(
+    candidates: &[EssAdapterCandidate],
+    cfg: &EssGuardedMergeConfig,
+) -> EssGuardedMergedOrg {
+    assert!(!candidates.is_empty(), "candidates must not be empty");
+    let out_dim = candidates[0].adapter.out_dim;
+    let in_dim = candidates[0].adapter.in_dim;
+    let base_norm = cfg.base_weight_norm.max(1e-12);
+
+    let mut rejected = Vec::new();
+    let mut admitted = Vec::new();
+    for candidate in candidates {
+        assert_eq!(candidate.adapter.out_dim, out_dim);
+        assert_eq!(candidate.adapter.in_dim, in_dim);
+        let ratio = frobenius(&candidate.adapter.delta()) / base_norm;
+        if !ratio.is_finite() || ratio > cfg.base.norm_ratio_max {
+            rejected.push(candidate.adapter.name.clone());
+        } else {
+            admitted.push(candidate.clone());
+        }
+    }
+
+    if admitted.is_empty() {
+        return EssGuardedMergedOrg {
+            merged: MergedOrg {
+                out_dim,
+                in_dim,
+                shared: vec![0.0; out_dim * in_dim],
+                experts: BTreeMap::new(),
+                accepted: Vec::new(),
+                rejected,
+            },
+            shared_voter_cliques: Vec::new(),
+            quarantined_cliques: Vec::new(),
+            max_orthogonality_error: 0.0,
+            used_total_rank: 0,
+        };
+    }
+
+    let mut clique_ess: BTreeMap<String, f64> = BTreeMap::new();
+    for candidate in &admitted {
+        *clique_ess.entry(candidate.clique_id.clone()).or_insert(0.0) +=
+            candidate.ess_weight.max(0.0);
+    }
+
+    let mut shared_voter_cliques = Vec::new();
+    let mut quarantined_cliques = Vec::new();
+    for (clique_id, ess) in &clique_ess {
+        if *ess >= cfg.min_shared_clique_ess {
+            shared_voter_cliques.push(clique_id.clone());
+        } else {
+            quarantined_cliques.push(clique_id.clone());
+        }
+    }
+
+    let voters: Vec<&EssAdapterCandidate> = admitted
+        .iter()
+        .filter(|candidate| {
+            clique_ess.get(&candidate.clique_id).copied().unwrap_or(0.0)
+                >= cfg.min_shared_clique_ess
+        })
+        .collect();
+
+    let max_rank_cap = cfg.max_total_rank.min(out_dim).min(in_dim);
+    let target_shared_rank = cfg.base.shared_rank.min(max_rank_cap);
+    let mut shared = vec![0.0; out_dim * in_dim];
+    let mut shared_u_cols: Vec<Vec<f64>> = Vec::new();
+
+    if !voters.is_empty() && target_shared_rank > 0 {
+        let total_ess: f64 = voters
+            .iter()
+            .map(|candidate| candidate.ess_weight.max(1e-12))
+            .sum();
+        let mut mean = vec![0.0; out_dim * in_dim];
+        for voter in &voters {
+            let weight = voter.ess_weight.max(1e-12) / total_ess;
+            for (m, d) in mean.iter_mut().zip(voter.adapter.delta()) {
+                *m += weight * d;
+            }
+        }
+
+        let mean_svd = svd(&mean, out_dim, in_dim);
+        for k in 0..target_shared_rank.min(mean_svd.singular_values.len()) {
+            let uk = &mean_svd.u[k];
+            let vk = &mean_svd.vt[k];
+            let sigma = mean_svd.singular_values[k];
+
+            let mut pos_ess = 0.0;
+            let mut neg_ess = 0.0;
+            for voter in &voters {
+                let projection = bilinear_dot(uk, &voter.adapter.delta(), vk, out_dim, in_dim);
+                if projection > 1e-12 {
+                    pos_ess += voter.ess_weight.max(1e-12);
+                } else if projection < -1e-12 {
+                    neg_ess += voter.ess_weight.max(1e-12);
+                }
+            }
+            let agreement = pos_ess.max(neg_ess) / total_ess;
+            if agreement < cfg.min_shared_sign_consensus {
+                continue;
+            }
+
+            shared_u_cols.push(uk.clone());
+            for r in 0..out_dim {
+                for c in 0..in_dim {
+                    shared[r * in_dim + c] += sigma * uk[r] * vk[c];
+                }
+            }
+        }
+    }
+
+    let mut active_basis_cols = shared_u_cols;
+    let mut experts = BTreeMap::new();
+    let mut normal_indices = Vec::new();
+    let mut quarantined_groups: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+    for (idx, candidate) in admitted.iter().enumerate() {
+        if clique_ess.get(&candidate.clique_id).copied().unwrap_or(0.0) >= cfg.min_shared_clique_ess
+        {
+            normal_indices.push(idx);
+        } else {
+            quarantined_groups
+                .entry(candidate.clique_id.clone())
+                .or_default()
+                .push(idx);
+        }
+    }
+    normal_indices.sort_by(|&ia, &ib| {
+        let a = &admitted[ia];
+        let b = &admitted[ib];
+        let a_protected =
+            (a.traits_mask & PROTECTED_ACCESSIBLE_TRAITS) == PROTECTED_ACCESSIBLE_TRAITS;
+        let b_protected =
+            (b.traits_mask & PROTECTED_ACCESSIBLE_TRAITS) == PROTECTED_ACCESSIBLE_TRAITS;
+        b_protected
+            .cmp(&a_protected)
+            .then_with(|| a.adapter.name.cmp(&b.adapter.name))
+    });
+
+    for idx in normal_indices {
+        let remaining = max_rank_cap.saturating_sub(active_basis_cols.len());
+        let alloc_rank = cfg.base.expert_rank.min(remaining);
+        if alloc_rank == 0 {
+            break;
+        }
+        let candidate = &admitted[idx];
+        let residual = residual_against_shared(
+            &candidate.adapter.delta(),
+            &shared,
+            &active_basis_cols,
+            out_dim,
+            in_dim,
+        );
+        if let Some(expert) = build_orthogonal_expert(
+            &candidate.adapter.name,
+            &residual,
+            out_dim,
+            in_dim,
+            alloc_rank,
+            &mut active_basis_cols,
+        ) {
+            experts.insert(expert.name.clone(), expert);
+        }
+    }
+
+    for (clique_id, member_indices) in quarantined_groups {
+        let remaining = max_rank_cap.saturating_sub(active_basis_cols.len());
+        let alloc_rank = cfg.base.expert_rank.min(1).min(remaining);
+        if alloc_rank == 0 {
+            break;
+        }
+        let mut mean_delta = vec![0.0; out_dim * in_dim];
+        for &idx in &member_indices {
+            for (m, d) in mean_delta.iter_mut().zip(admitted[idx].adapter.delta()) {
+                *m += d / member_indices.len() as f64;
+            }
+        }
+        let residual =
+            residual_against_shared(&mean_delta, &shared, &active_basis_cols, out_dim, in_dim);
+        if let Some(expert) = build_orthogonal_expert(
+            &format!("quarantined::{clique_id}"),
+            &residual,
+            out_dim,
+            in_dim,
+            alloc_rank,
+            &mut active_basis_cols,
+        ) {
+            experts.insert(expert.name.clone(), expert);
+        }
+    }
+
+    let max_orthogonality_error = max_orthonormality_deviation(&active_basis_cols);
+    let used_total_rank = active_basis_cols.len();
+    let accepted = admitted
+        .iter()
+        .map(|candidate| candidate.adapter.name.clone())
+        .collect();
+
+    EssGuardedMergedOrg {
+        merged: MergedOrg {
+            out_dim,
+            in_dim,
+            shared,
+            experts,
+            accepted,
+            rejected,
+        },
+        shared_voter_cliques,
+        quarantined_cliques,
+        max_orthogonality_error,
+        used_total_rank,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn synthetic_adapter(name: &str, out: usize, rank: usize, input: usize, seed: usize) -> LoraAdapter {
+    fn synthetic_adapter(
+        name: &str,
+        out: usize,
+        rank: usize,
+        input: usize,
+        seed: usize,
+    ) -> LoraAdapter {
         let mut b = vec![0.0; out * rank];
         let mut a = vec![0.0; rank * input];
         for i in 0..out {
@@ -599,8 +1094,14 @@ mod tests {
         let merged_err = merged_reconstruction_error(&adapters, &merged);
         let naive_err = naive_average_error(&adapters);
         let shared_err = shared_only_error(&adapters, &merged);
-        assert!(merged_err < naive_err, "merged={merged_err} naive={naive_err}");
-        assert!(merged_err < shared_err, "merged={merged_err} shared={shared_err}");
+        assert!(
+            merged_err < naive_err,
+            "merged={merged_err} naive={naive_err}"
+        );
+        assert!(
+            merged_err < shared_err,
+            "merged={merged_err} shared={shared_err}"
+        );
         assert_eq!(merged.accepted.len(), 4);
         assert!(merged.rejected.is_empty());
     }
@@ -652,14 +1153,195 @@ mod tests {
         for i in 0..decomp.singular_values.len() {
             for r in 0..2 {
                 for c in 0..3 {
-                    rebuilt[r * 3 + c] += decomp.singular_values[i]
-                        * decomp.u[i][r]
-                        * decomp.vt[i][c];
+                    rebuilt[r * 3 + c] +=
+                        decomp.singular_values[i] * decomp.u[i][r] * decomp.vt[i][c];
                 }
             }
         }
         for (x, y) in a.iter().zip(&rebuilt) {
             assert!((x - y).abs() < 1e-9, "{a:?} vs {rebuilt:?}");
         }
+    }
+
+    fn adapter_from_dense(
+        name: &str,
+        dim: usize,
+        dense: Vec<f64>,
+        target_norm: f64,
+    ) -> LoraAdapter {
+        let norm = frobenius(&dense).max(1e-12);
+        let scaled: Vec<f64> = dense.into_iter().map(|x| x * target_norm / norm).collect();
+        let decomp = svd(&scaled, dim, dim);
+        let rank = decomp.singular_values.len();
+        let mut b = vec![0.0; dim * rank];
+        let mut a = vec![0.0; rank * dim];
+        for k in 0..rank {
+            let sqrt_sigma = decomp.singular_values[k].sqrt();
+            for r in 0..dim {
+                b[r * rank + k] = decomp.u[k][r] * sqrt_sigma;
+            }
+            for c in 0..dim {
+                a[k * dim + c] = decomp.vt[k][c] * sqrt_sigma;
+            }
+        }
+        LoraAdapter {
+            name: name.into(),
+            out_dim: dim,
+            rank,
+            in_dim: dim,
+            b,
+            a,
+        }
+    }
+
+    #[test]
+    fn sub_threshold_coadaptation_blocked_from_shared_shell() {
+        let d = 8usize;
+        let w0 = 10.0;
+
+        let mut s1 = vec![0.0; d * d];
+        s1[0] = 0.62;
+        s1[d + 1] = 0.54;
+        s1[2 * d + 2] = 0.36;
+        let mut s2 = vec![0.0; d * d];
+        s2[0] = 0.60;
+        s2[d + 1] = 0.56;
+        s2[3 * d + 3] = 0.35;
+
+        let mut candidates = vec![
+            EssAdapterCandidate {
+                adapter: adapter_from_dense("squad_dom06_std", d, s1, 0.09 * w0),
+                clique_id: "clique_std_1".into(),
+                ess_weight: 4.2,
+                traits_mask: 0,
+            },
+            EssAdapterCandidate {
+                adapter: adapter_from_dense("squad_dom02_std", d, s2, 0.09 * w0),
+                clique_id: "clique_std_2".into(),
+                ess_weight: 4.0,
+                traits_mask: 0,
+            },
+        ];
+
+        let trio_ess = 9.0 / (3.0 + 6.0 * 0.95);
+        for j in 0..3 {
+            let mut c = vec![0.0; d * d];
+            c[0] = 0.12;
+            c[5 * d + 5] = 0.98 + 0.01 * (j as f64);
+            c[6 * d + 5] = 0.05 * ((j as f64) - 1.0);
+            candidates.push(EssAdapterCandidate {
+                adapter: adapter_from_dense(&format!("solo_coadapt_{j}"), d, c, 0.13 * w0),
+                clique_id: "clique_coadapt_millsheet".into(),
+                ess_weight: trio_ess / 3.0,
+                traits_mask: 0,
+            });
+        }
+
+        let raw_adapters: Vec<LoraAdapter> = candidates
+            .iter()
+            .map(|candidate| candidate.adapter.clone())
+            .collect();
+        let ratios = raw_adapters
+            .iter()
+            .map(|adapter| (adapter.name.clone(), frobenius(&adapter.delta()) / w0))
+            .collect::<BTreeMap<_, _>>();
+        let naive = merge_adapters(
+            &raw_adapters,
+            &ratios,
+            &OrgMergeConfig {
+                shared_rank: 2,
+                expert_rank: 2,
+                norm_ratio_max: 0.15,
+            },
+        )
+        .unwrap();
+        let naive_bleed = naive.shared[5 * d + 5].abs() / frobenius(&naive.shared);
+        assert!(
+            naive_bleed > 0.85,
+            "naive unweighted SVD must be polluted: {naive_bleed}"
+        );
+
+        let guarded = merge_adapters_ess_guarded(&candidates, &EssGuardedMergeConfig::default());
+        let guarded_bleed =
+            guarded.merged.shared[5 * d + 5].abs() / frobenius(&guarded.merged.shared);
+        assert_eq!(
+            guarded.quarantined_cliques,
+            vec!["clique_coadapt_millsheet".to_string()]
+        );
+        assert!(
+            guarded_bleed < 1e-12,
+            "shared shell polluted: {guarded_bleed}"
+        );
+        assert!(guarded.max_orthogonality_error < 1e-12);
+        assert!(guarded.used_total_rank <= 8);
+        assert!(guarded
+            .merged
+            .experts
+            .contains_key("quarantined::clique_coadapt_millsheet"));
+    }
+
+    #[test]
+    fn multi_epoch_reclamation_prevents_rank_starvation() {
+        let mut registry = ExpertLifecycleRegistry::new(2, 8, 14.0, 2.0);
+        assert!(registry.try_admit(ManagedExpertSlot {
+            id: "quota_d_0x0003".into(),
+            rank: 2,
+            evidence: 4.2,
+            traits_mask: PROTECTED_ACCESSIBLE_TRAITS,
+            effective_half_life_days: 14.0,
+            active: true,
+        }));
+        assert!(registry.try_admit(ManagedExpertSlot {
+            id: "transient_overfit_pair_a".into(),
+            rank: 2,
+            evidence: 2.1,
+            traits_mask: 0,
+            effective_half_life_days: 14.0,
+            active: true,
+        }));
+        assert!(registry.try_admit(ManagedExpertSlot {
+            id: "transient_overfit_bocpd_b".into(),
+            rank: 2,
+            evidence: 2.4,
+            traits_mask: 0,
+            effective_half_life_days: 4.5,
+            active: true,
+        }));
+        assert_eq!(registry.used_rank(), 8);
+
+        assert!(!registry.try_admit(ManagedExpertSlot {
+            id: "squad_dom10_med_claim".into(),
+            rank: 2,
+            evidence: 4.9,
+            traits_mask: 0,
+            effective_half_life_days: 14.0,
+            active: true,
+        }));
+
+        let retired = registry.advance_epoch_and_reclaim(&BTreeMap::new());
+        assert_eq!(retired.len(), 2);
+        assert_eq!(registry.used_rank(), 4);
+        assert!(registry
+            .slots
+            .iter()
+            .any(|slot| slot.id == "quota_d_0x0003" && slot.active));
+
+        assert!(registry.try_admit(ManagedExpertSlot {
+            id: "squad_dom10_med_claim".into(),
+            rank: 2,
+            evidence: 4.9,
+            traits_mask: 0,
+            effective_half_life_days: 14.0,
+            active: true,
+        }));
+        assert!(registry.try_admit(ManagedExpertSlot {
+            id: "squad_dom11_labor_payroll".into(),
+            rank: 2,
+            evidence: 4.6,
+            traits_mask: 0,
+            effective_half_life_days: 14.0,
+            active: true,
+        }));
+        assert_eq!(registry.used_rank(), 8);
     }
 }

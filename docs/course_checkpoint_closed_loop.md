@@ -1,6 +1,6 @@
 # 코스 체크포인트 합성 증류 폐루프 반영 노트
 
-`코스 체크포인트 합성 증류 고도화.md`의 교차 검증 결과를 현재 `premium-discount` 소스에 반영한 내역이다.
+`코스 체크포인트 합성 증류 고도화.md`와 `코스 체크포인트 합성 증류 검증.md`의 교차 검증 결과를 현재 `premium-discount` 소스에 반영한 내역이다.
 기존 소스에 이미 있던 5슬롯 사전, MRL/Q8M1, VocabPlan, 팀 배턴-DAG, ESS/RFA/DP, CORD,
 N2SF·QuarantineLedger 구현은 재사용하고, 문서가 지적한 실제 격차와 신규 검증 자산을 연결했다.
 
@@ -19,12 +19,14 @@ N2SF·QuarantineLedger 구현은 재사용하고, 문서가 지적한 실제 격
   - `raw_dustbin_floor_blocks_positive_margin_all_oov_multi_span_assignment`
   - `high_raw_duplicate_known_spans_do_not_contaminate_oov_queue`
 
-### 1.2 개인→조직 과적합 분리 (CL-OVF-01..06)
+### 1.2 개인→조직 과적합 분리 (CL-OVF-01..08)
 
 - 계약: `contracts/course_overfit_isolation_v1.json`
 - 실행 하네스: `crates/premium-discount-vision-eval/src/overfit_isolation.rs`
 - OrgXSD 연결: `OverfitIsolationEvidence -> OrgXdGateInput -> GateReportV1`
-- CN4-01..12 슬롯을 6개 시나리오가 모두 덮는지 정적 감사한다.
+- CN4-01..12 슬롯과 DOM-01..18 도메인 팩을 8개 시나리오가 모두 덮는지 정적 감사한다.
+- `merge_adapters_ess_guarded`가 노름 게이트를 통과한 임계치 미만 동조 클리크의 공유 SVD 투표를 박탈하고, 특이 성분별 ESS 부호 합의와 상호 직교 전문가 여공간으로 격리한다.
+- `ExpertLifecycleRegistry`가 14일 감쇠·BOCPD 수축 반감기로 만료 과적합 슬롯을 퇴역시키고 직교 랭크 예산을 회수한다. Quota D(0x0003) 보호 슬롯은 영구 유지한다.
 - 봉인 홀드아웃 시드 리터럴은 계약 JSON에 넣지 않고 `sealed_external_release_only`만 기록한다.
 
 검증 범위:
@@ -37,6 +39,8 @@ N2SF·QuarantineLedger 구현은 재사용하고, 문서가 지적한 실제 격
 | CL-OVF-04 | 앱↔웹/Field-3D 토픽 0 누출, CORD 사후 합리화 지름길 기각 |
 | CL-OVF-05 | Quota D Slot 1 고정, PaceScale 기기 내 정규화, E3 비열등성 |
 | CL-OVF-06 | Brewer-Nash·레드라인 풀링 차단, Classified→Open 0B, BOCPD 반감기 수축 |
+| CL-OVF-07 | 임계치 미만 동조 3인조(ρ=0.95, 각 norm_ratio=0.13) 공유 쉘 투표 박탈, CBAM 50톤 조건 병존 |
+| CL-OVF-08 | 다중 에폭 만료 과적합 슬롯 퇴역·랭크 회수, DOM-09/10/11 신규 분대 수용 |
 
 > 검토 중 `merged_reconstruction_error`를 `deterministic_error < 1e-9`에 직접 넣으면
 > 상호 직교 전문가 기저의 의도된 재구성 trade-off까지 결정론 실패로 오인함을 확인했다.
@@ -47,7 +51,8 @@ N2SF·QuarantineLedger 구현은 재사용하고, 문서가 지적한 실제 격
 - 계약: `contracts/course_closed_loop_v1.json`
 - 실행기: `contracts/check_closed_loop_contracts.py`
 - 10개 시나리오의 인과 순서와 각 단계의 소유 Rust 시험을 고정했다.
-- `--run-cargo`는 CL-SD-01부터 CL-SD-10까지 순서대로 39개 소유 시험을 실행한다.
+- `--run-cargo`는 CL-SD-01부터 CL-SD-10까지 순서대로 42개 소유 시험을 실행한다.
+- `crates/premium-discount-vision-eval/src/closed_loop_e2e.rs`가 단일 가변 상태 원장에서 Gen 0 → Gen 1 → Gen 2 세대 승격, Gen 2b 카나리아 회귀, QuarantineLedger 자동 복권까지 연속 검증한다.
 
 ## 2. 실행 순서
 
@@ -55,11 +60,15 @@ N2SF·QuarantineLedger 구현은 재사용하고, 문서가 지적한 실제 격
 # 1) OOV 더스트빈·5슬롯 회귀
 cargo test -p premium-discount-nms lexicon_overlay --lib
 
-# 2) 팀 16 + CL-OVF 6 계약, Python/Rust 패리티, OrgXSD 브리지
+# 2) ESS 정족수 직교 병합 및 다중 에폭 랭크 회수
+cargo test -p premium-discount-distill org_merge --lib
+
+# 3) 팀 16 + CL-OVF 8 계약, Python/Rust 패리티, OrgXSD 브리지
 python contracts/check_team_distill_contracts_v3.py --run-cargo
 
-# 3) CL-SD-01..10 폐루프 소유 시험 사슬
+# 4) CL-SD-01..10 폐루프 소유 시험 사슬 + 상태 전이형 E2E
 python contracts/check_closed_loop_contracts.py --run-cargo
+cargo test --manifest-path apps/Cargo.toml -p premium-discount-vision-eval stateful_closed_loop --lib
 ```
 
 `premium-discount-vision-eval`과 `premium-discount-app`은 루트가 아니라 `apps` 워크스페이스 멤버다.
@@ -79,5 +88,9 @@ python contracts/check_closed_loop_contracts.py --run-cargo
 ## 4. 이번 검증 결과
 
 - `premium-discount-nms` lexicon overlay: 6 passed
-- 팀 16 + CL-OVF 6 계약 및 OrgXSD 브리지: PASS
-- CL-SD-01..10 폐루프 소유 시험 39개: PASS
+- `premium-discount-distill` ESS/직교 병합·랭크 회수: 5 passed
+- `premium-discount-vision-eval` 전체 lib: 181 passed
+- 팀 16 + CL-OVF 8 계약 및 OrgXSD 브리지: PASS
+- CL-SD-01..10 폐루프 소유 시험 42개: PASS
+- 상태 전이형 Gen 0 → Gen 1 → Gen 2 및 자동 복권 E2E: PASS
+- workers wasm32-unknown-unknown check: PASS

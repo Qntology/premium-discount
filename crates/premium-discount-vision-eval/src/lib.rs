@@ -4,6 +4,7 @@
 
 pub mod blind_desktop_web;
 pub mod blind_world;
+pub mod closed_loop_e2e;
 pub mod coachmark_eval;
 pub mod cross_hygiene;
 pub mod embodied_sds;
