@@ -9,6 +9,7 @@ pub mod cross_hygiene;
 pub mod embodied_sds;
 pub mod doc_eval;
 pub mod meta_nav_gate;
+pub mod overfit_isolation;
 pub mod org_xsd_gate;
 pub mod release_seal;
 pub mod screen_eval;

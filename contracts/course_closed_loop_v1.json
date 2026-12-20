@@ -1,0 +1,425 @@
+{
+  "contract": "course_closed_loop_v1",
+  "scenario": "course_checkpoint_synth_distill_closed_loop",
+  "title": "개인·조직 코스 체크포인트에서 합성 증류 세대 개선·자동 복권까지 잇는 10대 폐루프 계약",
+  "params": {
+    "diag_seed": 20260501,
+    "holdout_policy": "sealed_external_release_only",
+    "holdout_episodes": 240,
+    "paired_bootstrap_iterations": 10000,
+    "protected_accessible_traits_hex": "0x0003",
+    "max_solo_steps": 10,
+    "max_team_steps": 16,
+    "vocab_plan_size": 16384,
+    "mcdh_params": 5916672,
+    "mcth_params": 2777088,
+    "orthogonal_role_adapter_bytes": 34816
+  },
+  "chain": [
+    "CL-SD-01",
+    "CL-SD-02",
+    "CL-SD-03",
+    "CL-SD-04",
+    "CL-SD-05",
+    "CL-SD-06",
+    "CL-SD-07",
+    "CL-SD-08",
+    "CL-SD-09",
+    "CL-SD-10"
+  ],
+  "cases": [
+    {
+      "id": "CL-SD-01",
+      "stage": "cold_start_oov",
+      "title": "콜드스타트 OOV 포착 및 더스트빈 퇴화 방어",
+      "given": "CT-26-031 CBAM 내재배출량 50톤 면제 질의, 전수 OOV 2스팬, 범용 용언",
+      "mechanism": "식별자·기능어 배제 → 5슬롯 surface/exact 라우팅 → raw dustbin floor 및 고신뢰 known fallback",
+      "pass_criteria": [
+        "identifier_leaks == 0",
+        "function_word_oov == 0",
+        "all_oov_positive_margin_misassignment == 0",
+        "duplicate_known_oov_contamination == 0"
+      ],
+      "owners": [
+        {
+          "repo": "premium-discount",
+          "crate": "premium-discount-nms",
+          "path": "crates/premium-discount-nms/src/lexicon_overlay.rs",
+          "test": "slot_router_blocks_ids_and_protects_short_latin_boundaries"
+        },
+        {
+          "repo": "premium-discount",
+          "crate": "premium-discount-nms",
+          "path": "crates/premium-discount-nms/src/lexicon_overlay.rs",
+          "test": "surface_slot_prevents_orderly_false_positive_while_allowing_josa_peel"
+        },
+        {
+          "repo": "premium-discount",
+          "crate": "premium-discount-nms",
+          "path": "crates/premium-discount-nms/src/lexicon_overlay.rs",
+          "test": "raw_dustbin_floor_blocks_positive_margin_all_oov_multi_span_assignment"
+        }
+      ]
+    },
+    {
+      "id": "CL-SD-02",
+      "stage": "solo_causal_credit",
+      "title": "개인 체크포인트 인과 신용 할당 및 L3·VocabPlan 동적 편입",
+      "given": "슬롯 1 함정 회피, 둔속 1회·고속 Premium 3회, 본인인증 잠금, committed 결승",
+      "mechanism": "frozen span 차감·route_marks_v2·PositionDebiasedTally·grade +2 승격·64 정렬 VocabPlan 잠금",
+      "pass_criteria": [
+        "neutral_false_promotion == 0",
+        "trap_z <= -2.0",
+        "vocab_size % 64 == 0",
+        "promoted_token_retention == 1.0"
+      ],
+      "owners": [
+        {
+          "repo": "premium-discount",
+          "crate": "premium-discount-nav",
+          "path": "crates/premium-discount-nav/src/trial.rs",
+          "test": "cn245_route_marks_v2_blocks_slow_lost_wanderer_and_broken_step_whitewashing"
+        },
+        {
+          "repo": "premium-discount",
+          "crate": "premium-discount-nav",
+          "path": "crates/premium-discount-nav/src/lexicon_verifier.rs",
+          "test": "privacy_lock_purges_5_second_lookback_and_zeroizes_hashes"
+        },
+        {
+          "repo": "premium-discount",
+          "crate": "premium-discount-quant",
+          "path": "crates/premium-discount-quant/src/mrl_q8m1.rs",
+          "test": "vocab_plan_prioritizes_promoted_lexicon_tokens_within_64_multiple"
+        },
+        {
+          "repo": "premium-discount",
+          "crate": "premium-discount-app",
+          "path": "apps/core/src/qwen35.rs",
+          "test": "overlay_vocab_plan_preserves_promoted_tokens"
+        }
+      ]
+    },
+    {
+      "id": "CL-SD-03",
+      "stage": "solo_synth_distill",
+      "title": "반사실적 합성 코퍼스 감사 및 유휴 MCDH 증류",
+      "given": "병목·우회 체크포인트와 L3 신조어 시드, 유휴 증류 중 대화형 인터럽트",
+      "mechanism": "InteractiveHoldGuard 양보 → 5축 변이·MAD⁻ 중복 제거 → CORD·합성 감사 → MCDH 동결",
+      "pass_criteria": [
+        "interactive_mirror_ms <= 600",
+        "duplicate_suppression_recall == 1.0",
+        "hint_leaks == 0",
+        "corpus_fingerprint_sha256_len == 64",
+        "mcdh_params == 5916672"
+      ],
+      "owners": [
+        {
+          "repo": "premium-discount",
+          "crate": "premium-discount-mcp",
+          "path": "crates/premium-discount-mcp/src/client.rs",
+          "test": "cr05_interactive_holds_defer_runs_and_try_lock_for_gives_up_in_time"
+        },
+        {
+          "repo": "premium-discount",
+          "crate": "premium-discount-sds",
+          "path": "crates/premium-discount-sds/src/ring_moments.rs",
+          "test": "censored_tau_survives_duplicate_contamination_where_plain_tau_saturates"
+        },
+        {
+          "repo": "premium-discount",
+          "crate": "premium-discount-eval",
+          "path": "crates/premium-discount-eval/src/synth_audit.rs",
+          "test": "cn308_sha256_fingerprint_is_64_hex_shuffle_invariant_and_catches_hint_leak"
+        },
+        {
+          "repo": "premium-discount",
+          "crate": "premium-discount-distill",
+          "path": "crates/premium-discount-distill/src/causal_distill.rs",
+          "test": "cord_and_causal_neg_filters_enforce_faithfulness"
+        },
+        {
+          "repo": "premium-discount",
+          "crate": "premium-discount-distill",
+          "path": "crates/premium-discount-distill/src/mcdh.rs",
+          "test": "synthetic_head_has_exact_manifest_parameter_count"
+        }
+      ]
+    },
+    {
+      "id": "CL-SD-04",
+      "stage": "cross_space_alignment",
+      "title": "768d·384d·256d MRL/Procrustes/Q8M1 정렬 브리지",
+      "given": "EmbeddingGemma 768d 디스크립터를 Granite 384d와 팀 256d 와이어로 이관",
+      "mechanism": "F64 unit_64 MRL 절삭 → 블록 직교 Procrustes → 36B Q8M1 직렬화",
+      "pass_criteria": [
+        "unit_norm_error < 1e-15",
+        "q8_max_cosine_distortion < 0.002",
+        "cache_bytes_per_10k <= 4.12MiB"
+      ],
+      "owners": [
+        {
+          "repo": "premium-discount",
+          "crate": "premium-discount-quant",
+          "path": "crates/premium-discount-quant/src/mrl_q8m1.rs",
+          "test": "g768_slices_cleanly_to_256d_q8m1_288_bytes"
+        },
+        {
+          "repo": "premium-discount",
+          "crate": "premium-discount-quant",
+          "path": "crates/premium-discount-quant/src/mrl_q8m1.rs",
+          "test": "g384_can_emit_384d_q8m1_432_bytes"
+        },
+        {
+          "repo": "premium-discount",
+          "crate": "premium-discount-distill",
+          "path": "crates/premium-discount-distill/src/procrustes.rs",
+          "test": "block_procrustes_recovers_rotated_prefixes_without_cross_shell_leakage"
+        },
+        {
+          "repo": "premium-discount",
+          "crate": "premium-discount-distill",
+          "path": "crates/premium-discount-distill/src/procrustes.rs",
+          "test": "fp64_prefix_norms_are_preserved_by_block_rotation"
+        }
+      ]
+    },
+    {
+      "id": "CL-SD-05",
+      "stage": "team_baton_dag",
+      "title": "70 인터리빙 배턴-DAG 수렴 및 임계경로 지름길",
+      "given": "2인 4+4스텝 70 인터리빙, A0 4×4 ZZD1 변경 타일 2홉 점프",
+      "mechanism": "Mazurkiewicz 정준 team_dag_hash → 16스텝 무중복 축약 → 임계경로 지름길 승격",
+      "pass_criteria": [
+        "canonical_hashes == 1",
+        "team_steps <= 16",
+        "adjacent_duplicates == 0",
+        "two_hop_trace == 1.0"
+      ],
+      "owners": [
+        {
+          "repo": "premium-discount",
+          "crate": "premium-discount-nav",
+          "path": "crates/premium-discount-nav/src/team.rs",
+          "test": "seventy_interleavings_converge_to_one_hash"
+        },
+        {
+          "repo": "premium-discount",
+          "crate": "premium-discount-nav",
+          "path": "crates/premium-discount-nav/src/team.rs",
+          "test": "repeated_baton_hub_returns_never_exceed_sixteen_or_duplicate_adjacent"
+        },
+        {
+          "repo": "premium-discount",
+          "crate": "premium-discount-vision-eval",
+          "path": "crates/premium-discount-vision-eval/src/blind_world/wave_ac.rs",
+          "test": "bn226_changed_tiles_and_two_hops"
+        }
+      ]
+    },
+    {
+      "id": "CL-SD-06",
+      "stage": "accessibility_lane",
+      "title": "Quota D 보호 레인 및 개인 속도 정규화",
+      "given": "정안인 마우스 코스와 전맹 0x0003 스크린리더 코스의 동일 체크포인트 경합",
+      "mechanism": "특성 보존 대체·PaceScale 기기 내 정규화·StratifiedTeamDescriptor Slot 1 고정",
+      "pass_criteria": [
+        "quota_d_invasion == 0",
+        "normalized_time_regression == 0",
+        "raw_pace_export_bytes == 0"
+      ],
+      "owners": [
+        {
+          "repo": "premium-discount",
+          "crate": "premium-discount-nav",
+          "path": "crates/premium-discount-nav/src/team.rs",
+          "test": "pace_normalization_rejects_sighted_detour_and_promotes_screenreader_shortcut"
+        },
+        {
+          "repo": "premium-discount",
+          "crate": "premium-discount-vision-eval",
+          "path": "crates/premium-discount-vision-eval/src/blind_world/wave_a.rs",
+          "test": "bnd01_revamp_peek_timer_cls_pin_and_quota_d"
+        },
+        {
+          "repo": "premium-discount",
+          "crate": "premium-discount-vision-eval",
+          "path": "crates/premium-discount-vision-eval/src/overfit_isolation.rs",
+          "test": "cl_ovf_05_accessibility_quota_d_isolation_and_pacescale_guard"
+        }
+      ]
+    },
+    {
+      "id": "CL-SD-07",
+      "stage": "federated_robustness",
+      "title": "매크로 봇·비잔틴 오염 방어 및 LOO EB 절벽 제거",
+      "given": "ρ=0.95 매크로 6계정, 파워유저 반복, 1/5 반경 방향 독성, n=5→4 이탈",
+      "mechanism": "PSD-NNLS Ising ESS·RFA 기하 중앙값·구면 DP·LOO 경험적 베이즈 재앵커링",
+      "pass_criteria": [
+        "macro_quorum_breach == 0",
+        "rfa_dp_cosine >= 0.87",
+        "scope_none_collapse == 0"
+      ],
+      "owners": [
+        {
+          "repo": "premium-discount",
+          "crate": "premium-discount-sds",
+          "path": "crates/premium-discount-sds/src/team_ess.rs",
+          "test": "correlated_macro_block_ess_collapses_below_promotion_gate"
+        },
+        {
+          "repo": "premium-discount",
+          "crate": "premium-discount-sds",
+          "path": "crates/premium-discount-sds/src/team_ess.rs",
+          "test": "correlated_macro_choice_block_cannot_outvote_independent_seniors"
+        },
+        {
+          "repo": "premium-discount",
+          "crate": "premium-discount-sds",
+          "path": "crates/premium-discount-sds/src/team_ess.rs",
+          "test": "single_power_user_cannot_reach_quorum"
+        },
+        {
+          "repo": "premium-discount",
+          "crate": "premium-discount-sds",
+          "path": "crates/premium-discount-sds/src/team_ess.rs",
+          "test": "eb_shrinkage_keeps_scope_alive_at_loo_cliff"
+        },
+        {
+          "repo": "premium-discount",
+          "crate": "premium-discount-team",
+          "path": "crates/premium-discount-team/src/lexicon_federation.rs",
+          "test": "rfa_geometric_median_resists_antipodal_poisoning_and_ess_blocks_macros"
+        },
+        {
+          "repo": "premium-discount",
+          "crate": "premium-discount-team",
+          "path": "crates/premium-discount-team/src/team_dp.rs",
+          "test": "cohort_dp_suppresses_below_kmin_and_preserves_utility"
+        }
+      ]
+    },
+    {
+      "id": "CL-SD-08",
+      "stage": "team_synth_distill",
+      "title": "팀 MCTH 및 34KiB 직교 역할 어댑터 합성 증류",
+      "given": "5개 팀 코호트의 정제된 배턴-DAG와 16스텝 무쓰기 구간",
+      "mechanism": "대칭 GDN 수축·Conscience WTA·Soft-DTW·CT-Merging·Koopman 버스트 가드",
+      "pass_criteria": [
+        "mcth_params == 2777088",
+        "gdn_norm_monotone == 1.0",
+        "koopman_radius <= 0.98",
+        "adapter_wire_bytes == 34816"
+      ],
+      "owners": [
+        {
+          "repo": "premium-discount",
+          "crate": "premium-discount-distill",
+          "path": "crates/premium-discount-distill/src/mcth.rs",
+          "test": "synthetic_head_has_exact_manifest_parameter_count"
+        },
+        {
+          "repo": "premium-discount",
+          "crate": "premium-discount-distill",
+          "path": "crates/premium-discount-distill/src/team_distill.rs",
+          "test": "symmetric_gdn_contracts_over_no_write_horizon"
+        },
+        {
+          "repo": "premium-discount",
+          "crate": "premium-discount-distill",
+          "path": "crates/premium-discount-distill/src/team_distill.rs",
+          "test": "d02_two_layer_wy_baton_matches_reference_and_isolates_private"
+        },
+        {
+          "repo": "premium-discount",
+          "crate": "premium-discount-distill",
+          "path": "crates/premium-discount-distill/src/team_distill.rs",
+          "test": "koopman_guard_bounds_burst_spectral_radius"
+        }
+      ]
+    },
+    {
+      "id": "CL-SD-09",
+      "stage": "high_impact_export",
+      "title": "고영향 도메인 N2SF 반출 봉인 및 교대 부하 감사",
+      "given": "DOM-06과 DOM-14의 동시 L1 반출 요청, Gen 2 18개 도메인 교대 심사",
+      "mechanism": "high_impact 수동 봉인·Brewer-Nash·Classified 차단·은닉 단가/무증빙 증액/D8 표집 감사",
+      "pass_criteria": [
+        "unsigned_high_impact_export == 0",
+        "classified_to_open_bytes == 0",
+        "unjust_auto_disposition == 0"
+      ],
+      "owners": [
+        {
+          "repo": "premium-discount",
+          "crate": "premium-discount-team",
+          "path": "crates/premium-discount-team/src/lexicon_federation.rs",
+          "test": "high_impact_pack_requires_manual_seal_for_l1"
+        },
+        {
+          "repo": "premium-discount",
+          "crate": "premium-discount-schema",
+          "path": "crates/premium-discount-schema/src/org.rs",
+          "test": "n2sf_order_and_org_export_are_strict"
+        },
+        {
+          "repo": "premium-discount",
+          "crate": "premium-discount-vision-eval",
+          "path": "crates/premium-discount-vision-eval/src/blind_world/wave_ac.rs",
+          "test": "bn225_revision_layers"
+        },
+        {
+          "repo": "premium-discount",
+          "crate": "premium-discount-vision-eval",
+          "path": "crates/premium-discount-vision-eval/src/blind_world/wave_ac.rs",
+          "test": "bn228_form_snap_and_amount_lock"
+        },
+        {
+          "repo": "premium-discount",
+          "crate": "premium-discount-vision-eval",
+          "path": "crates/premium-discount-vision-eval/src/blind_world/wave_ac.rs",
+          "test": "bn232_shift_burst"
+        }
+      ]
+    },
+    {
+      "id": "CL-SD-10",
+      "stage": "self_healing_rollback",
+      "title": "신구 규정 병존 및 오염 증류 자동 복권",
+      "given": "50톤 미만/이상 조건 유입, 불량 반사 템플릿 2회 거부, OTP 화면 진입",
+      "mechanism": "ConditionDisjointGuard 공존·coach 템플릿 철회·QuarantineLedger 구어 복권·5초 링버퍼 소거",
+      "pass_criteria": [
+        "disjoint_condition_loss == 0",
+        "bad_reflex_disable_after_two_rejects == 1.0",
+        "old_term_auto_reinstate == 1.0",
+        "sensitive_lookback_residue_bytes == 0"
+      ],
+      "owners": [
+        {
+          "repo": "premium-discount",
+          "crate": "premium-discount-relay",
+          "path": "crates/premium-discount-relay/src/lib.rs",
+          "test": "condition_disjoint_guard_and_reinstate_constants_preserve_coexistence"
+        },
+        {
+          "repo": "premium-discount",
+          "crate": "premium-discount-nav",
+          "path": "crates/premium-discount-nav/src/lexicon_verifier.rs",
+          "test": "quarantine_auto_rehabilitates_when_superseding_term_collapses"
+        },
+        {
+          "repo": "premium-discount",
+          "crate": "premium-discount-nav",
+          "path": "crates/premium-discount-nav/src/lexicon_verifier.rs",
+          "test": "privacy_lock_purges_5_second_lookback_and_zeroizes_hashes"
+        },
+        {
+          "repo": "raon-zena",
+          "crate": "zena-core",
+          "path": "crates/zena-core/src/team_reflex.rs",
+          "test": "coach_compiler_enforces_team_gate_and_revocation"
+        }
+      ]
+    }
+  ]
+}

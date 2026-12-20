@@ -1,0 +1,183 @@
+{
+  "contract": "course_overfit_isolation_v1",
+  "scenario": "solo_to_org_overfit_isolation_v1",
+  "title": "개인 간 합성 증류 과적합의 조직 전파 차단 및 도메인별 분리 계약 (6 cases, CN3/CN4 ID 무충돌)",
+  "params": {
+    "diag_seed": 20260501,
+    "holdout_policy": "sealed_external_release_only",
+    "epoch_days": 14,
+    "norm_ratio_max": 0.15,
+    "shared_rank": 2,
+    "expert_rank": 2,
+    "orthogonality_tol": 1e-10,
+    "deterministic_error_gate": 1e-9,
+    "koopman_bound": 0.98,
+    "cord_min_early_answer_fraction": 0.30,
+    "protected_accessible_traits_hex": "0x0003",
+    "stratified_gate_cos_floor": 0.80,
+    "heterogeneity_policy": {
+      "min_groups": 4,
+      "min_observations_per_group": 8,
+      "moderate_i2": 0.25,
+      "heterogeneous_i2": 0.50
+    },
+    "wire_bytes": {
+      "q8_block": 36,
+      "skellam_secagg_packet": 124,
+      "stratified_team_descriptor": 944,
+      "meta_team_baton_carry": 2368,
+      "orthogonal_role_adapter_bank": 34816
+    }
+  },
+  "cases": [
+    {
+      "id": "CL-OVF-01",
+      "doc_alias": "CL-OVF-01",
+      "axis": "web_document_solo_lineage_dedup_and_norm_gate_rejection",
+      "meta_domain": "web_document",
+      "domain_packs": ["DOM-04", "DOM-08", "DOM-13"],
+      "cn4_gate_indices": [2, 9],
+      "repo": "premium-discount",
+      "crate": "premium-discount-vision-eval",
+      "path": "crates/premium-discount-vision-eval/src/overfit_isolation.rs",
+      "test": "cl_ovf_01_web_doc_solo_lineage_and_overfit_adapter_rejected",
+      "vectors": {
+        "solo_account": "acct_solo_a",
+        "repeat_runs": 40,
+        "start_day": 20000,
+        "day_span_within_epoch": 6,
+        "declared_team_n": 5,
+        "adapter_dim": 8,
+        "adapter_norms": {
+          "squad_std_trade": 0.08,
+          "squad_std_tax": 0.09,
+          "user_b_tax_skip_overfit": 0.24
+        },
+        "holdout_hit_baseline": [1.0, 1.0, 0.0, 1.0, 1.0, 1.0, 0.0, 1.0, 1.0, 1.0, 1.0, 1.0],
+        "holdout_hit_merged_shared": [1.0, 1.0, 0.0, 1.0, 1.0, 1.0, 0.0, 1.0, 1.0, 1.0, 1.0, 1.0]
+      }
+    },
+    {
+      "id": "CL-OVF-02",
+      "doc_alias": "CL-OVF-02",
+      "axis": "desktop_uia_coadapted_pair_ess_and_cochran_i2_lineage_split",
+      "meta_domain": "desktop_uia",
+      "domain_packs": ["DOM-01", "DOM-03", "DOM-17"],
+      "cn4_gate_indices": [3, 6],
+      "repo": "premium-discount",
+      "crate": "premium-discount-vision-eval",
+      "path": "crates/premium-discount-vision-eval/src/overfit_isolation.rs",
+      "test": "cl_ovf_02_desktop_uia_coadapted_ess_and_i2_split_lineage",
+      "vectors": {
+        "declared_team_n": 6,
+        "coadapted_counts": [30, 30],
+        "coadapted_rho": 0.94,
+        "squad_moments": [
+          [-0.65, 10.0, 1.08],
+          [-0.60, 10.0, 1.08],
+          [0.55, 10.0, 1.08],
+          [0.60, 10.0, 1.08]
+        ],
+        "raw_window_title": "채권자목록표 - C:\\Users\\alice_kim\\Desktop\\insolvency_case\\claim_v2.xlsx [branch: feat/private-macro]"
+      }
+    },
+    {
+      "id": "CL-OVF-03",
+      "doc_alias": "CL-OVF-03",
+      "axis": "non_dom_canvas_orthogonal_experts_koopman_clamp_and_baton_zeroize",
+      "meta_domain": "non_dom_canvas",
+      "domain_packs": ["DOM-15", "DOM-16"],
+      "cn4_gate_indices": [0, 4, 7],
+      "repo": "premium-discount",
+      "crate": "premium-discount-vision-eval",
+      "path": "crates/premium-discount-vision-eval/src/overfit_isolation.rs",
+      "test": "cl_ovf_03_canvas_orthogonal_experts_koopman_and_baton_isolation",
+      "vectors": {
+        "adapter_dim": 8,
+        "adapter_norms": {
+          "reviewer_a_top_left_plaque": 0.11,
+          "reviewer_b_bottom_right_bom": 0.12
+        },
+        "koopman_diag_a": [0.74, 0.70],
+        "koopman_diag_b": [0.40, 0.35],
+        "koopman_u_max": 1.0,
+        "shared_channel_val": 0.5,
+        "private_overfit_spike": 99.0
+      }
+    },
+    {
+      "id": "CL-OVF-04",
+      "doc_alias": "CL-OVF-04",
+      "axis": "pixel_embodied_cross_surface_zero_bleed_and_cord_interlock_filter",
+      "meta_domain": "pixel_embodied",
+      "domain_packs": ["DOM-07"],
+      "cn4_gate_indices": [8, 10],
+      "repo": "premium-discount",
+      "crate": "premium-discount-vision-eval",
+      "path": "crates/premium-discount-vision-eval/src/overfit_isolation.rs",
+      "test": "cl_ovf_04_pixel_embodied_topic_zero_bleed_and_cord_loto_filter",
+      "vectors": {
+        "game_env_tier": 1,
+        "game_ruleset": 7,
+        "field3d_env_tier": 0,
+        "field3d_ruleset": 3,
+        "candidate_cosine_64": 0.92,
+        "candidate_centered_256": 0.91,
+        "loto_skip_shortcut_cord": {
+          "m_disruption_flipped": false,
+          "x_masked_consistent": true,
+          "early_answer_fraction": 0.22
+        },
+        "valid_loto_full_cord": {
+          "m_disruption_flipped": true,
+          "x_masked_consistent": true,
+          "early_answer_fraction": 0.68
+        }
+      }
+    },
+    {
+      "id": "CL-OVF-05",
+      "doc_alias": "CL-OVF-05",
+      "axis": "accessibility_quota_d_slot1_pin_and_local_pacescale_non_inferiority",
+      "meta_domain": "accessibility_privacy",
+      "domain_packs": ["DOM-05", "DOM-06", "DOM-17"],
+      "cn4_gate_indices": [11],
+      "repo": "premium-discount",
+      "crate": "premium-discount-vision-eval",
+      "path": "crates/premium-discount-vision-eval/src/overfit_isolation.rs",
+      "test": "cl_ovf_05_accessibility_quota_d_isolation_and_pacescale_guard",
+      "vectors": {
+        "sighted_trait_mask": 0,
+        "partial_trait_mask": 1,
+        "quota_d_trait_mask": 3,
+        "p2_rho_u": 3.0,
+        "p2_raw_ms": 15000,
+        "old_quota_d_canonical_ms": 7000,
+        "quota_d_holdout_baseline_ms": [7200.0, 7500.0, 6900.0, 7400.0, 7100.0, 7300.0],
+        "quota_d_holdout_gen2_ms": [5400.0, 5600.0, 5300.0, 5500.0, 5450.0, 5650.0],
+        "quota_d_subgroups": ["P1", "P1", "P2", "P2", "P5", "P5"]
+      }
+    },
+    {
+      "id": "CL-OVF-06",
+      "doc_alias": "CL-OVF-06",
+      "axis": "high_impact_brewer_nash_n2sf_zero_export_and_mid_epoch_bocpd_rollback",
+      "meta_domain": "web_document",
+      "domain_packs": ["DOM-12", "DOM-14", "DOM-18"],
+      "cn4_gate_indices": [1, 5],
+      "repo": "premium-discount",
+      "crate": "premium-discount-vision-eval",
+      "path": "crates/premium-discount-vision-eval/src/overfit_isolation.rs",
+      "test": "cl_ovf_06_brewer_nash_n2sf_block_and_mid_epoch_bocpd_shrink",
+      "vectors": {
+        "org_id": 1,
+        "conflict_bitmap_overlap": 1,
+        "declared_team_n": 6,
+        "active_cohort_n": 6,
+        "epoch_id": 4,
+        "negative_pulse_members": ["m1", "m2", "m3", "m4", "m5"],
+        "max_contracted_half_life_days": 5.0
+      }
+    }
+  ]
+}

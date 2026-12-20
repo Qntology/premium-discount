@@ -36,6 +36,7 @@ premium-discount-quant       = { path = "../crates/premium-discount-quant" }
 premium-discount-relay       = { path = "../crates/premium-discount-relay" }
 premium-discount-analytic    = { path = "../crates/premium-discount-analytic" }
 premium-discount-distill     = { path = "../crates/premium-discount-distill", features = ["candle"] }
+premium-discount-team        = { path = "../crates/premium-discount-team" }
 
 # Tier 1 (Qntology/louis-vision) pinned to merged 8f4cf10ff11f7546b24ef541bd49cd26b1b952f7
 lv-kernels = { git = "https://github.com/Qntology/louis-vision", rev = "8f4cf10ff11f7546b24ef541bd49cd26b1b952f7" }
