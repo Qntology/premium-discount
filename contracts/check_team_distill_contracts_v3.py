@@ -2,7 +2,7 @@
 """Unified Team-Distill v3 + Overfit Isolation v1 contract harness.
 
 Keeps team CN3-TEAM-01..08 and CN3-81..88 disjoint from the existing
-meta-course CN3-01..20 manifest and the new CL-OVF-01..06 overfitting
+meta-course CN3-01..20 manifest and the CL-OVF-01..08 overfitting
 isolation manifest, then runs the owning Rust/Python tests.
 """
 from __future__ import annotations
@@ -58,18 +58,20 @@ def verify_overfit_manifest(repo_root: Path) -> list[dict]:
         raise RuntimeError("Overfit contract must use sealed_external_release_only")
 
     cases = doc.get("cases", [])
-    if len(cases) != 6:
-        raise RuntimeError(f"Expected 6 CL-OVF cases, found {len(cases)}")
+    if len(cases) != 8:
+        raise RuntimeError(f"Expected 8 CL-OVF cases, found {len(cases)}")
     ids = [c["id"] for c in cases]
     if len(set(ids)) != len(ids):
         raise RuntimeError("Duplicate CL-OVF case ids")
 
     covered_cn4: set[int] = set()
+    covered_domains: set[str] = set()
     for c in cases:
         indices = c.get("cn4_gate_indices", [])
         if not indices or any(not (0 <= idx < 12) for idx in indices):
             raise RuntimeError(f"Invalid cn4_gate_indices in {c['id']}: {indices}")
         covered_cn4.update(indices)
+        covered_domains.update(c.get("domain_packs", []))
 
         owner_file = repo_root / c["path"]
         if not owner_file.exists():
@@ -84,6 +86,10 @@ def verify_overfit_manifest(repo_root: Path) -> list[dict]:
         raise RuntimeError(
             f"CL-OVF cases do not cover all 12 OrgXdGateInput slots; missing {missing}"
         )
+    expected_domains = {f"DOM-{i:02d}" for i in range(1, 19)}
+    if covered_domains != expected_domains:
+        missing = sorted(expected_domains - covered_domains)
+        raise RuntimeError(f"CL-OVF cases do not cover all DOM-01..18 packs; missing {missing}")
 
     return cases
 

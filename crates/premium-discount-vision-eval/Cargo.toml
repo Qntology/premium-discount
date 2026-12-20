@@ -32,7 +32,7 @@ premium-discount-window.workspace = true
 # Wave U (information-dense web): multilingual funnel query negation, superseding records
 premium-discount-analytic.workspace = true
 premium-discount-relay.workspace = true
-# CL-OVF-01..06 closed-loop overfitting isolation harness
+# CL-OVF-01..08 closed-loop overfitting isolation harness
 premium-discount-distill.workspace = true
 premium-discount-team.workspace = true
 # Wave V (desktop sidecar): the cross-app coordinator and the audit flush guard

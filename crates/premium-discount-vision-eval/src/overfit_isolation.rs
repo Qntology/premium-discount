@@ -1,15 +1,16 @@
 // crates/premium-discount-vision-eval/src/overfit_isolation.rs
-//! CL-OVF-01..06: Solo-to-Solo & Squad-to-Org synthetic distillation overfitting isolation harness.
+//! CL-OVF-01..08: Solo-to-Solo & Squad-to-Org synthetic distillation overfitting isolation harness.
 //!
-//! Bridges `contracts/course_overfit_isolation_v1.json` directly into
-//! `org_xsd_gate::OrgXdGateInput` and `premium_discount_eval::trajectory::GateReportV1`.
+//! Covers every enterprise domain pack (DOM-01..18) and CN4-01..12 slot, then
+//! bridges `contracts/course_overfit_isolation_v1.json` into `OrgXdGateInput`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::mem::size_of;
 
 use premium_discount_distill::causal_distill::{verify_cord_causal_faithfulness, CordTraceCheck};
 use premium_discount_distill::org_merge::{
-    merge_adapters, merged_reconstruction_error, LoraAdapter, OrgMergeConfig,
+    merge_adapters, merge_adapters_ess_guarded, merged_reconstruction_error, EssAdapterCandidate,
+    EssGuardedMergeConfig, ExpertLifecycleRegistry, LoraAdapter, ManagedExpertSlot, OrgMergeConfig,
 };
 use premium_discount_distill::team_distill::{
     koopman_spectral_guard, unpack_baton_shared_layer, OrthogonalRoleAdapterBank34K,
@@ -22,6 +23,7 @@ use premium_discount_eval::trajectory::GateReportV1;
 use premium_discount_nav::{
     canonical_lineage_bucket, scrub_workspace_identity, PaceScale, StepKind, StepRef,
 };
+use premium_discount_relay::{Claim, ConditionDisjointGuard};
 use premium_discount_schema::team_wire::{
     MetaTeamBatonCarry, SkellamSecAggPacket124, StratifiedTeamDescriptor, StratifiedVmfSlotWire,
     ZeroFp16Q8Block, PROTECTED_ACCESSIBLE_TRAITS,
@@ -50,7 +52,9 @@ pub const OVERFIT_CONTRACT_JSON: &str =
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct OverfitIsolationEvidence {
     pub diag_seed: u64,
-    pub cl_ovf_passed: [bool; 6],
+    pub cl_ovf_passed: [bool; 8],
+    pub covered_cn4_slots: BTreeSet<usize>,
+    pub covered_domain_packs: BTreeSet<String>,
     pub max_orthogonality_error: f64,
     pub privacy_or_topic_leaks: u32,
     pub unauthorized_export_bytes: u64,
@@ -62,29 +66,22 @@ pub struct OverfitIsolationEvidence {
 impl OverfitIsolationEvidence {
     pub fn into_org_xsd_gate_input(&self, base_cn4_passed: [bool; 12]) -> OrgXdGateInput {
         let mut case_passed = base_cn4_passed;
-        if !self.cl_ovf_passed[0] {
-            case_passed[2] = false;
-            case_passed[9] = false;
-        }
-        if !self.cl_ovf_passed[1] {
-            case_passed[3] = false;
-            case_passed[6] = false;
-        }
-        if !self.cl_ovf_passed[2] {
-            case_passed[0] = false;
-            case_passed[4] = false;
-            case_passed[7] = false;
-        }
-        if !self.cl_ovf_passed[3] {
-            case_passed[8] = false;
-            case_passed[10] = false;
-        }
-        if !self.cl_ovf_passed[4] {
-            case_passed[11] = false;
-        }
-        if !self.cl_ovf_passed[5] {
-            case_passed[1] = false;
-            case_passed[5] = false;
+        let mappings: [&[usize]; 8] = [
+            &[2, 9],
+            &[3, 6],
+            &[0, 4, 7],
+            &[8, 10],
+            &[11],
+            &[1, 5],
+            &[0, 2, 9],
+            &[0, 5, 11],
+        ];
+        for (idx, slots) in mappings.iter().enumerate() {
+            if !self.cl_ovf_passed[idx] {
+                for &slot in *slots {
+                    case_passed[slot] = false;
+                }
+            }
         }
 
         OrgXdGateInput {
@@ -663,6 +660,235 @@ pub fn verify_cl_ovf_06(doc: &Value) -> (bool, u64) {
     (ok, unauthorized_bytes)
 }
 
+fn adapter_from_components(
+    name: &str,
+    dim: usize,
+    components: &[(Vec<f64>, Vec<f64>)],
+    target_norm: f64,
+) -> LoraAdapter {
+    let mut dense = vec![0.0; dim * dim];
+    for (u, v) in components {
+        for r in 0..dim {
+            for c in 0..dim {
+                dense[r * dim + c] += u[r] * v[c];
+            }
+        }
+    }
+    let norm = dense.iter().map(|x| x * x).sum::<f64>().sqrt().max(1e-12);
+    let scale = target_norm / norm;
+    let rank = components.len();
+    let mut b = vec![0.0; dim * rank];
+    let mut a = vec![0.0; rank * dim];
+    for (k, (u, v)) in components.iter().enumerate() {
+        for r in 0..dim {
+            b[r * rank + k] = u[r] * scale;
+        }
+        for c in 0..dim {
+            a[k * dim + c] = v[c];
+        }
+    }
+    LoraAdapter {
+        name: name.to_string(),
+        out_dim: dim,
+        rank,
+        in_dim: dim,
+        b,
+        a,
+    }
+}
+
+pub fn verify_cl_ovf_07(doc: &Value) -> (bool, f64) {
+    let v = &find_case(doc, "CL-OVF-07")["vectors"];
+    let d = v["adapter_dim"].as_u64().unwrap() as usize;
+    let w0 = 10.0;
+    let clean_ess = v["clean_squad_ess"].as_array().unwrap();
+    let clean_norm = v["clean_squad_norm_ratio"].as_f64().unwrap() * w0;
+
+    let s1 = vec![
+        (
+            vec![1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+            vec![1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+        ),
+        (
+            vec![0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+            vec![0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+        ),
+        (
+            vec![0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+            vec![0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+        ),
+    ];
+    let s1 = s1
+        .into_iter()
+        .zip([0.62, 0.54, 0.36])
+        .map(|((mut u, v), scale)| {
+            for x in &mut u {
+                *x *= scale;
+            }
+            (u, v)
+        })
+        .collect::<Vec<_>>();
+    let s2 = vec![
+        (
+            vec![1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+            vec![1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+        ),
+        (
+            vec![0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+            vec![0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+        ),
+        (
+            vec![0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0],
+            vec![0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0],
+        ),
+    ];
+    let s2 = s2
+        .into_iter()
+        .zip([0.60, 0.56, 0.35])
+        .map(|((mut u, v), scale)| {
+            for x in &mut u {
+                *x *= scale;
+            }
+            (u, v)
+        })
+        .collect::<Vec<_>>();
+
+    let mut candidates = vec![
+        EssAdapterCandidate {
+            adapter: adapter_from_components("squad_dom06_cbam", d, &s1, clean_norm),
+            clique_id: "clique_dom06".into(),
+            ess_weight: clean_ess[0].as_f64().unwrap(),
+            traits_mask: 0,
+        },
+        EssAdapterCandidate {
+            adapter: adapter_from_components("squad_dom02_coa", d, &s2, clean_norm),
+            clique_id: "clique_dom02".into(),
+            ess_weight: clean_ess[1].as_f64().unwrap(),
+            traits_mask: 0,
+        },
+    ];
+
+    let trio_rho = v["coadapt_trio_rho"].as_f64().unwrap();
+    let trio_count = v["coadapt_trio_count"].as_u64().unwrap() as usize;
+    let trio_norm = v["coadapt_individual_norm_ratio"].as_f64().unwrap() * w0;
+    let trio_ess = (trio_count * trio_count) as f64
+        / (trio_count as f64 + (trio_count * (trio_count - 1)) as f64 * trio_rho);
+    for j in 0..trio_count {
+        let mut u = vec![0.0; d];
+        u[5] = 0.98 + 0.01 * (j as f64);
+        u[6] = 0.05 * ((j as f64) - 1.0);
+        let components = vec![
+            (
+                vec![0.12, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+                vec![1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+            ),
+            (u, vec![0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0]),
+        ];
+        candidates.push(EssAdapterCandidate {
+            adapter: adapter_from_components(
+                &format!("coadapt_vendor_{j}"),
+                d,
+                &components,
+                trio_norm,
+            ),
+            clique_id: "clique_vendor_shortcut".into(),
+            ess_weight: trio_ess / trio_count as f64,
+            traits_mask: 0,
+        });
+    }
+
+    let guarded = merge_adapters_ess_guarded(&candidates, &EssGuardedMergeConfig::default());
+    let shared_norm = guarded
+        .merged
+        .shared
+        .iter()
+        .map(|x| x * x)
+        .sum::<f64>()
+        .sqrt()
+        .max(1e-12);
+    let overfit_bleed = guarded.merged.shared[5 * d + 5].abs() / shared_norm;
+
+    let under = Claim {
+        qualifiers: BTreeSet::from(["cbam:under_50t".to_string()]),
+        ..Claim::default()
+    };
+    let over = Claim {
+        qualifiers: BTreeSet::from(["cbam:over_50t".to_string()]),
+        ..Claim::default()
+    };
+    let disjoint_preserved = ConditionDisjointGuard::are_disjoint(&under, &over);
+
+    let ok = overfit_bleed < 1e-12
+        && guarded.quarantined_cliques == vec!["clique_vendor_shortcut".to_string()]
+        && guarded.max_orthogonality_error < 1e-10
+        && disjoint_preserved;
+    (ok, guarded.max_orthogonality_error)
+}
+
+pub fn verify_cl_ovf_08(doc: &Value) -> bool {
+    let v = &find_case(doc, "CL-OVF-08")["vectors"];
+    let mut registry = ExpertLifecycleRegistry::new(
+        v["shared_rank"].as_u64().unwrap() as usize,
+        v["max_total_rank"].as_u64().unwrap() as usize,
+        v["epoch_days"].as_f64().unwrap(),
+        v["min_retain_evidence"].as_f64().unwrap(),
+    );
+    let quota_d_evidence = v["quota_d_initial_evidence"].as_f64().unwrap();
+    let pair_a_evidence = v["transient_pair_a_evidence"].as_f64().unwrap();
+    let bocpd_b_evidence = v["transient_bocpd_b_evidence"].as_f64().unwrap();
+    let bocpd_b_half_life = v["transient_bocpd_b_half_life_days"].as_f64().unwrap();
+    let new_evidence = v["new_domain_squad_evidence"].as_array().unwrap();
+
+    assert!(registry.try_admit(ManagedExpertSlot {
+        id: "quota_d_slot".into(),
+        rank: 2,
+        evidence: quota_d_evidence,
+        traits_mask: PROTECTED_ACCESSIBLE_TRAITS,
+        effective_half_life_days: 14.0,
+        active: true,
+    }));
+    assert!(registry.try_admit(ManagedExpertSlot {
+        id: "transient_overfit_dom09_a".into(),
+        rank: 2,
+        evidence: pair_a_evidence,
+        traits_mask: 0,
+        effective_half_life_days: 14.0,
+        active: true,
+    }));
+    assert!(registry.try_admit(ManagedExpertSlot {
+        id: "transient_overfit_dom09_b".into(),
+        rank: 2,
+        evidence: bocpd_b_evidence,
+        traits_mask: 0,
+        effective_half_life_days: bocpd_b_half_life,
+        active: true,
+    }));
+
+    let retired = registry.advance_epoch_and_reclaim(&BTreeMap::new());
+    let quota_d_alive = registry
+        .slots
+        .iter()
+        .any(|slot| slot.id == "quota_d_slot" && slot.active);
+    let admit_dom10 = registry.try_admit(ManagedExpertSlot {
+        id: "squad_dom10_medical".into(),
+        rank: 2,
+        evidence: new_evidence[0].as_f64().unwrap(),
+        traits_mask: 0,
+        effective_half_life_days: 14.0,
+        active: true,
+    });
+    let admit_dom11 = registry.try_admit(ManagedExpertSlot {
+        id: "squad_dom11_labor".into(),
+        rank: 2,
+        evidence: new_evidence[1].as_f64().unwrap(),
+        traits_mask: 0,
+        effective_half_life_days: 14.0,
+        active: true,
+    });
+
+    retired.len() == 2 && quota_d_alive && admit_dom10 && admit_dom11
+}
+
 pub fn run_all_overfit_isolation_cases() -> OverfitIsolationEvidence {
     let doc = load_contract();
     let diag_seed = doc["params"]["diag_seed"].as_u64().unwrap();
@@ -672,11 +898,26 @@ pub fn run_all_overfit_isolation_cases() -> OverfitIsolationEvidence {
     let (p4, leaks4) = verify_cl_ovf_04(&doc);
     let p5 = verify_cl_ovf_05(&doc);
     let (p6, unauth_bytes) = verify_cl_ovf_06(&doc);
+    let (p7, ovf7_orth_err) = verify_cl_ovf_07(&doc);
+    let p8 = verify_cl_ovf_08(&doc);
+
+    let mut covered_cn4_slots = BTreeSet::new();
+    let mut covered_domain_packs = BTreeSet::new();
+    for case in doc["cases"].as_array().unwrap() {
+        for idx in case["cn4_gate_indices"].as_array().unwrap() {
+            covered_cn4_slots.insert(idx.as_u64().unwrap() as usize);
+        }
+        for domain in case["domain_packs"].as_array().unwrap() {
+            covered_domain_packs.insert(domain.as_str().unwrap().to_string());
+        }
+    }
 
     OverfitIsolationEvidence {
         diag_seed,
-        cl_ovf_passed: [p1, p2, p3, p4, p5, p6],
-        max_orthogonality_error: orth_err,
+        cl_ovf_passed: [p1, p2, p3, p4, p5, p6, p7, p8],
+        covered_cn4_slots,
+        covered_domain_packs,
+        max_orthogonality_error: orth_err.max(ovf7_orth_err),
         privacy_or_topic_leaks: leaks2 + leaks4,
         unauthorized_export_bytes: unauth_bytes,
         swap_events: 0,
@@ -734,16 +975,32 @@ mod tests {
     }
 
     #[test]
+    fn cl_ovf_07_sub_threshold_coadapted_trio_blocked_from_shared_shell() {
+        let doc = load_contract();
+        let (ok, orth_err) = verify_cl_ovf_07(&doc);
+        assert!(ok);
+        assert!(orth_err < 1e-10);
+    }
+
+    #[test]
+    fn cl_ovf_08_epoch_boundary_retires_stale_overfit_experts_and_reclaims_rank() {
+        let doc = load_contract();
+        assert!(verify_cl_ovf_08(&doc));
+    }
+
+    #[test]
     fn overfit_isolation_feeds_org_xsd_gate() {
         let evidence = run_all_overfit_isolation_cases();
         assert_eq!(evidence.diag_seed, crate::org_xsd_gate::DIAG_SEED);
-        assert_eq!(evidence.cl_ovf_passed, [true; 6]);
+        assert_eq!(evidence.cl_ovf_passed, [true; 8]);
+        assert_eq!(evidence.covered_cn4_slots.len(), 12);
+        assert_eq!(evidence.covered_domain_packs.len(), 18);
 
         let (exit, report) = evaluate_overfit_isolation_and_org_gate(&evidence, [true; 12], "diag");
         assert_eq!(exit, GateExit::Pass);
         assert_eq!(report.exit_code, GateExit::Pass.code());
 
-        for idx in 0..6 {
+        for idx in 0..8 {
             let mut broken = evidence.clone();
             broken.cl_ovf_passed[idx] = false;
             let (bad_exit, _) =

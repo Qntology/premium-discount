@@ -1,14 +1,19 @@
 {
   "contract": "course_overfit_isolation_v1",
   "scenario": "solo_to_org_overfit_isolation_v1",
-  "title": "개인 간 합성 증류 과적합의 조직 전파 차단 및 도메인별 분리 계약 (6 cases, CN3/CN4 ID 무충돌)",
+  "title": "개인 간 합성 증류 과적합의 조직 전파 차단 및 전 도메인(DOM-01..18) 분리·생명주기 계약 (8 cases, CN3/CN4/CL-SD ID 무충돌)",
   "params": {
     "diag_seed": 20260501,
     "holdout_policy": "sealed_external_release_only",
     "epoch_days": 14,
+    "max_contracted_half_life_days": 5.0,
     "norm_ratio_max": 0.15,
     "shared_rank": 2,
     "expert_rank": 2,
+    "max_total_rank": 8,
+    "min_shared_clique_ess": 2.0,
+    "min_shared_sign_consensus": 0.67,
+    "min_retain_evidence": 2.0,
     "orthogonality_tol": 1e-10,
     "deterministic_error_gate": 1e-9,
     "koopman_bound": 0.98,
@@ -140,7 +145,7 @@
       "doc_alias": "CL-OVF-05",
       "axis": "accessibility_quota_d_slot1_pin_and_local_pacescale_non_inferiority",
       "meta_domain": "accessibility_privacy",
-      "domain_packs": ["DOM-05", "DOM-06", "DOM-17"],
+      "domain_packs": [],
       "cn4_gate_indices": [11],
       "repo": "premium-discount",
       "crate": "premium-discount-vision-eval",
@@ -177,6 +182,52 @@
         "epoch_id": 4,
         "negative_pulse_members": ["m1", "m2", "m3", "m4", "m5"],
         "max_contracted_half_life_days": 5.0
+      }
+    },
+    {
+      "id": "CL-OVF-07",
+      "doc_alias": "CL-OVF-07",
+      "axis": "sub_threshold_coadapt_ess_quorum_svd_and_disjoint_condition_guard",
+      "meta_domain": "web_document",
+      "domain_packs": ["DOM-02", "DOM-05", "DOM-06"],
+      "cn4_gate_indices": [0, 2, 9],
+      "repo": "premium-discount",
+      "crate": "premium-discount-vision-eval",
+      "path": "crates/premium-discount-vision-eval/src/overfit_isolation.rs",
+      "test": "cl_ovf_07_sub_threshold_coadapted_trio_blocked_from_shared_shell",
+      "vectors": {
+        "adapter_dim": 8,
+        "clean_squad_ess": [4.2, 4.0],
+        "clean_squad_norm_ratio": 0.09,
+        "coadapt_trio_count": 3,
+        "coadapt_trio_rho": 0.95,
+        "coadapt_individual_norm_ratio": 0.13,
+        "cbam_claim_under_50t": "연간 수입량 50톤 미만 면제",
+        "cbam_claim_over_50t": "연간 수입량 50톤 이상 의무신고"
+      }
+    },
+    {
+      "id": "CL-OVF-08",
+      "doc_alias": "CL-OVF-08",
+      "axis": "multi_epoch_orthogonal_expert_retirement_and_rank_budget_reclamation",
+      "meta_domain": "accessibility_privacy",
+      "domain_packs": ["DOM-09", "DOM-10", "DOM-11"],
+      "cn4_gate_indices": [0, 5, 11],
+      "repo": "premium-discount",
+      "crate": "premium-discount-vision-eval",
+      "path": "crates/premium-discount-vision-eval/src/overfit_isolation.rs",
+      "test": "cl_ovf_08_epoch_boundary_retires_stale_overfit_experts_and_reclaims_rank",
+      "vectors": {
+        "shared_rank": 2,
+        "expert_rank": 2,
+        "max_total_rank": 8,
+        "epoch_days": 14.0,
+        "min_retain_evidence": 2.0,
+        "quota_d_initial_evidence": 4.2,
+        "transient_pair_a_evidence": 2.1,
+        "transient_bocpd_b_evidence": 2.4,
+        "transient_bocpd_b_half_life_days": 4.5,
+        "new_domain_squad_evidence": [4.9, 4.6]
       }
     }
   ]

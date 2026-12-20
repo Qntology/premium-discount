@@ -3,7 +3,9 @@
 
 Each scenario owns the concrete Rust tests that exercise its mechanism.  The
 chain order is the causal order from cold-start OOV capture through solo/team
-synthetic distillation to high-impact export and self-healing rollback.
+synthetic distillation to high-impact export and self-healing rollback.  The
+CL-SD-10 owners also include the stateful Gen 0 -> Gen 1 -> Gen 2 -> Gen 2b
+closed-loop E2E harness.
 """
 from __future__ import annotations
 
