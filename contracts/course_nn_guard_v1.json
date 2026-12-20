@@ -1,0 +1,84 @@
+{
+  "contract": "course_nn_guard_v1",
+  "scope": "First executable slice of the course N:N plan: step-scoped course predicates, peer-coadaptation audit, durable ballot ledger, and canary rollback.",
+  "not_claimed": [
+    "CNN-01..CNN-35",
+    "CNN-37..CNN-42",
+    "CNN-45..CNN-47"
+  ],
+  "holdout_policy": "sealed_external_release_only",
+  "cases": [
+    {
+      "id": "CNN-36",
+      "title": "Conjunctive step-scoped predicate blocks cross-step attribute leakage and applies CBAM/CoA thresholds",
+      "owners": [
+        {
+          "repo": "premium-discount",
+          "crate": "premium-discount-eval",
+          "path": "crates/premium-discount-eval/src/course_nn.rs",
+          "test": "cnn36_cross_step_attributes_do_not_form_a_match"
+        },
+        {
+          "repo": "premium-discount",
+          "crate": "premium-discount-eval",
+          "path": "crates/premium-discount-eval/src/course_nn.rs",
+          "test": "cnn36_duration_and_trait_boundaries_are_inclusive"
+        },
+        {
+          "repo": "premium-discount",
+          "crate": "premium-discount-eval",
+          "path": "crates/premium-discount-eval/src/course_nn.rs",
+          "test": "cnn36_cbam_zero_threshold_and_coa_exponent_gate"
+        },
+        {
+          "repo": "premium-discount",
+          "crate": "premium-discount-eval",
+          "path": "crates/premium-discount-eval/src/course_nn.rs",
+          "test": "cnn36_superseded_courses_are_hidden_unless_history_is_requested"
+        }
+      ]
+    },
+    {
+      "id": "CNN-43",
+      "title": "Per-wallet ballot deduplication and generation pointer persist across ledger reopen",
+      "owners": [
+        {
+          "repo": "premium-discount",
+          "crate": "premium-discount-app",
+          "path": "apps/core/src/course_nn_ledger.rs",
+          "test": "cnn43_ballots_and_generation_pointer_survive_reopen"
+        }
+      ]
+    },
+    {
+      "id": "CNN-44",
+      "title": "Peer-coadaptation audit quarantines small cliques and rejects account/lineage/course split leaks",
+      "owners": [
+        {
+          "repo": "premium-discount",
+          "crate": "premium-discount-eval",
+          "path": "crates/premium-discount-eval/src/synth_audit.rs",
+          "test": "cnn44_team_audit_v2_rejects_whisper_clique_and_fold_leaks"
+        },
+        {
+          "repo": "premium-discount",
+          "crate": "premium-discount-eval",
+          "path": "crates/premium-discount-eval/src/synth_audit.rs",
+          "test": "cnn44_small_quarantined_clique_does_not_hide_behind_global_ess"
+        }
+      ]
+    },
+    {
+      "id": "CNN-48",
+      "title": "Failed canary leaves the generation pointer unchanged and reinstates the displaced standard course",
+      "owners": [
+        {
+          "repo": "premium-discount",
+          "crate": "premium-discount-app",
+          "path": "apps/core/src/course_nn_ledger.rs",
+          "test": "cnn48_poisoned_canary_rolls_back_pointer_and_reinstates_standard_course"
+        }
+      ]
+    }
+  ]
+}

@@ -4,6 +4,7 @@
 pub mod accel_tol;
 pub mod biomech_audit;
 pub mod calib;
+pub mod course_nn;
 pub mod gate_ab;
 pub mod host_gate;
 #[cfg(feature = "hygiene")]
@@ -27,6 +28,11 @@ pub use calib::{
     platt_fit, platt_fit_or_prior, threshold_for_fpr, threshold_for_precision, BetaCalibParams, CalibTable,
     CalibrationAuditReport, LabelCalib, LabelRank, MultilabelRankBook, ECE_BINS,
 };
+pub use course_nn::{
+    course_matches_step_scoped_predicate, first_matching_step, CanonicalCourse, ComplianceMeta,
+    CourseStep, StepGesture, StepScopedPredicate, StepTier, CBAM_STANDARD_MASS_THRESHOLD_KG,
+    CBAM_ZERO_THRESHOLD_CATEGORIES, COA_MAX_CFU_EXP10,
+};
 pub use gate_ab::{compare_gate_arms, ArmRunSummary, DetectionCounters, GateAbVerdict};
 pub use host_gate::{
     verify_host_obligations, HostGateReport, HostObligationContract, HostObligationSpec, HostReceiptLine,
@@ -47,8 +53,10 @@ pub use sds_audit::{
     SdsTraceLineV1, UnifiedSdsAuditSummary,
 };
 pub use synth_audit::{
-    audit_synthetic_corpus, audit_team_corpus, team_corpus_fingerprint, SynthAuditCfg,
-    SynthAuditReport, SynthDoc, SynthQuery, SynthVerdict, TeamAuditCfg, TeamSynthQuery,
+    audit_fold_atomic_split, audit_fold_atomic_split_with_cfg, audit_synthetic_corpus,
+    audit_team_corpus, audit_team_corpus_v2, project_correlation_psd, team_corpus_fingerprint,
+    FoldAtomicSplitCfg, SynthAuditCfg, SynthAuditReport, SynthDoc, SynthQuery, SynthVerdict,
+    SynthVerdictV2, TeamAuditCfg, TeamAuditCfgV2, TeamSynthQuery, TeamSynthQueryV2,
 };
 pub use trajectory::{
     attribute_baton_chain, attribute_baton_shapley, score_trajectory, summarize_trajectories,
