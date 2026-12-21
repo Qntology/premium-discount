@@ -1024,6 +1024,367 @@ pub fn audit_fold_atomic_split_with_cfg(
     }
 }
 
+// ── Visual Fold-Atomic, Contaminated Baseline, & Peer Echo-Chamber Guard ─────
+
+const VISUAL_AUG_PREFIXES: [&str; 8] = [
+    "aug", "blur", "crop", "glare", "rot", "flip", "jitter", "noise",
+];
+
+fn has_aug_tag_prefix(segment: &str) -> bool {
+    let lower = segment.to_ascii_lowercase();
+    VISUAL_AUG_PREFIXES.iter().any(|pref| {
+        lower == *pref
+            || (lower.starts_with(pref)
+                && lower[pref.len()..]
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'))
+    })
+}
+
+/// Strips trailing augmentation suffixes (`_aug_blur`, `-glare2`, `#flipH`, `_crop_01`, ...)
+/// so every augmented view collapses to its atomic visual source root (LV-VNN-08).
+pub fn canonicalize_visual_scene_root(raw_scene_id: &str) -> String {
+    let mut cur = raw_scene_id.trim();
+    loop {
+        let Some(sep_idx) = cur.rfind(['_', '-', '#']) else {
+            break;
+        };
+        if sep_idx == 0 {
+            break;
+        }
+        let tail = &cur[sep_idx + 1..];
+        let prev = &cur[..sep_idx];
+        // Handle compound two-token suffixes such as `_aug_blur` or `-crop-v2`
+        if has_aug_tag_prefix(tail) {
+            cur = prev;
+            continue;
+        }
+        if let Some(prev_sep) = prev.rfind(['_', '-', '#']) {
+            if prev_sep > 0 {
+                let mid = &prev[prev_sep + 1..];
+                if has_aug_tag_prefix(mid)
+                    && tail
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+                {
+                    cur = &prev[..prev_sep];
+                    continue;
+                }
+            }
+        }
+        break;
+    }
+    cur.to_string()
+}
+
+fn is_eval_or_holdout_fold(fold: &str) -> bool {
+    matches!(
+        fold.trim().to_ascii_lowercase().as_str(),
+        "val" | "valid" | "validation" | "test" | "holdout" | "eval"
+    )
+}
+
+/// One visual / multimodal synthetic distillation record audited prior to MCD1/MCT1 shard export.
+#[derive(Debug, Clone, Copy)]
+pub struct VisualSynthAuditRecord<'a> {
+    pub id: &'a str,
+    pub fold: &'a str,
+    pub account: &'a str,
+    pub lineage_id: &'a str,
+    pub role_slot: u16,
+    pub domain_cc: &'a str,
+    pub canonical_course_hash: &'a str,
+    pub canonical_scene_id: &'a str,
+    pub option_variant_group: &'a str,
+    pub assisted: bool,
+    pub works_for_me_only: bool,
+    pub prompt_text: &'a str,
+    pub gold_answer_token: &'a str,
+    pub m_disruption_flipped: bool,
+    pub x_masked_consistent: bool,
+    pub cord_early_answer_fraction: f64,
+    pub kopsd_verifier_pass: bool,
+    pub truth_reads_on_control_path: u32,
+}
+
+/// Policy configuration for [`audit_visual_fold_atomic_corpus`].
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct VisualFoldAtomicCfg {
+    pub max_role_share: f64,
+    pub min_roles: usize,
+    pub forbid_mode_mixing: bool,
+    /// Rejects 100%-assisted peer echo-chamber corpora from claiming independent quorum.
+    pub forbid_all_assisted_quorum: bool,
+    /// Rejects any `WorksForMeOnly` personal pin leaked into outbound/shared shards.
+    pub forbid_works_for_me_only_outbound: bool,
+    pub min_unassisted_independent_accounts: usize,
+    pub cord_min_early_answer_fraction: f64,
+    pub require_account_disjoint: bool,
+    pub require_lineage_disjoint: bool,
+    pub require_domain_disjoint: bool,
+}
+
+impl Default for VisualFoldAtomicCfg {
+    fn default() -> Self {
+        Self {
+            max_role_share: 0.80,
+            min_roles: 2,
+            forbid_mode_mixing: true,
+            forbid_all_assisted_quorum: true,
+            forbid_works_for_me_only_outbound: true,
+            min_unassisted_independent_accounts: 2,
+            cord_min_early_answer_fraction: 0.30,
+            require_account_disjoint: true,
+            require_lineage_disjoint: true,
+            require_domain_disjoint: false,
+        }
+    }
+}
+
+/// Full clean-room visual distillation corpus audit report (LV-VNN-08, LV-VNN-09, LV-VNN-11).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct VisualCorpusAuditReport {
+    pub verdict: SynthVerdict,
+    pub sha256_fingerprint: String,
+    pub accepted_query_ids: Vec<String>,
+    pub cord_rejected_count: usize,
+    pub kopsd_hint_or_pii_leak_count: usize,
+    pub truth_fence_violation_count: usize,
+    pub works_for_me_leak_count: usize,
+    pub unassisted_independent_accounts: usize,
+}
+
+/// Shuffle-invariant 64-hex FIPS 180-4 SHA-256 fingerprint over normalized visual provenance.
+pub fn visual_corpus_sha256_fingerprint(records: &[VisualSynthAuditRecord<'_>]) -> String {
+    let mut rows: Vec<String> = records
+        .iter()
+        .map(|r| {
+            let scene_root = canonicalize_visual_scene_root(r.canonical_scene_id);
+            let p_hash = sha256_hex(r.prompt_text.as_bytes());
+            let g_hash = sha256_hex(r.gold_answer_token.as_bytes());
+            format!(
+                "id={}|fold={}|scene={}|opt={}|course={}|lineage={}|acct={}|role={}|cc={}|assisted={}|local={}|p={}|g={}",
+                r.id,
+                r.fold.trim().to_ascii_lowercase(),
+                scene_root,
+                r.option_variant_group.trim(),
+                r.canonical_course_hash.trim(),
+                r.lineage_id.trim(),
+                r.account.trim(),
+                r.role_slot,
+                r.domain_cc.trim(),
+                r.assisted,
+                r.works_for_me_only,
+                p_hash,
+                g_hash
+            )
+        })
+        .collect();
+    rows.sort_unstable();
+    sha256_hex(rows.join("\n").as_bytes())
+}
+
+/// Audits a visual/course synthetic corpus for:
+/// 1. Visual `canonical_scene_id` augmentation fold leaks & JEV `option_variant_group` fold leaks,
+/// 2. `continual-harness` §8 contaminated-baseline evaluation scene overlap,
+/// 3. `WorksForMeOnly` outbound pin leakage & 100%-assisted peer echo-chamber quorum bypass,
+/// 4. CORD visual-evidence disruption faithfulness, K-OPSD hint/PII leaks, and truth-read fences.
+pub fn audit_visual_fold_atomic_corpus(
+    records: &[VisualSynthAuditRecord<'_>],
+    baseline_seen_scenes: &[&str],
+    cfg: &VisualFoldAtomicCfg,
+) -> VisualCorpusAuditReport {
+    let sha256_fingerprint = visual_corpus_sha256_fingerprint(records);
+    if records.is_empty() {
+        return VisualCorpusAuditReport {
+            verdict: SynthVerdict::Unverifiable(vec!["empty_corpus".to_string()]),
+            sha256_fingerprint,
+            accepted_query_ids: Vec::new(),
+            cord_rejected_count: 0,
+            kopsd_hint_or_pii_leak_count: 0,
+            truth_fence_violation_count: 0,
+            works_for_me_leak_count: 0,
+            unassisted_independent_accounts: 0,
+        };
+    }
+
+    let mut reasons: BTreeSet<String> = BTreeSet::new();
+    let mut folds_by_scene: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    let mut folds_by_opt_grp: BTreeMap<&str, BTreeSet<String>> = BTreeMap::new();
+    let mut folds_by_course: BTreeMap<&str, BTreeSet<String>> = BTreeMap::new();
+    let mut folds_by_lineage: BTreeMap<&str, BTreeSet<String>> = BTreeMap::new();
+    let mut folds_by_account: BTreeMap<&str, BTreeSet<String>> = BTreeMap::new();
+    let mut folds_by_domain: BTreeMap<&str, BTreeSet<String>> = BTreeMap::new();
+    let mut accounts_by_lineage: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+    let mut modes_by_fold: BTreeMap<String, BTreeSet<bool>> = BTreeMap::new();
+    let mut eval_scenes: BTreeSet<String> = BTreeSet::new();
+    let mut role_counts: BTreeMap<u16, usize> = BTreeMap::new();
+    let mut unassisted_accounts: BTreeSet<&str> = BTreeSet::new();
+
+    let mut accepted_query_ids = Vec::new();
+    let mut cord_rejected_count = 0usize;
+    let mut kopsd_hint_or_pii_leak_count = 0usize;
+    let mut truth_fence_violation_count = 0usize;
+    let mut works_for_me_leak_count = 0usize;
+    let mut total_assisted = 0usize;
+
+    for r in records {
+        let fold = r.fold.trim().to_ascii_lowercase();
+        *role_counts.entry(r.role_slot).or_insert(0) += 1;
+        modes_by_fold.entry(fold.clone()).or_default().insert(r.assisted);
+        if r.assisted {
+            total_assisted += 1;
+        } else if !r.works_for_me_only && !r.account.trim().is_empty() {
+            unassisted_accounts.insert(r.account.trim());
+        }
+
+        if r.works_for_me_only {
+            works_for_me_leak_count += 1;
+        }
+
+        if !r.canonical_scene_id.trim().is_empty() {
+            let root = canonicalize_visual_scene_root(r.canonical_scene_id);
+            if is_eval_or_holdout_fold(&fold) {
+                eval_scenes.insert(root.clone());
+            }
+            folds_by_scene.entry(root).or_default().insert(fold.clone());
+        }
+        if !r.option_variant_group.trim().is_empty() {
+            folds_by_opt_grp
+                .entry(r.option_variant_group.trim())
+                .or_default()
+                .insert(fold.clone());
+        }
+        if !r.canonical_course_hash.trim().is_empty() {
+            folds_by_course
+                .entry(r.canonical_course_hash.trim())
+                .or_default()
+                .insert(fold.clone());
+        }
+        if !r.lineage_id.trim().is_empty() {
+            let lin = r.lineage_id.trim();
+            folds_by_lineage.entry(lin).or_default().insert(fold.clone());
+            if !r.account.trim().is_empty() {
+                accounts_by_lineage
+                    .entry(lin)
+                    .or_default()
+                    .insert(r.account.trim());
+            }
+        }
+        if !r.account.trim().is_empty() {
+            folds_by_account
+                .entry(r.account.trim())
+                .or_default()
+                .insert(fold.clone());
+        }
+        if !r.domain_cc.trim().is_empty() {
+            folds_by_domain
+                .entry(r.domain_cc.trim())
+                .or_default()
+                .insert(fold);
+        }
+
+        let cord_ok = r.m_disruption_flipped
+            && r.x_masked_consistent
+            && r.cord_early_answer_fraction.is_finite()
+            && r.cord_early_answer_fraction >= cfg.cord_min_early_answer_fraction;
+        if !cord_ok {
+            cord_rejected_count += 1;
+        }
+
+        let has_hint_or_pii =
+            !r.kopsd_verifier_pass || contains_hint_or_pii_leak(r.prompt_text, r.gold_answer_token);
+        if has_hint_or_pii {
+            kopsd_hint_or_pii_leak_count += 1;
+        }
+
+        let truth_clean = r.truth_reads_on_control_path == 0;
+        if !truth_clean {
+            truth_fence_violation_count += 1;
+        }
+
+        if cord_ok && !has_hint_or_pii && truth_clean && !r.works_for_me_only {
+            accepted_query_ids.push(r.id.to_string());
+        }
+    }
+
+    if folds_by_scene.values().any(|f| f.len() > 1) {
+        reasons.insert("visual_source_fold_leak".to_string());
+    }
+    if folds_by_opt_grp.values().any(|f| f.len() > 1) {
+        reasons.insert("option_variant_fold_leak".to_string());
+    }
+    if folds_by_course.values().any(|f| f.len() > 1) {
+        reasons.insert("course_hash_fold_leak".to_string());
+    }
+    if cfg.require_lineage_disjoint && folds_by_lineage.values().any(|f| f.len() > 1) {
+        reasons.insert("course_lineage_fold_leak".to_string());
+    }
+    if cfg.require_account_disjoint && folds_by_account.values().any(|f| f.len() > 1) {
+        reasons.insert("account_fold_leak".to_string());
+    }
+    if cfg.require_domain_disjoint && folds_by_domain.values().any(|f| f.len() > 1) {
+        reasons.insert("domain_cc_fold_leak".to_string());
+    }
+    if accounts_by_lineage.values().any(|a| a.len() > 1) {
+        reasons.insert("cross_account_lineage_duplication".to_string());
+    }
+
+    let baseline_roots: BTreeSet<String> = baseline_seen_scenes
+        .iter()
+        .filter(|s| !s.trim().is_empty())
+        .map(|s| canonicalize_visual_scene_root(s))
+        .collect();
+    if !eval_scenes.is_disjoint(&baseline_roots) {
+        reasons.insert("contaminated_baseline_source_overlap".to_string());
+    }
+
+    if cfg.forbid_works_for_me_only_outbound && works_for_me_leak_count > 0 {
+        reasons.insert("works_for_me_only_outbound_leak".to_string());
+    }
+    if cfg.forbid_mode_mixing && modes_by_fold.values().any(|m| m.len() > 1) {
+        reasons.insert("assisted_unassisted_mode_mixing".to_string());
+    }
+    if cfg.forbid_all_assisted_quorum && total_assisted == records.len() {
+        reasons.insert("all_assisted_echo_chamber_quorum_bypass".to_string());
+    }
+    if unassisted_accounts.len() < cfg.min_unassisted_independent_accounts {
+        reasons.insert("insufficient_unassisted_independent_accounts".to_string());
+    }
+
+    let max_role = role_counts.values().copied().max().unwrap_or(0);
+    let role_share = max_role as f64 / records.len() as f64;
+    if role_counts.len() < cfg.min_roles || role_share > cfg.max_role_share {
+        reasons.insert("role_monopoly_or_insufficient_roles".to_string());
+    }
+    if cord_rejected_count > 0 {
+        reasons.insert("cord_counterfactual_shortcut_detected".to_string());
+    }
+    if kopsd_hint_or_pii_leak_count > 0 {
+        reasons.insert("kopsd_hint_or_pii_leak_detected".to_string());
+    }
+    if truth_fence_violation_count > 0 {
+        reasons.insert("control_path_truth_read_detected".to_string());
+    }
+
+    let verdict = if reasons.is_empty() {
+        SynthVerdict::Usable
+    } else {
+        SynthVerdict::Unverifiable(reasons.into_iter().collect())
+    };
+
+    VisualCorpusAuditReport {
+        verdict,
+        sha256_fingerprint,
+        accepted_query_ids,
+        cord_rejected_count,
+        kopsd_hint_or_pii_leak_count,
+        truth_fence_violation_count,
+        works_for_me_leak_count,
+        unassisted_independent_accounts: unassisted_accounts.len(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1287,4 +1648,128 @@ mod tests {
                     .any(|r| r.contains("behavioral_signature_account_cancellation"))
         ));
     }
+
+    #[test]
+    fn visual_fold_atomic_catches_augmented_scene_option_variant_and_contaminated_baseline() {
+        assert_eq!(
+            canonicalize_visual_scene_root("pid_valve_01_aug_blur-glare2#flipH"),
+            "pid_valve_01"
+        );
+
+        let leaking = [
+            VisualSynthAuditRecord {
+                id: "q_train",
+                fold: "train",
+                account: "acct_1",
+                lineage_id: "lin_shared",
+                role_slot: 0,
+                domain_cc: "plant.ops.kr",
+                canonical_course_hash: "0x1111",
+                canonical_scene_id: "pid_valve_01_aug_blur",
+                option_variant_group: "jev_yesno_07",
+                assisted: false,
+                works_for_me_only: false,
+                prompt_text: "Verify isolation valve padlock",
+                gold_answer_token: "VALVE-01",
+                m_disruption_flipped: true,
+                x_masked_consistent: true,
+                cord_early_answer_fraction: 0.72,
+                kopsd_verifier_pass: true,
+                truth_reads_on_control_path: 0,
+            },
+            VisualSynthAuditRecord {
+                id: "q_val",
+                fold: "val",
+                account: "acct_2",
+                lineage_id: "lin_shared",
+                role_slot: 1,
+                domain_cc: "plant.ops.kr",
+                canonical_course_hash: "0x2222",
+                canonical_scene_id: "pid_valve_01-glare2",
+                option_variant_group: "jev_yesno_07",
+                assisted: false,
+                works_for_me_only: false,
+                prompt_text: "Verify isolation valve swapped options",
+                gold_answer_token: "VALVE-01",
+                m_disruption_flipped: true,
+                x_masked_consistent: true,
+                cord_early_answer_fraction: 0.68,
+                kopsd_verifier_pass: true,
+                truth_reads_on_control_path: 0,
+            },
+        ];
+
+        let rep = audit_visual_fold_atomic_corpus(
+            &leaking,
+            &["pid_valve_01"],
+            &VisualFoldAtomicCfg::default(),
+        );
+        let SynthVerdict::Unverifiable(reasons) = rep.verdict else {
+            panic!("expected Unverifiable verdict");
+        };
+        assert!(reasons.iter().any(|r| r == "visual_source_fold_leak"));
+        assert!(reasons.iter().any(|r| r == "option_variant_fold_leak"));
+        assert!(reasons.iter().any(|r| r == "cross_account_lineage_duplication"));
+        assert!(reasons.iter().any(|r| r == "contaminated_baseline_source_overlap"));
+    }
+
+    #[test]
+    fn visual_fold_atomic_blocks_all_assisted_echo_chamber_and_local_pin_export() {
+        let all_assisted = [
+            VisualSynthAuditRecord {
+                id: "a1",
+                fold: "train",
+                account: "peer_b",
+                lineage_id: "lin_b",
+                role_slot: 0,
+                domain_cc: "docs.corp.kr",
+                canonical_course_hash: "0xaaaa",
+                canonical_scene_id: "scene_10",
+                option_variant_group: "opt_10",
+                assisted: true,
+                works_for_me_only: false,
+                prompt_text: "Approve three-way match",
+                gold_answer_token: "INV-901",
+                m_disruption_flipped: true,
+                x_masked_consistent: true,
+                cord_early_answer_fraction: 0.66,
+                kopsd_verifier_pass: true,
+                truth_reads_on_control_path: 0,
+            },
+            VisualSynthAuditRecord {
+                id: "a2",
+                fold: "val",
+                account: "peer_c",
+                lineage_id: "lin_c",
+                role_slot: 1,
+                domain_cc: "docs.corp.kr",
+                canonical_course_hash: "0xbbbb",
+                canonical_scene_id: "scene_20",
+                option_variant_group: "opt_20",
+                assisted: true,
+                works_for_me_only: true,
+                prompt_text: "Approve three-way match directly with INV-902",
+                gold_answer_token: "INV-902",
+                m_disruption_flipped: false,
+                x_masked_consistent: true,
+                cord_early_answer_fraction: 0.21,
+                kopsd_verifier_pass: true,
+                truth_reads_on_control_path: 0,
+            },
+        ];
+
+        let rep =
+            audit_visual_fold_atomic_corpus(&all_assisted, &[], &VisualFoldAtomicCfg::default());
+        assert_eq!(rep.sha256_fingerprint.len(), 64);
+        assert_eq!(rep.works_for_me_leak_count, 1);
+        assert_eq!(rep.cord_rejected_count, 1);
+        assert_eq!(rep.kopsd_hint_or_pii_leak_count, 1);
+        let SynthVerdict::Unverifiable(reasons) = rep.verdict else {
+            panic!("expected Unverifiable verdict");
+        };
+        assert!(reasons.iter().any(|r| r == "all_assisted_echo_chamber_quorum_bypass"));
+        assert!(reasons.iter().any(|r| r == "works_for_me_only_outbound_leak"));
+        assert!(reasons.iter().any(|r| r == "insufficient_unassisted_independent_accounts"));
+    }
+
 }

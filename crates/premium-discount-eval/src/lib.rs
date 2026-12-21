@@ -54,9 +54,12 @@ pub use sds_audit::{
 };
 pub use synth_audit::{
     audit_fold_atomic_split, audit_fold_atomic_split_with_cfg, audit_synthetic_corpus,
-    audit_team_corpus, audit_team_corpus_v2, project_correlation_psd, team_corpus_fingerprint,
-    FoldAtomicSplitCfg, SynthAuditCfg, SynthAuditReport, SynthDoc, SynthQuery, SynthVerdict,
-    SynthVerdictV2, TeamAuditCfg, TeamAuditCfgV2, TeamSynthQuery, TeamSynthQueryV2,
+    audit_team_corpus, audit_team_corpus_v2, audit_visual_fold_atomic_corpus,
+    canonicalize_visual_scene_root, project_correlation_psd, team_corpus_fingerprint,
+    visual_corpus_sha256_fingerprint, FoldAtomicSplitCfg, SynthAuditCfg, SynthAuditReport,
+    SynthDoc, SynthQuery, SynthVerdict, SynthVerdictV2, TeamAuditCfg, TeamAuditCfgV2,
+    TeamSynthQuery, TeamSynthQueryV2, VisualCorpusAuditReport, VisualFoldAtomicCfg,
+    VisualSynthAuditRecord,
 };
 pub use trajectory::{
     attribute_baton_chain, attribute_baton_shapley, score_trajectory, summarize_trajectories,
