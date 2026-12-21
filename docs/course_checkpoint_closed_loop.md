@@ -132,3 +132,23 @@ premium-discount가 소유한 3개 시나리오를
 cargo test --manifest-path apps/Cargo.toml -p premium-discount-vision-eval lv_vnn_ --lib -- --test-threads=1
 python ../louis-vision/contracts/check_vision_nn_distill_v1.py --pd-root . --run-tests
 ```
+
+## 7. 비전 N:N 합성 증류 교차 검증 개선 (Part 1~4)
+
+`개선안.md`의 G1~G8 진단에 따라 계약·수학 불변량·Tier 0 패리티·브리지 상태 전이를 보강했다.
+
+- 계약: `sign_consensus_denominator = total_eligible_ess`, `deterministic_error_gate = 1e-9`, `cohort_spherical_dp_k_min = 5`, `org_export_min_active_cohort = 3`을 `vision_nn_distill_v1.json`에 고정하고 검증기가 누락을 거부한다.
+- `louis-vision/tools/distill/ess_guarded_knots_ties.py`: 총 적격 ESS 분모 + noise floor, 영 특이값 널공간 제거, 적격 분대 사적 잔차 O-LoRA 보존, WorksForMeOnly·assisted-run 에코챔버 차단, 64자 코퍼스 지문.
+- `louis-vision/crates/lv-screen/src/vision_course_nn.rs`: 2D 행 클러스터링, HiDPI 음수 좌표, 창 제목 살균, Axiom A1 물리 거부권, duration 보존 축약, Mazurkiewicz 배턴 DAG, 수소 0kg CBAM + 검열 고아 PFGW, 80ms 경련 면책, route_marks_v2, Procrustes Q8M1.
+- Tier 0 `synth_audit.rs` · `org_merge.rs`: 시각 Fold-Atomic·오염 구기준선·에코챔버 감사, 결합 KnOTS 그램 고유기저·total_eligible_ess 합의·Quota D 우선 직교 슬롯.
+- `louis_vision_nn_bridge.rs`: 세대별 정준 코스 맵 + `CanonicalCourse` 격리 장부, OrgXdGate 직결, nn-panel.js B1/B2/B3 실와이어(`NnPanelWireStatus`), 연속 카나리아에도 복권 유지.
+- `scripts/sync_vision_nn_pins.py`: Tier 0→Tier 1→Tier 2-A 핀 단방향 동기화. `lv-vision-nn-link` feature 로 `lv_screen::vision_course_nn` 인프로세스 직결 시험 활성화.
+
+```bash
+cargo test -p premium-discount-eval --lib -- --test-threads=1
+cargo test -p premium-discount-distill --lib -- --test-threads=1
+cargo test -p lv-screen --lib -- --test-threads=1
+cargo test --manifest-path apps/Cargo.toml -p premium-discount-vision-eval --features lv-vision-nn-link --lib -- --test-threads=1
+python ../louis-vision/contracts/check_vision_nn_distill_v1.py --pd-root . --run-tests
+python .github/scripts/verify-pins.py --tier 2a
+```
