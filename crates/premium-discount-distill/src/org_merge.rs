@@ -1,9 +1,10 @@
-//! Shell-aware CoDe-KnOTS-OLoRA candidate merger.
+// premium-discount/crates/premium-discount-distill/src/org_merge.rs
+//! Shell-aware CoDe-KnOTS-OLoRA & Total-Eligible-ESS Subspace KnOTS-TIES candidate merger.
 //!
-//! The implementation is intentionally dependency-free so the same offline merge
-//! can run on a workstation or in a CI fixture. It separates a shared low-rank
-//! component from department-specific components whose B bases are mutually
-//! orthonormal. A norm gate rejects high-energy outliers before factorization.
+//! Dependency-free and deterministic (`wasm32-unknown-unknown` clean). Separates a
+//! quorum-verified shared low-rank backbone from squad-private and quarantined-clique
+//! components whose `B` bases are mutually orthonormal via Double Modified Gram-Schmidt,
+//! with permanent Slot 1 priority for Quota D (`0x0003`) accessibility lanes.
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -115,6 +116,13 @@ pub fn frobenius(a: &[f64]) -> f64 {
 
 fn jacobi_eigen_symmetric(matrix: &[f64], n: usize) -> (Vec<f64>, Vec<Vec<f64>>) {
     let mut a = matrix.to_vec();
+    for i in 0..n {
+        for j in 0..i {
+            let avg = 0.5 * (a[i * n + j] + a[j * n + i]);
+            a[i * n + j] = avg;
+            a[j * n + i] = avg;
+        }
+    }
     let mut vectors = vec![vec![0.0; n]; n];
     for (i, row) in vectors.iter_mut().enumerate() {
         row[i] = 1.0;
@@ -170,7 +178,7 @@ fn jacobi_eigen_symmetric(matrix: &[f64], n: usize) -> (Vec<f64>, Vec<Vec<f64>>)
         }
     }
     let mut order: Vec<usize> = (0..n).collect();
-    order.sort_by(|&i, &j| a[j * n + j].total_cmp(&a[i * n + i]));
+    order.sort_by(|&i, &j| a[j * n + j].total_cmp(&a[i * n + i]).then_with(|| i.cmp(&j)));
     let values = order.iter().map(|&i| a[i * n + i].max(0.0)).collect();
     let vectors = order
         .into_iter()
@@ -295,15 +303,15 @@ fn orthonormalize_columns(
         }
         let mut norm = v.iter().map(|x| x * x).sum::<f64>().sqrt();
         if norm < 1e-10 {
-            // Deterministic completion with the first coordinate direction that
-            // is not already in the span.
             for axis in 0..rows {
                 v = vec![0.0; rows];
                 v[axis] = 1.0;
-                for b in &basis {
-                    let dot: f64 = v.iter().zip(b).map(|(x, y)| x * y).sum();
-                    for (x, y) in v.iter_mut().zip(b) {
-                        *x -= dot * y;
+                for _ in 0..2 {
+                    for b in &basis {
+                        let dot: f64 = v.iter().zip(b).map(|(x, y)| x * y).sum();
+                        for (x, y) in v.iter_mut().zip(b) {
+                            *x -= dot * y;
+                        }
                     }
                 }
                 norm = v.iter().map(|x| x * x).sum::<f64>().sqrt();
@@ -512,33 +520,33 @@ pub fn shared_only_error(adapters: &[LoraAdapter], merged: &MergedOrg) -> f64 {
     total / adapters.len().max(1) as f64
 }
 
-// ── ESS-quorum guarded merge and multi-epoch rank reclamation ──────────────
+// ── Total-Eligible-ESS Subspace KnOTS-TIES & Multi-Epoch Rank Reclamation ────
 
-/// 접근성 보호 특성 비트 (Quota D: 전맹 스크린리더 및 보조공학 보호 레인).
+/// Accessibility protection trait bits (`Quota D`: blind screen-reader & assistive lane).
 pub const PROTECTED_ACCESSIBLE_TRAITS: u16 = 0x0003;
 
-/// 행동 상관 클리크와 탈상관 Ising ESS 가중치가 결합된 어댑터 후보.
+/// Adapter candidate paired with its behavioral correlation clique and decorrelated Ising ESS weight.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct EssAdapterCandidate {
     pub adapter: LoraAdapter,
-    /// 동일 계정 계보 버킷 또는 행동 상관계수(ρ >= 0.85) 동조 클러스터 ID.
+    /// Same account-lineage bucket or behavioral correlation (`rho >= 0.85`) cluster ID.
     pub clique_id: String,
-    /// `ising_saturated_ess_and_weights`가 산출한 개별 유효 표본 가중치.
+    /// Decorrelated effective sample weight produced by `ising_saturated_ess_and_weights`.
     pub ess_weight: f64,
     pub traits_mask: u16,
 }
 
-/// ESS-정족수 및 부호 합의가 강화된 조직 병합 설정.
+/// ESS-quorum & sign-consensus organization merge configuration.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct EssGuardedMergeConfig {
     pub base: OrgMergeConfig,
-    /// 공유 백본 SVD 투표권을 얻기 위한 최소 클리크 합산 Ising ESS.
+    /// Minimum clique-summed Ising ESS required for shared-shell voting rights.
     pub min_shared_clique_ess: f64,
-    /// 공유 특이 성분별 최소 ESS 가중 부호 합의 비율.
+    /// Minimum ESS-weighted sign-consensus ratio over `total_eligible_ess`.
     pub min_shared_sign_consensus: f64,
-    /// 공유 랭크 + 모든 활성 전문가 랭크 합계의 상한.
+    /// Hard budget cap over `shared_rank + sum(active expert ranks)`.
     pub max_total_rank: usize,
-    /// 노름 비율 계산에 쓰는 기준 모델 프로베니우스 노름.
+    /// Reference base weight Frobenius norm used for `norm_ratio` and Koopman clamping.
     pub base_weight_norm: f64,
 }
 
@@ -558,30 +566,48 @@ impl Default for EssGuardedMergeConfig {
     }
 }
 
-/// ESS-정족수 및 직교 진단 메타데이터가 포함된 확장 병합 결과물.
+/// Subspace KnOTS-TIES trimming and Koopman spectral clamp options (Python parity with `ess_guarded_knots_ties.py`).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct SubspaceKnotsMergeOptions {
+    /// Quantile threshold `[0.0, 1.0)` applied over the noise-floored `out_dim * in_dim` coupling matrix.
+    pub singular_trim_quantile: f64,
+    /// Maximum spectral / row-norm ratio relative to `base_weight_norm` (`<= 0.98`).
+    pub koopman_bound: f64,
+}
+
+impl Default for SubspaceKnotsMergeOptions {
+    fn default() -> Self {
+        Self {
+            singular_trim_quantile: 0.50,
+            koopman_bound: 0.98,
+        }
+    }
+}
+
+/// Extended ESS-guarded merge output with orthogonality diagnostics.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct EssGuardedMergedOrg {
     pub merged: MergedOrg,
     pub shared_voter_cliques: Vec<String>,
     pub quarantined_cliques: Vec<String>,
-    /// 결합 직교 기저 Q = [U_shared, B_1, ..., B_m]의 최대 비직교 오차.
+    /// Maximum deviation `max |Q^T Q - I|` over combined basis `Q = [U_shared, B_1, ..., B_m]`.
     pub max_orthogonality_error: f64,
     pub used_total_rank: usize,
 }
 
-/// 다중 에폭 직교 전문가 슬롯 생명주기 항목.
+/// Multi-epoch orthogonal expert slot lifecycle entry.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ManagedExpertSlot {
     pub id: String,
     pub rank: usize,
     pub evidence: f64,
     pub traits_mask: u16,
-    /// 평시 14일, BOCPD 변화점 감지 시 <= 5일로 수축된 유효 반감기.
+    /// Normal 14.0 days; contracted to `<= 5.0` days upon BOCPD drift detection.
     pub effective_half_life_days: f64,
     pub active: bool,
 }
 
-/// 다중 에폭 직교 랭크 예산 회수 레지스트리 (CL-OVF-08).
+/// Multi-epoch orthogonal rank reclamation registry (CL-OVF-08, LV-VNN-17).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ExpertLifecycleRegistry {
     pub shared_rank: usize,
@@ -617,8 +643,8 @@ impl ExpertLifecycleRegistry {
                 .sum::<usize>()
     }
 
-    /// 에폭 경계 전환: 재주행 근거를 반영하고 미달 과적합 슬롯을 퇴역시킨다.
-    /// `0x0003` Quota D 접근성 보호 슬롯은 퇴역에서 영구 면제한다.
+    /// Advances an epoch boundary: decays evidence by `2^(-epoch_days / half_life)`, adds replay
+    /// evidence, and retires expired non-protected slots. Quota D (`0x0003`) slots are permanently exempt.
     pub fn advance_epoch_and_reclaim(
         &mut self,
         replay_evidence_by_id: &BTreeMap<String, f64>,
@@ -644,12 +670,51 @@ impl ExpertLifecycleRegistry {
     }
 
     pub fn try_admit(&mut self, candidate: ManagedExpertSlot) -> bool {
+        let is_protected =
+            (candidate.traits_mask & PROTECTED_ACCESSIBLE_TRAITS) == PROTECTED_ACCESSIBLE_TRAITS;
         if self.used_rank() + candidate.rank <= self.max_total_rank {
-            self.slots.push(candidate);
-            true
-        } else {
-            false
+            if is_protected {
+                self.slots.insert(0, candidate);
+            } else {
+                self.slots.push(candidate);
+            }
+            return true;
         }
+        // Quota D (0x0003) preemption: evict lowest-evidence non-protected active slots if needed
+        // so transient sighted overfit slots cannot starve an accessibility expert lane.
+        if is_protected && self.shared_rank + candidate.rank <= self.max_total_rank {
+            let mut evictable: Vec<(usize, f64, usize)> = self
+                .slots
+                .iter()
+                .enumerate()
+                .filter(|(_, s)| {
+                    s.active
+                        && (s.traits_mask & PROTECTED_ACCESSIBLE_TRAITS)
+                            != PROTECTED_ACCESSIBLE_TRAITS
+                })
+                .map(|(idx, s)| (idx, s.evidence, s.rank))
+                .collect();
+            evictable.sort_by(|a, b| a.1.total_cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
+
+            let mut reclaimable = 0usize;
+            let needed = (self.used_rank() + candidate.rank).saturating_sub(self.max_total_rank);
+            let mut chosen = Vec::new();
+            for (idx, _, r) in evictable {
+                chosen.push(idx);
+                reclaimable += r;
+                if reclaimable >= needed {
+                    break;
+                }
+            }
+            if reclaimable >= needed {
+                for idx in chosen {
+                    self.slots[idx].active = false;
+                }
+                self.slots.insert(0, candidate);
+                return true;
+            }
+        }
+        false
     }
 }
 
@@ -721,16 +786,27 @@ fn build_orthogonal_expert(
     out_dim: usize,
     in_dim: usize,
     max_rank: usize,
+    max_row_norm: f64,
     active_basis_cols: &mut Vec<Vec<f64>>,
 ) -> Option<LoraAdapter> {
+    if max_rank == 0 || frobenius(residual) <= 1e-9 {
+        return None;
+    }
     let residual_svd = svd(residual, out_dim, in_dim);
     let mut b_cols: Vec<Vec<f64>> = Vec::new();
-    for col in residual_svd.u.iter().take(max_rank) {
+    for (sigma, col) in residual_svd
+        .singular_values
+        .iter()
+        .zip(residual_svd.u.iter())
+    {
+        if *sigma <= 1e-9 {
+            continue;
+        }
         let mut candidate = col.clone();
         orthonormalize_against(&mut candidate, active_basis_cols);
         orthonormalize_against(&mut candidate, &b_cols);
         let norm = frobenius(&candidate);
-        if norm <= 1e-10 {
+        if norm <= 1e-9 {
             continue;
         }
         for x in &mut candidate {
@@ -739,6 +815,9 @@ fn build_orthogonal_expert(
         canonicalize_sign(&mut candidate);
         active_basis_cols.push(candidate.clone());
         b_cols.push(candidate);
+        if b_cols.len() == max_rank {
+            break;
+        }
     }
     if b_cols.is_empty() {
         return None;
@@ -753,12 +832,21 @@ fn build_orthogonal_expert(
     }
     let mut a = vec![0.0; rank * in_dim];
     for (col_idx, col) in b_cols.iter().enumerate() {
+        let mut row_sq = 0.0f64;
         for c in 0..in_dim {
             let mut sum = 0.0;
             for r in 0..out_dim {
                 sum += col[r] * residual[r * in_dim + c];
             }
             a[col_idx * in_dim + c] = sum;
+            row_sq += sum * sum;
+        }
+        let row_norm = row_sq.sqrt();
+        if row_norm > max_row_norm && max_row_norm > 0.0 {
+            let scale = max_row_norm / row_norm;
+            for c in 0..in_dim {
+                a[col_idx * in_dim + c] *= scale;
+            }
         }
     }
     Some(LoraAdapter {
@@ -771,7 +859,19 @@ fn build_orthogonal_expert(
     })
 }
 
-/// 결합 직교 기저의 최대 비직교 편차 `max |Q^T Q - I|`.
+fn quantile_sorted_nonneg(sorted: &[f64], q: f64) -> f64 {
+    if sorted.is_empty() {
+        return 0.0;
+    }
+    let q_clamped = q.clamp(0.0, 1.0);
+    let pos = q_clamped * ((sorted.len() - 1) as f64);
+    let lo = pos.floor() as usize;
+    let hi = pos.ceil() as usize;
+    let frac = pos - (lo as f64);
+    sorted[lo] * (1.0 - frac) + sorted[hi] * frac
+}
+
+/// Maximum orthonormality deviation `max |Q^T Q - I|` over combined basis columns.
 pub fn max_orthonormality_deviation(cols: &[Vec<f64>]) -> f64 {
     let mut max_err = 0.0f64;
     for (i, a) in cols.iter().enumerate() {
@@ -784,27 +884,42 @@ pub fn max_orthonormality_deviation(cols: &[Vec<f64>]) -> f64 {
     max_err
 }
 
-/// 임계치 미만(`norm_ratio <= 0.15`) 동조 과적합 클리크의 공유 백본 오염을
-/// ESS 정족수 + 부호 합의로 차단하고 상호 직교 전문가 여공간으로 격리한다.
+/// Blocks sub-threshold (`norm_ratio <= 0.15`) co-adapted cliques AND single-squad private UI
+/// quirks from polluting the organization shared shell via Joint KnOTS Gram orientation +
+/// `total_eligible_ess` sign consensus, isolating residuals into mutually orthogonal O-LoRA slots.
 pub fn merge_adapters_ess_guarded(
     candidates: &[EssAdapterCandidate],
     cfg: &EssGuardedMergeConfig,
+) -> EssGuardedMergedOrg {
+    merge_adapters_subspace_knots_ties(candidates, cfg, &SubspaceKnotsMergeOptions::default())
+}
+
+/// Explicit Subspace KnOTS-TIES merger with configurable singular-coupling trim quantile and Koopman bound.
+pub fn merge_adapters_subspace_knots_ties(
+    candidates: &[EssAdapterCandidate],
+    cfg: &EssGuardedMergeConfig,
+    opts: &SubspaceKnotsMergeOptions,
 ) -> EssGuardedMergedOrg {
     assert!(!candidates.is_empty(), "candidates must not be empty");
     let out_dim = candidates[0].adapter.out_dim;
     let in_dim = candidates[0].adapter.in_dim;
     let base_norm = cfg.base_weight_norm.max(1e-12);
+    let max_spectral_norm = opts.koopman_bound.clamp(0.05, 1.0) * base_norm;
 
     let mut rejected = Vec::new();
     let mut admitted = Vec::new();
+    let mut admitted_deltas = Vec::new();
+
     for candidate in candidates {
         assert_eq!(candidate.adapter.out_dim, out_dim);
         assert_eq!(candidate.adapter.in_dim, in_dim);
-        let ratio = frobenius(&candidate.adapter.delta()) / base_norm;
+        let delta = candidate.adapter.delta();
+        let ratio = frobenius(&delta) / base_norm;
         if !ratio.is_finite() || ratio > cfg.base.norm_ratio_max {
             rejected.push(candidate.adapter.name.clone());
         } else {
             admitted.push(candidate.clone());
+            admitted_deltas.push(delta);
         }
     }
 
@@ -841,10 +956,12 @@ pub fn merge_adapters_ess_guarded(
         }
     }
 
-    let voters: Vec<&EssAdapterCandidate> = admitted
-        .iter()
-        .filter(|candidate| {
-            clique_ess.get(&candidate.clique_id).copied().unwrap_or(0.0)
+    let voter_indices: Vec<usize> = (0..admitted.len())
+        .filter(|&idx| {
+            clique_ess
+                .get(&admitted[idx].clique_id)
+                .copied()
+                .unwrap_or(0.0)
                 >= cfg.min_shared_clique_ess
         })
         .collect();
@@ -854,40 +971,151 @@ pub fn merge_adapters_ess_guarded(
     let mut shared = vec![0.0; out_dim * in_dim];
     let mut shared_u_cols: Vec<Vec<f64>> = Vec::new();
 
-    if !voters.is_empty() && target_shared_rank > 0 {
-        let total_ess: f64 = voters
+    if !voter_indices.is_empty() && target_shared_rank > 0 {
+        let total_eligible_ess: f64 = voter_indices
             .iter()
-            .map(|candidate| candidate.ess_weight.max(1e-12))
-            .sum();
-        let mut mean = vec![0.0; out_dim * in_dim];
-        for voter in &voters {
-            let weight = voter.ess_weight.max(1e-12) / total_ess;
-            for (m, d) in mean.iter_mut().zip(voter.adapter.delta()) {
-                *m += weight * d;
+            .map(|&idx| admitted[idx].ess_weight.max(1e-12))
+            .sum::<f64>()
+            .max(1e-12);
+
+        // 1) ESS-weighted Joint KnOTS Left & Right Gram eigenspaces (U_K, V_K)
+        let mut g_left = vec![0.0f64; out_dim * out_dim];
+        let mut g_right = vec![0.0f64; in_dim * in_dim];
+        for &idx in &voter_indices {
+            let ess = admitted[idx].ess_weight.max(1e-12);
+            let w = &admitted_deltas[idx];
+            let wt = transpose(w, out_dim, in_dim);
+            let w_wt = matmul(w, &wt, out_dim, in_dim, out_dim);
+            let wt_w = matmul(&wt, w, in_dim, out_dim, in_dim);
+            for (dst, &val) in g_left.iter_mut().zip(&w_wt) {
+                *dst += ess * val;
+            }
+            for (dst, &val) in g_right.iter_mut().zip(&wt_w) {
+                *dst += ess * val;
+            }
+        }
+        let (_, u_k) = jacobi_eigen_symmetric(&g_left, out_dim);
+        let (_, v_k) = jacobi_eigen_symmetric(&g_right, in_dim);
+
+        // 2) Noise-floored singular-coupling coordinate TIES trimming
+        let mut trimmed_couplings: Vec<(Vec<f64>, f64)> = Vec::with_capacity(voter_indices.len());
+        for &idx in &voter_indices {
+            let ess = admitted[idx].ess_weight.max(1e-12);
+            let w = &admitted_deltas[idx];
+            let mut c_mat = vec![0.0f64; out_dim * in_dim];
+            let mut peak = 0.0f64;
+            for i in 0..out_dim {
+                for j in 0..in_dim {
+                    let val = bilinear_dot(&u_k[i], w, &v_k[j], out_dim, in_dim);
+                    peak = peak.max(val.abs());
+                    c_mat[i * in_dim + j] = val;
+                }
+            }
+            let noise_floor = 1e-12f64.max(1e-6 * peak);
+            let mut abs_sorted: Vec<f64> = c_mat
+                .iter()
+                .map(|v| {
+                    let a = v.abs();
+                    if a < noise_floor {
+                        0.0
+                    } else {
+                        a
+                    }
+                })
+                .collect();
+            abs_sorted.sort_by(|a, b| a.total_cmp(b));
+            let q_thr = if opts.singular_trim_quantile > 0.0 {
+                quantile_sorted_nonneg(&abs_sorted, opts.singular_trim_quantile)
+            } else {
+                0.0
+            };
+            let thr = noise_floor.max(q_thr.min(peak));
+            for v in &mut c_mat {
+                if v.abs() < thr {
+                    *v = 0.0;
+                }
+            }
+            trimmed_couplings.push((c_mat, ess));
+        }
+
+        // 3) Sign consensus with `total_eligible_ess` denominator (blocks single-squad quirks)
+        let mut c_merged = vec![0.0f64; out_dim * in_dim];
+        for cell in 0..(out_dim * in_dim) {
+            let mut pos_ess = 0.0f64;
+            let mut neg_ess = 0.0f64;
+            for (c_mat, ess) in &trimmed_couplings {
+                let v = c_mat[cell];
+                if v > 0.0 {
+                    pos_ess += *ess;
+                } else if v < 0.0 {
+                    neg_ess += *ess;
+                }
+            }
+            let act_ess = pos_ess + neg_ess;
+            if act_ess <= 0.0 {
+                continue;
+            }
+            let consensus = pos_ess.max(neg_ess) / total_eligible_ess;
+            if consensus < cfg.min_shared_sign_consensus {
+                continue;
+            }
+            let dom_positive = pos_ess >= neg_ess;
+            let mut num = 0.0f64;
+            let mut den = 0.0f64;
+            for (c_mat, ess) in &trimmed_couplings {
+                let v = c_mat[cell];
+                if (dom_positive && v > 0.0) || (!dom_positive && v < 0.0) {
+                    num += v * (*ess);
+                    den += *ess;
+                }
+            }
+            if den > 1e-12 {
+                c_merged[cell] = num / den;
             }
         }
 
-        let mean_svd = svd(&mean, out_dim, in_dim);
-        for k in 0..target_shared_rank.min(mean_svd.singular_values.len()) {
-            let uk = &mean_svd.u[k];
-            let vk = &mean_svd.vt[k];
-            let sigma = mean_svd.singular_values[k];
-
-            let mut pos_ess = 0.0;
-            let mut neg_ess = 0.0;
-            for voter in &voters {
-                let projection = bilinear_dot(uk, &voter.adapter.delta(), vk, out_dim, in_dim);
-                if projection > 1e-12 {
-                    pos_ess += voter.ess_weight.max(1e-12);
-                } else if projection < -1e-12 {
-                    neg_ess += voter.ess_weight.max(1e-12);
+        // Reconstruct W_knots = U_K * C_merged * V_K^T and extract top `target_shared_rank` modes
+        let mut w_knots = vec![0.0f64; out_dim * in_dim];
+        for i in 0..out_dim {
+            for j in 0..in_dim {
+                let cij = c_merged[i * in_dim + j];
+                if cij.abs() <= 1e-15 {
+                    continue;
+                }
+                for r in 0..out_dim {
+                    let u_ir = u_k[i][r] * cij;
+                    for c in 0..in_dim {
+                        w_knots[r * in_dim + c] += u_ir * v_k[j][c];
+                    }
                 }
             }
-            let agreement = pos_ess.max(neg_ess) / total_ess;
-            if agreement < cfg.min_shared_sign_consensus {
+        }
+
+        let knots_svd = svd(&w_knots, out_dim, in_dim);
+        for k in 0..target_shared_rank.min(knots_svd.singular_values.len()) {
+            let raw_sigma = knots_svd.singular_values[k];
+            if raw_sigma <= 1e-9 {
                 continue;
             }
-
+            let sigma = raw_sigma.min(max_spectral_norm);
+            let mut uk = knots_svd.u[k].clone();
+            let mut vk = knots_svd.vt[k].clone();
+            orthonormalize_against(&mut uk, &shared_u_cols);
+            let unorm = frobenius(&uk);
+            if unorm <= 1e-9 {
+                continue;
+            }
+            for x in &mut uk {
+                *x /= unorm;
+            }
+            // Keep sign pairing intact when canonicalizing uk
+            let prev_head = uk.first().copied().unwrap_or(1.0);
+            canonicalize_sign(&mut uk);
+            if prev_head != 0.0 && (uk[0].signum() != prev_head.signum()) {
+                for x in &mut vk {
+                    *x = -*x;
+                }
+            }
             shared_u_cols.push(uk.clone());
             for r in 0..out_dim {
                 for c in 0..in_dim {
@@ -897,14 +1125,38 @@ pub fn merge_adapters_ess_guarded(
         }
     }
 
-    let mut active_basis_cols = shared_u_cols;
-    let mut experts = BTreeMap::new();
-    let mut normal_indices = Vec::new();
+    // 4) Unified O-LoRA orthogonal complement isolation:
+    //    Quota D (`0x0003`) slots ALWAYS mount first (even if in a minority quarantined clique),
+    //    preventing sighted squads from starving assistive expert rank capacity.
+    #[derive(Clone)]
+    struct PendingExpertTask {
+        slot_name: String,
+        delta: Vec<f64>,
+        protected_quota_d: bool,
+        is_quarantined_clique: bool,
+        ess_priority: f64,
+        max_slot_rank: usize,
+    }
+
+    let mut pending_tasks: Vec<PendingExpertTask> = Vec::new();
     let mut quarantined_groups: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+
     for (idx, candidate) in admitted.iter().enumerate() {
-        if clique_ess.get(&candidate.clique_id).copied().unwrap_or(0.0) >= cfg.min_shared_clique_ess
-        {
-            normal_indices.push(idx);
+        let c_ess = clique_ess
+            .get(&candidate.clique_id)
+            .copied()
+            .unwrap_or(0.0);
+        if c_ess >= cfg.min_shared_clique_ess {
+            let protected = (candidate.traits_mask & PROTECTED_ACCESSIBLE_TRAITS)
+                == PROTECTED_ACCESSIBLE_TRAITS;
+            pending_tasks.push(PendingExpertTask {
+                slot_name: candidate.adapter.name.clone(),
+                delta: admitted_deltas[idx].clone(),
+                protected_quota_d: protected,
+                is_quarantined_clique: false,
+                ess_priority: candidate.ess_weight,
+                max_slot_rank: cfg.base.expert_rank,
+            });
         } else {
             quarantined_groups
                 .entry(candidate.clique_id.clone())
@@ -912,64 +1164,68 @@ pub fn merge_adapters_ess_guarded(
                 .push(idx);
         }
     }
-    normal_indices.sort_by(|&ia, &ib| {
-        let a = &admitted[ia];
-        let b = &admitted[ib];
-        let a_protected =
-            (a.traits_mask & PROTECTED_ACCESSIBLE_TRAITS) == PROTECTED_ACCESSIBLE_TRAITS;
-        let b_protected =
-            (b.traits_mask & PROTECTED_ACCESSIBLE_TRAITS) == PROTECTED_ACCESSIBLE_TRAITS;
-        b_protected
-            .cmp(&a_protected)
-            .then_with(|| a.adapter.name.cmp(&b.adapter.name))
+
+    for (clique_id, member_indices) in quarantined_groups {
+        let mut mean_delta = vec![0.0; out_dim * in_dim];
+        let mut group_protected = false;
+        let mut group_ess = 0.0f64;
+        for &idx in &member_indices {
+            for (m, d) in mean_delta.iter_mut().zip(&admitted_deltas[idx]) {
+                *m += d / member_indices.len() as f64;
+            }
+            group_protected |= (admitted[idx].traits_mask & PROTECTED_ACCESSIBLE_TRAITS)
+                == PROTECTED_ACCESSIBLE_TRAITS;
+            group_ess += admitted[idx].ess_weight.max(0.0);
+        }
+        let max_slot_rank = if group_protected {
+            cfg.base.expert_rank
+        } else {
+            cfg.base.expert_rank.min(1)
+        };
+        pending_tasks.push(PendingExpertTask {
+            slot_name: format!("quarantined::{clique_id}"),
+            delta: mean_delta,
+            protected_quota_d: group_protected,
+            is_quarantined_clique: true,
+            ess_priority: group_ess,
+            max_slot_rank,
+        });
+    }
+
+    pending_tasks.sort_by(|a, b| {
+        b.protected_quota_d
+            .cmp(&a.protected_quota_d)
+            .then_with(|| a.is_quarantined_clique.cmp(&b.is_quarantined_clique))
+            .then_with(|| b.ess_priority.total_cmp(&a.ess_priority))
+            .then_with(|| a.slot_name.cmp(&b.slot_name))
     });
 
-    for idx in normal_indices {
+    let mut active_basis_cols = shared_u_cols;
+    let mut experts = BTreeMap::new();
+
+    for task in pending_tasks {
         let remaining = max_rank_cap.saturating_sub(active_basis_cols.len());
-        let alloc_rank = cfg.base.expert_rank.min(remaining);
+        let alloc_rank = task.max_slot_rank.min(remaining);
         if alloc_rank == 0 {
+            if !task.protected_quota_d {
+                continue;
+            }
             break;
         }
-        let candidate = &admitted[idx];
         let residual = residual_against_shared(
-            &candidate.adapter.delta(),
+            &task.delta,
             &shared,
             &active_basis_cols,
             out_dim,
             in_dim,
         );
         if let Some(expert) = build_orthogonal_expert(
-            &candidate.adapter.name,
+            &task.slot_name,
             &residual,
             out_dim,
             in_dim,
             alloc_rank,
-            &mut active_basis_cols,
-        ) {
-            experts.insert(expert.name.clone(), expert);
-        }
-    }
-
-    for (clique_id, member_indices) in quarantined_groups {
-        let remaining = max_rank_cap.saturating_sub(active_basis_cols.len());
-        let alloc_rank = cfg.base.expert_rank.min(1).min(remaining);
-        if alloc_rank == 0 {
-            break;
-        }
-        let mut mean_delta = vec![0.0; out_dim * in_dim];
-        for &idx in &member_indices {
-            for (m, d) in mean_delta.iter_mut().zip(admitted[idx].adapter.delta()) {
-                *m += d / member_indices.len() as f64;
-            }
-        }
-        let residual =
-            residual_against_shared(&mean_delta, &shared, &active_basis_cols, out_dim, in_dim);
-        if let Some(expert) = build_orthogonal_expert(
-            &format!("quarantined::{clique_id}"),
-            &residual,
-            out_dim,
-            in_dim,
-            alloc_rank,
+            max_spectral_norm,
             &mut active_basis_cols,
         ) {
             experts.insert(expert.name.clone(), expert);
@@ -1041,8 +1297,6 @@ mod tests {
         let mut adapters = Vec::new();
         for i in 0..4 {
             let mut specific = synthetic_adapter(&format!("dept{i}"), out, 1, input, 10 + i);
-            // Use a different frequency for department-specific structure so it
-            // is not already contained in the shared low-frequency subspace.
             for r in 0..out {
                 specific.b[r] = (r as f64 * 0.13 + i as f64).cos();
             }
@@ -1053,18 +1307,16 @@ mod tests {
             for (d, s) in delta.iter_mut().zip(specific.delta()) {
                 *d += 0.35 * s;
             }
-            // Re-factor the synthetic sum through its own SVD to keep the input a
-            // valid low-rank adapter.
             let svd = svd(&delta, out, input);
             let rank = 3;
             let mut b = vec![0.0; out * rank];
             let mut a = vec![0.0; rank * input];
             for r in 0..rank {
-                for i in 0..out {
-                    b[i * rank + r] = svd.u[r][i] * svd.singular_values[r].sqrt();
+                for row in 0..out {
+                    b[row * rank + r] = svd.u[r][row] * svd.singular_values[r].sqrt();
                 }
-                for j in 0..input {
-                    a[r * input + j] = svd.vt[r][j] * svd.singular_values[r].sqrt();
+                for col in 0..input {
+                    a[r * input + col] = svd.vt[r][col] * svd.singular_values[r].sqrt();
                 }
             }
             specific = LoraAdapter {
@@ -1094,14 +1346,8 @@ mod tests {
         let merged_err = merged_reconstruction_error(&adapters, &merged);
         let naive_err = naive_average_error(&adapters);
         let shared_err = shared_only_error(&adapters, &merged);
-        assert!(
-            merged_err < naive_err,
-            "merged={merged_err} naive={naive_err}"
-        );
-        assert!(
-            merged_err < shared_err,
-            "merged={merged_err} shared={shared_err}"
-        );
+        assert!(merged_err < naive_err, "merged={merged_err} naive={naive_err}");
+        assert!(merged_err < shared_err, "merged={merged_err} shared={shared_err}");
         assert_eq!(merged.accepted.len(), 4);
         assert!(merged.rejected.is_empty());
     }
@@ -1261,16 +1507,28 @@ mod tests {
             "naive unweighted SVD must be polluted: {naive_bleed}"
         );
 
-        let guarded = merge_adapters_ess_guarded(&candidates, &EssGuardedMergeConfig::default());
-        let guarded_bleed =
-            guarded.merged.shared[5 * d + 5].abs() / frobenius(&guarded.merged.shared);
+        // Even with spare shared_rank = 4, neither the peer clique (axis 5) nor single-squad
+        // private UI quirks (axes 2 and 3) may leak into the shared backbone (`< 1e-12`).
+        let mut spare_rank_cfg = EssGuardedMergeConfig::default();
+        spare_rank_cfg.base.shared_rank = 4;
+        let guarded = merge_adapters_ess_guarded(&candidates, &spare_rank_cfg);
+        let shared_norm = frobenius(&guarded.merged.shared).max(1e-12);
+        let clique_bleed = guarded.merged.shared[5 * d + 5].abs() / shared_norm;
+        let sq1_quirk_bleed = guarded.merged.shared[2 * d + 2].abs() / shared_norm;
+        let sq2_quirk_bleed = guarded.merged.shared[3 * d + 3].abs() / shared_norm;
+
         assert_eq!(
             guarded.quarantined_cliques,
             vec!["clique_coadapt_millsheet".to_string()]
         );
+        assert!(clique_bleed < 1e-12, "clique polluted shared shell: {clique_bleed}");
         assert!(
-            guarded_bleed < 1e-12,
-            "shared shell polluted: {guarded_bleed}"
+            sq1_quirk_bleed < 1e-12,
+            "single-squad quirk 1 leaked under spare rank: {sq1_quirk_bleed}"
+        );
+        assert!(
+            sq2_quirk_bleed < 1e-12,
+            "single-squad quirk 2 leaked under spare rank: {sq2_quirk_bleed}"
         );
         assert!(guarded.max_orthogonality_error < 1e-12);
         assert!(guarded.used_total_rank <= 8);
@@ -1278,6 +1536,50 @@ mod tests {
             .merged
             .experts
             .contains_key("quarantined::clique_coadapt_millsheet"));
+    }
+
+    #[test]
+    fn quota_d_minority_clique_preempts_sighted_rank_starvation() {
+        let d = 8usize;
+        let w0 = 10.0;
+        let mut candidates = Vec::new();
+        // Three sighted voter squads would consume shared_rank(2) + 3 * expert_rank(2) = 8 ranks
+        // if Quota D were not prioritized ahead of non-protected voter residuals.
+        for idx in 0..3 {
+            let mut m = vec![0.0; d * d];
+            m[0] = 0.65;
+            m[d + 1] = 0.55;
+            m[(2 + idx) * d + (2 + idx)] = 0.35;
+            candidates.push(EssAdapterCandidate {
+                adapter: adapter_from_dense(&format!("sighted_sq_{idx}"), d, m, 0.09 * w0),
+                clique_id: format!("clique_sighted_{idx}"),
+                ess_weight: 4.0,
+                traits_mask: 0,
+            });
+        }
+        let mut qd = vec![0.0; d * d];
+        qd[6 * d + 6] = 0.80;
+        qd[7 * d + 7] = 0.60;
+        candidates.push(EssAdapterCandidate {
+            adapter: adapter_from_dense("blind_screenreader_solo", d, qd, 0.11 * w0),
+            clique_id: "clique_quota_d_minority".into(),
+            ess_weight: 1.0, // Below min_shared_clique_ess (2.0), so quarantined
+            traits_mask: PROTECTED_ACCESSIBLE_TRAITS,
+        });
+
+        let guarded = merge_adapters_ess_guarded(&candidates, &EssGuardedMergeConfig::default());
+        assert!(
+            guarded
+                .merged
+                .experts
+                .contains_key("quarantined::clique_quota_d_minority"),
+            "Quota D minority expert slot was starved by sighted squads"
+        );
+        assert_eq!(
+            guarded.merged.experts["quarantined::clique_quota_d_minority"].rank,
+            2
+        );
+        assert!(guarded.max_orthogonality_error < 1e-12);
     }
 
     #[test]
@@ -1345,3 +1647,4 @@ mod tests {
         assert_eq!(registry.used_rank(), 8);
     }
 }
+
