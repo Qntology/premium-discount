@@ -12,6 +12,8 @@ cuda    = ["lv-core/cuda", "lv-screen/cuda", "lv-spatial/cuda", "lv-planar/cuda"
 rocm    = ["lv-core/rocm", "lv-screen/rocm", "lv-spatial/rocm", "lv-planar/rocm"]
 vulkan  = ["lv-core/vulkan", "lv-screen/vulkan", "lv-spatial/vulkan", "lv-planar/vulkan"]
 metal   = ["lv-core/metal", "lv-screen/metal", "lv-spatial/metal", "lv-planar/metal"]
+# EXPECTED_LV_REV가 Part 2 커밋으로 승격된 뒤 lv_screen::vision_course_nn 인프로세스 직결 검증 활성화
+lv-vision-nn-link = []
 
 [dependencies]
 anyhow.workspace = true
