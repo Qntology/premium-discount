@@ -765,6 +765,7 @@ dependencies = [
  "premium-discount-sds",
  "serde",
  "serde_json",
+ "sha2",
 ]
 
 [[package]]
