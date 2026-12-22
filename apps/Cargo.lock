@@ -4814,7 +4814,7 @@ checksum = "4050469837a6ff301cd14c1f8f24f88549e6d548f24f64e2148eb0f72cebc51f"
 [[package]]
 name = "lv-agent"
 version = "0.1.0"
-source = "git+https://github.com/Qntology/louis-vision?rev=3225c8a6e9cfb7253e6728217d144e18d7bb6c1d#3225c8a6e9cfb7253e6728217d144e18d7bb6c1d"
+source = "git+https://github.com/Qntology/louis-vision?rev=40c43e2fb2b7296435ce818cf4f1d637795241f4#40c43e2fb2b7296435ce818cf4f1d637795241f4"
 dependencies = [
  "anyhow",
  "chrono",
@@ -4833,7 +4833,7 @@ dependencies = [
 [[package]]
 name = "lv-core"
 version = "0.1.0"
-source = "git+https://github.com/Qntology/louis-vision?rev=3225c8a6e9cfb7253e6728217d144e18d7bb6c1d#3225c8a6e9cfb7253e6728217d144e18d7bb6c1d"
+source = "git+https://github.com/Qntology/louis-vision?rev=40c43e2fb2b7296435ce818cf4f1d637795241f4#40c43e2fb2b7296435ce818cf4f1d637795241f4"
 dependencies = [
  "anyhow",
  "blake3",
@@ -4867,7 +4867,7 @@ dependencies = [
 [[package]]
 name = "lv-doc"
 version = "0.1.0"
-source = "git+https://github.com/Qntology/louis-vision?rev=3225c8a6e9cfb7253e6728217d144e18d7bb6c1d#3225c8a6e9cfb7253e6728217d144e18d7bb6c1d"
+source = "git+https://github.com/Qntology/louis-vision?rev=40c43e2fb2b7296435ce818cf4f1d637795241f4#40c43e2fb2b7296435ce818cf4f1d637795241f4"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -4901,7 +4901,7 @@ dependencies = [
 [[package]]
 name = "lv-domain"
 version = "0.1.0"
-source = "git+https://github.com/Qntology/louis-vision?rev=3225c8a6e9cfb7253e6728217d144e18d7bb6c1d#3225c8a6e9cfb7253e6728217d144e18d7bb6c1d"
+source = "git+https://github.com/Qntology/louis-vision?rev=40c43e2fb2b7296435ce818cf4f1d637795241f4#40c43e2fb2b7296435ce818cf4f1d637795241f4"
 dependencies = [
  "anyhow",
  "chrono",
@@ -4918,7 +4918,7 @@ dependencies = [
 [[package]]
 name = "lv-kernels"
 version = "0.1.0"
-source = "git+https://github.com/Qntology/louis-vision?rev=3225c8a6e9cfb7253e6728217d144e18d7bb6c1d#3225c8a6e9cfb7253e6728217d144e18d7bb6c1d"
+source = "git+https://github.com/Qntology/louis-vision?rev=40c43e2fb2b7296435ce818cf4f1d637795241f4#40c43e2fb2b7296435ce818cf4f1d637795241f4"
 dependencies = [
  "premium-discount-cpu-kernels",
  "rayon",
@@ -4927,7 +4927,7 @@ dependencies = [
 [[package]]
 name = "lv-planar"
 version = "0.1.0"
-source = "git+https://github.com/Qntology/louis-vision?rev=3225c8a6e9cfb7253e6728217d144e18d7bb6c1d#3225c8a6e9cfb7253e6728217d144e18d7bb6c1d"
+source = "git+https://github.com/Qntology/louis-vision?rev=40c43e2fb2b7296435ce818cf4f1d637795241f4#40c43e2fb2b7296435ce818cf4f1d637795241f4"
 dependencies = [
  "anyhow",
  "image",
@@ -4950,7 +4950,7 @@ dependencies = [
 [[package]]
 name = "lv-router"
 version = "0.1.0"
-source = "git+https://github.com/Qntology/louis-vision?rev=3225c8a6e9cfb7253e6728217d144e18d7bb6c1d#3225c8a6e9cfb7253e6728217d144e18d7bb6c1d"
+source = "git+https://github.com/Qntology/louis-vision?rev=40c43e2fb2b7296435ce818cf4f1d637795241f4#40c43e2fb2b7296435ce818cf4f1d637795241f4"
 dependencies = [
  "anyhow",
  "chacha20poly1305",
@@ -4968,7 +4968,7 @@ dependencies = [
 [[package]]
 name = "lv-screen"
 version = "0.1.0"
-source = "git+https://github.com/Qntology/louis-vision?rev=3225c8a6e9cfb7253e6728217d144e18d7bb6c1d#3225c8a6e9cfb7253e6728217d144e18d7bb6c1d"
+source = "git+https://github.com/Qntology/louis-vision?rev=40c43e2fb2b7296435ce818cf4f1d637795241f4#40c43e2fb2b7296435ce818cf4f1d637795241f4"
 dependencies = [
  "anyhow",
  "candle-core",
@@ -4987,7 +4987,7 @@ dependencies = [
 [[package]]
 name = "lv-sds"
 version = "0.1.0"
-source = "git+https://github.com/Qntology/louis-vision?rev=3225c8a6e9cfb7253e6728217d144e18d7bb6c1d#3225c8a6e9cfb7253e6728217d144e18d7bb6c1d"
+source = "git+https://github.com/Qntology/louis-vision?rev=40c43e2fb2b7296435ce818cf4f1d637795241f4#40c43e2fb2b7296435ce818cf4f1d637795241f4"
 dependencies = [
  "candle-core",
  "candle-nn",
@@ -5001,7 +5001,7 @@ dependencies = [
 [[package]]
 name = "lv-spatial"
 version = "0.1.0"
-source = "git+https://github.com/Qntology/louis-vision?rev=3225c8a6e9cfb7253e6728217d144e18d7bb6c1d#3225c8a6e9cfb7253e6728217d144e18d7bb6c1d"
+source = "git+https://github.com/Qntology/louis-vision?rev=40c43e2fb2b7296435ce818cf4f1d637795241f4#40c43e2fb2b7296435ce818cf4f1d637795241f4"
 dependencies = [
  "anyhow",
  "candle-core",

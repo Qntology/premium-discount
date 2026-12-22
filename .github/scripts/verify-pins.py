@@ -1,6 +1,12 @@
 #!/usr/bin/env python3
 """Verify 3-Tier pin consistency, single candle-rocm-vulkan commit, zero floating branches,
-zero cross-repo local path patches, and Tier 0 vision purity. Exits 2 on any violation."""
+zero unapproved cross-repo local path patches, and Tier 0 vision purity. Exits 2 on any violation.
+
+The only permitted local path overlay is logis-center's explicitly documented
+[patch."https://github.com/Qntology/premium-discount"] block: Tier 1's fetched
+Cargo.toml still records its own historical premium-discount rev, so the local
+sibling workspace unifies those crates without weakening the git-rev contract.
+"""
 
 from __future__ import annotations
 
@@ -11,8 +17,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 EXPECTED_CANDLE_REV = "b1aca5d13a68698f9861d80acae38c16b140eefd"
-EXPECTED_PD_REV = "05b614817113cff5686131976e4296c8b993218d"
-EXPECTED_LV_REV = "3225c8a6e9cfb7253e6728217d144e18d7bb6c1d"
+EXPECTED_PD_REV = "71250282c853d83be5e2652fe231bb2fbbe95c46"
+EXPECTED_LV_REV = "40c43e2fb2b7296435ce818cf4f1d637795241f4"
 FORBIDDEN_CANDLE_REVS = ("ebaf93d", "3abdfab7")
 
 
@@ -53,15 +59,31 @@ def check_manifest_rules(manifest: Path, repo_root: Path, errs: list[str], candl
         or ((rel.startswith("apps/") or rel.startswith("crates/")) and repo_root.name == "logis-center")
     )
     text = manifest.read_text(encoding="utf-8", errors="replace")
+    section = ""
     for lineno, raw in enumerate(text.splitlines(), 1):
         code = strip_comment(raw).strip()
         if not code:
+            continue
+        if code.startswith("[") and code.endswith("]"):
+            section = code
             continue
         if re.search(r"\bbranch\s*=", code):
             errs.append(f"{repo_root.name}/{rel}:{lineno}: forbidden floating 'branch =' reference")
         for m in re.finditer(r'\bpath\s*=\s*"([^"]+)"', code):
             target = m.group(1)
             if target.startswith(".."):
+                is_logis_premium_overlay = (
+                    repo_root.name == "logis-center"
+                    and rel == "Cargo.toml"
+                    and section == '[patch."https://github.com/Qntology/premium-discount"]'
+                    and re.fullmatch(
+                        r"\.\./premium-discount/crates/premium-discount-[a-z0-9-]+",
+                        target,
+                    )
+                    is not None
+                )
+                if is_logis_premium_overlay:
+                    continue
                 resolved = (manifest.parent / target).resolve()
                 try:
                     resolved.relative_to(repo_root.resolve())
