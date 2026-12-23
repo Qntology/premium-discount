@@ -677,25 +677,46 @@ pub fn validate_compute_dtype(dtype: DType) -> Result<(), AppError> {
         .map_err(|e| AppError::Embed(format!("임베딩 연산 정밀도 검증 실패: {e}")))
 }
 
-impl Embedder for EmbeddingGemma {
-    fn embed(&self, text: &str) -> Result<Vec<f32>, AppError> {
-        self.embed_parts(&[Part::Text(text)])
-    }
-
-    fn embed_judged(&self, prompted: &str) -> Result<(Vec<f32>, Option<Verdict>), AppError> {
-        let Some((head, prompt)) = &self.safety else { return Ok((self.embed(prompted)?, None)) };
+impl EmbeddingGemma {
+    /// 글의 벡터와, 같은 계산에서 나온 욕설 점수 (0보다 크면 욕설)
+    fn embed_scored(&self, head: &SafetyHead, prompt: usize, prompted: &str) -> Result<(Vec<f32>, f32), AppError> {
         let encoding = self.tokenizer.encode(prompted, false).map_err(|e| AppError::Embed(format!("토큰화 실패: {e}")))?;
         let ids = [&[BOS_ID], encoding.get_ids(), &[EOS_ID]].concat();
         check_total(ids.len())?;
         let hidden = self.model.forward(&ids).map_err(embed_error("텍스트 임베딩 실패"))?;
         let sentence = self.model.embed_hidden(&hidden).map_err(embed_error("텍스트 임베딩 실패"))?;
-        let from = (*prompt).min(ids.len() - 2);
+        let from = prompt.min(ids.len() - 2);
         let pieces = hidden
             .narrow(1, from, ids.len() - 1 - from)
             .and_then(|p| p.flatten_all()?.to_dtype(DType::F32)?.to_vec1::<f32>())
             .map_err(embed_error("조각 벡터 읽기 실패"))?;
         let score = head.score(&pieces, &sentence).map_err(|e| AppError::Embed(format!("욕설 판정 실패: {e:#}")))?;
-        Ok((sentence, Some(if score >= 0.0 { Verdict::Profane } else { Verdict::Clean })))
+        Ok((sentence, score))
+    }
+}
+
+impl Embedder for EmbeddingGemma {
+    fn embed(&self, text: &str) -> Result<Vec<f32>, AppError> {
+        self.embed_parts(&[Part::Text(text)])
+    }
+
+    fn judges(&self) -> bool {
+        self.safety.is_some()
+    }
+
+    fn embed_judged(&self, prompted: &str) -> Result<(Vec<f32>, Option<Verdict>), AppError> {
+        let Some((head, prompt)) = &self.safety else { return Ok((self.embed(prompted)?, None)) };
+        let (sentence, mut score) = self.embed_scored(head, *prompt, prompted)?;
+        // 글자를 벌리거나 바꿔 쓴 글은 펴서 한 번 더 본다. 저장하는 벡터는 언제나 원문의 것이다
+        let bare = with_prompt(Role::Document, "");
+        if let Some(text) = prompted.strip_prefix(bare.trim_end()).filter(|_| score <= 0.0) {
+            let text = text.trim_start();
+            let plain = premium_discount_distill::tidy::tidy(text);
+            if plain != text {
+                score = score.max(self.embed_scored(head, *prompt, &with_prompt(Role::Document, &plain))?.1);
+            }
+        }
+        Ok((sentence, Some(if score > 0.0 { Verdict::Profane } else { Verdict::Clean })))
     }
 
     fn embed_batch(&self, texts: &[&str]) -> Result<Vec<Vec<f32>>, AppError> {

@@ -15,6 +15,11 @@ pub trait Embedder: Send + Sync {
         Ok((self.embed(prompted)?, None))
     }
 
+    /// `embed_judged`가 욕설까지 판정하는지. 아니면 파이프라인이 임베딩하기 전에 필터로 막는다.
+    fn judges(&self) -> bool {
+        false
+    }
+
     /// 여러 텍스트를 한 번에 임베딩한다 (기본 구현은 순차 `embed`).
     fn embed_batch(&self, texts: &[&str]) -> Result<Vec<Vec<f32>>, AppError> {
         texts.iter().map(|t| self.embed(t)).collect()
@@ -54,6 +59,10 @@ pub trait Embedder: Send + Sync {
 impl<T: Embedder + ?Sized> Embedder for Arc<T> {
     fn embed_judged(&self, prompted: &str) -> Result<(Vec<f32>, Option<crate::filter::Verdict>), AppError> {
         (**self).embed_judged(prompted)
+    }
+
+    fn judges(&self) -> bool {
+        (**self).judges()
     }
 
     fn embed(&self, text: &str) -> Result<Vec<f32>, AppError> {

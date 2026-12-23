@@ -6118,6 +6118,7 @@ dependencies = [
  "premium-discount-sds",
  "serde",
  "serde_json",
+ "unicode-normalization",
  "zeroize",
 ]
 

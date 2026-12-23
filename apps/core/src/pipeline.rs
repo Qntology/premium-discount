@@ -394,11 +394,17 @@ impl<B: EvalBackend, E: Embedder, F: ProfanityFilter> Evaluator<B, E, F> {
     }
 
     /// 검사가 끝난 항목을 락 밖에서 임베딩해 `(SaveRequest, Option<ParentRef>)` 로 만든다.
-    pub fn embed_checked_standalone(&self, c: Checked) -> Result<(SaveRequest, Option<ParentRef>), AppError> {
+    /// 임베딩하면서 욕설로 판정되면 `None`이다 (필터는 `check_and_filter` 가 이미 물었다).
+    pub fn embed_checked_standalone(&self, c: Checked) -> Result<Option<(SaveRequest, Option<ParentRef>)>, AppError> {
         let prompted = with_prompt(Role::Document, &c.text);
         self.check_token_budget(&prompted)?;
-        let vector = self.embed_normalized(&prompted)?;
-        Ok((
+        let (vector, verdict) = self.embedder.embed_judged(&prompted)?;
+        if verdict == Some(Verdict::Profane) {
+            return Ok(None);
+        }
+        let vector = l2_normalize(vector)?;
+        check_contract(&vector)?;
+        Ok(Some((
             SaveRequest {
                 request_id: c.request_id,
                 from: c.from,
@@ -411,7 +417,7 @@ impl<B: EvalBackend, E: Embedder, F: ProfanityFilter> Evaluator<B, E, F> {
                 ref_: None,
             },
             c.parent,
-        ))
+        )))
     }
 
     /// 입력 검사와 멱등 키 (모델을 쓰지 않는다)
@@ -426,13 +432,12 @@ impl<B: EvalBackend, E: Embedder, F: ProfanityFilter> Evaluator<B, E, F> {
         // 토큰 예산을 넘는 입력은 필터와 모델을 돌리기 전에 막는다
         self.check_token_budget(&prompted)?;
 
-        // 저장할 벡터를 만드는 계산 한 번으로 욕설까지 판정한다 (다국어 헤드). 헤드가 없을 때만 필터에 묻는다
+        // 저장할 벡터를 만드는 계산으로 욕설까지 판정한다 (다국어 헤드). 헤드가 없으면 임베딩하기 전에 필터로 막는다
+        if !self.embedder.judges() && self.filter.check(&c.text)? == Verdict::Profane {
+            return Ok(Prepared::Blocked);
+        }
         let (vector, verdict) = self.embedder.embed_judged(&prompted)?;
-        let verdict = match verdict {
-            Some(v) => v,
-            None => self.filter.check(&c.text)?,
-        };
-        if verdict == Verdict::Profane {
+        if verdict == Some(Verdict::Profane) {
             return Ok(Prepared::Blocked);
         }
         let vector = l2_normalize(vector)?;
@@ -765,6 +770,34 @@ mod tests {
             self.calls.fetch_add(1, Ordering::SeqCst);
             Ok(self.vector.clone())
         }
+    }
+
+    /// 임베딩하면서 욕설까지 판정하는 임베더
+    struct Judging(Option<Verdict>);
+    impl Embedder for Judging {
+        fn embed(&self, _text: &str) -> Result<Vec<f32>, AppError> {
+            Ok((0..EMBEDDING_DIM).map(|i| f32::from(u8::from(i == 0))).collect())
+        }
+        fn embed_judged(&self, prompted: &str) -> Result<(Vec<f32>, Option<Verdict>), AppError> {
+            Ok((self.embed(prompted)?, self.0))
+        }
+        fn judges(&self) -> bool {
+            self.0.is_some()
+        }
+    }
+
+    #[test]
+    fn the_verdict_that_comes_with_the_vector_decides_on_both_ways_to_save() {
+        let input = || input("배송이 빨라요");
+        for (verdict, blocked) in [(Some(Verdict::Profane), true), (Some(Verdict::Clean), false), (None, false)] {
+            let e = Evaluator::new(FakeBackend::default(), Judging(verdict), FakeFilter { profane: false });
+            assert_eq!(matches!(e.prepare(&input()).unwrap(), Prepared::Blocked), blocked);
+            let checked = e.check_and_filter(&input()).unwrap().expect("the filter lets it pass");
+            assert_eq!(e.embed_checked_standalone(checked).unwrap().is_none(), blocked);
+        }
+        // 판정이 함께 왔으면 필터에는 묻지 않는다
+        let e = Evaluator::new(FakeBackend::default(), Judging(Some(Verdict::Clean)), FakeFilter { profane: true });
+        assert!(!matches!(e.prepare(&input()).unwrap(), Prepared::Blocked));
     }
 
     struct FakeFilter {
