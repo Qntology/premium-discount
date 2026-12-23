@@ -20,10 +20,12 @@ use lv_core::quant::{Bits, Kernel, QuantEncoder, QuantRecipe, TowerQuant, TowerQ
 pub use lv_core::watch::{EpochWatch, VisionAbort};
 // 긴 글 천공의 문단 고르기: 낱말 단위 조건 · 금액과 nms 부정 절 (lv-core 의 부분 문자열 고르기는 "회원" · "원하는" 도 금액으로 남긴다)
 use premium_discount_relay::select_perforated_paragraphs;
+use premium_discount_distill::safety::SafetyHead;
 use tokenizers::Tokenizer;
 
 use crate::embedding::Embedder;
 use crate::error::AppError;
+use crate::filter::Verdict;
 use crate::residency::{Modalities, ResidencyReport, SystemMemory, TowerError, Towers};
 
 pub use lv_core::gemma_embed::{
@@ -115,6 +117,28 @@ pub struct EmbeddingGemma {
     vision_plan: TowerQuantPlan,
     audio_plan: TowerQuantPlan,
     kernel: Kernel,
+    /// 욕설 판정 헤드와 문서 접두어의 토큰 수 (`SAFETY_HEAD_FILE` 이 모델 폴더에 있을 때)
+    safety: Option<(SafetyHead, usize)>,
+}
+
+/// 욕설 판정 헤드의 가중치. 판정 기준은 모두 이 파일에 있고 소스에는 낱말 목록이 없다
+pub const SAFETY_HEAD_FILE: &str = "safety_head.safetensors";
+
+/// 헤드 파일이 있으면 읽는다. 이 엔진은 마지막 층의 조각 벡터만 내주므로 다른 층을 쓰는 헤드는 거절한다
+fn open_safety_head(dir: &Path, tokenizer: &Tokenizer) -> Result<Option<(SafetyHead, usize)>, AppError> {
+    let path = dir.join(SAFETY_HEAD_FILE);
+    if !path.is_file() {
+        return Ok(None);
+    }
+    let failed = |e: String| AppError::Embed(format!("욕설 판정 헤드를 읽지 못했습니다: {e}"));
+    let head = SafetyHead::from_safetensors(&std::fs::read(&path).map_err(|e| failed(e.to_string()))?).map_err(|e| failed(format!("{e:#}")))?;
+    if !matches!(head.layers(), "" | "final") {
+        return Err(failed(format!("{} 층의 벡터가 필요합니다", head.layers())));
+    }
+    // 서로 다른 두 글의 앞부분에서 같은 토큰이 접두어다 (맨 앞의 시작 토큰을 더한다)
+    let ids = |text: &str| tokenizer.encode(with_prompt(Role::Document, text), false).map(|e| e.get_ids().to_vec()).map_err(|e| failed(e.to_string()));
+    let prompt = ids("x")?.iter().zip(&ids("7")?).take_while(|(a, b)| a == b).count() + 1;
+    Ok(Some((head, prompt)))
 }
 
 impl EmbeddingGemma {
@@ -203,7 +227,9 @@ impl EmbeddingGemma {
         let (installed, disk_bytes) =
             tower_inventory(&weights).map_err(embed_error("가중치 목록 읽기 실패"))?;
         let towers = Towers::new(options.modalities, installed, disk_bytes, Arc::new(SystemMemory));
+        let safety = open_safety_head(dir, &tokenizer)?;
         Ok(Self {
+            safety,
             tokenizer,
             model,
             weights,
@@ -654,6 +680,22 @@ pub fn validate_compute_dtype(dtype: DType) -> Result<(), AppError> {
 impl Embedder for EmbeddingGemma {
     fn embed(&self, text: &str) -> Result<Vec<f32>, AppError> {
         self.embed_parts(&[Part::Text(text)])
+    }
+
+    fn embed_judged(&self, prompted: &str) -> Result<(Vec<f32>, Option<Verdict>), AppError> {
+        let Some((head, prompt)) = &self.safety else { return Ok((self.embed(prompted)?, None)) };
+        let encoding = self.tokenizer.encode(prompted, false).map_err(|e| AppError::Embed(format!("토큰화 실패: {e}")))?;
+        let ids = [&[BOS_ID], encoding.get_ids(), &[EOS_ID]].concat();
+        check_total(ids.len())?;
+        let hidden = self.model.forward(&ids).map_err(embed_error("텍스트 임베딩 실패"))?;
+        let sentence = self.model.embed_hidden(&hidden).map_err(embed_error("텍스트 임베딩 실패"))?;
+        let from = (*prompt).min(ids.len() - 2);
+        let pieces = hidden
+            .narrow(1, from, ids.len() - 1 - from)
+            .and_then(|p| p.flatten_all()?.to_dtype(DType::F32)?.to_vec1::<f32>())
+            .map_err(embed_error("조각 벡터 읽기 실패"))?;
+        let score = head.score(&pieces, &sentence).map_err(|e| AppError::Embed(format!("욕설 판정 실패: {e:#}")))?;
+        Ok((sentence, Some(if score >= 0.0 { Verdict::Profane } else { Verdict::Clean })))
     }
 
     fn embed_batch(&self, texts: &[&str]) -> Result<Vec<Vec<f32>>, AppError> {

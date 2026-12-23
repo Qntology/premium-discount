@@ -17,8 +17,10 @@ pub mod org_merge;
 pub mod procrustes;
 pub mod q8_cache;
 pub mod role;
+pub mod safety;
 pub mod shards;
 pub mod team_distill;
+pub mod tidy;
 
 #[cfg(test)]
 mod tests {

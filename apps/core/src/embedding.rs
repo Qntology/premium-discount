@@ -9,6 +9,12 @@ pub const EMBEDDING_DIM: usize = 768;
 pub trait Embedder: Send + Sync {
     fn embed(&self, text: &str) -> Result<Vec<f32>, AppError>;
 
+    /// 문서 접두어가 붙은 글을 임베딩하면서, 같은 계산에서 나온 벡터로 욕설인지도 판정한다.
+    /// 판정 헤드가 없는 임베더는 `None`을 돌려주고, 그러면 파이프라인이 자기 필터에 묻는다.
+    fn embed_judged(&self, prompted: &str) -> Result<(Vec<f32>, Option<crate::filter::Verdict>), AppError> {
+        Ok((self.embed(prompted)?, None))
+    }
+
     /// 여러 텍스트를 한 번에 임베딩한다 (기본 구현은 순차 `embed`).
     fn embed_batch(&self, texts: &[&str]) -> Result<Vec<Vec<f32>>, AppError> {
         texts.iter().map(|t| self.embed(t)).collect()
@@ -46,6 +52,10 @@ pub trait Embedder: Send + Sync {
 }
 
 impl<T: Embedder + ?Sized> Embedder for Arc<T> {
+    fn embed_judged(&self, prompted: &str) -> Result<(Vec<f32>, Option<crate::filter::Verdict>), AppError> {
+        (**self).embed_judged(prompted)
+    }
+
     fn embed(&self, text: &str) -> Result<Vec<f32>, AppError> {
         (**self).embed(text)
     }

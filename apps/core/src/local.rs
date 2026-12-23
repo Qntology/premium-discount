@@ -733,11 +733,14 @@ pub(crate) mod test_support {
 
     /// 테스트용 임시 폴더 (프로세스 id와 시각으로 겹치지 않게 한다)
     pub fn temp_dir(tag: &str) -> std::path::PathBuf {
+        // 시각만으로는 겹친다: 윈도우의 시계는 눈금이 굵어서 나란히 도는 시험 둘이 같은 이름을 얻는다
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let turn = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        std::env::temp_dir().join(format!("pd-local-{tag}-{}-{nanos}", std::process::id()))
+        std::env::temp_dir().join(format!("pd-local-{tag}-{}-{nanos}-{turn}", std::process::id()))
     }
 
     /// i번째 축만 1인 단위 벡터. 서로 다른 i는 직교한다.

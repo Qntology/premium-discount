@@ -426,11 +426,17 @@ impl<B: EvalBackend, E: Embedder, F: ProfanityFilter> Evaluator<B, E, F> {
         // 토큰 예산을 넘는 입력은 필터와 모델을 돌리기 전에 막는다
         self.check_token_budget(&prompted)?;
 
-        if self.filter.check(&c.text)? == Verdict::Profane {
+        // 저장할 벡터를 만드는 계산 한 번으로 욕설까지 판정한다 (다국어 헤드). 헤드가 없을 때만 필터에 묻는다
+        let (vector, verdict) = self.embedder.embed_judged(&prompted)?;
+        let verdict = match verdict {
+            Some(v) => v,
+            None => self.filter.check(&c.text)?,
+        };
+        if verdict == Verdict::Profane {
             return Ok(Prepared::Blocked);
         }
-
-        let vector = self.embed_normalized(&prompted)?;
+        let vector = l2_normalize(vector)?;
+        check_contract(&vector)?;
         Ok(Prepared::Ready {
             req: SaveRequest {
                 request_id: c.request_id,
