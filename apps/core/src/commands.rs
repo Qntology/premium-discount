@@ -651,7 +651,8 @@ impl<B: EvalBackend, E: Embedder, F: ProfanityFilter> AppCore<B, E, F> {
             self.evaluator.embed_checked_standalone(checked.clone())
         };
         let (req, parent) = match embedded {
-            Ok(pair) => pair,
+            Ok(Some(pair)) => pair,
+            Ok(None) => return Ok(SubmitOutcome::Blocked.into()),
             Err(AppError::Embed(_)) => {
                 let entry = {
                     let mut guard = staging_arc.lock().unwrap_or_else(|p| p.into_inner());
