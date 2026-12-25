@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 
 use premium_discount_app::model_fetch::DEFAULT_BASE_URL;
 use premium_discount_app::{FilterSetting, Modalities, QuantSetting};
+use premium_discount_manifest::models::Store;
 use serde::Deserialize;
 
 pub const DEFAULT_SERVER_URL: &str = "https://premium.discount";
@@ -84,40 +85,18 @@ fn has_embeddinggemma_installed(dir: &Path) -> bool {
         && (dir.join("model-text.safetensors").is_file() || dir.join("model.safetensors").is_file())
 }
 
-/// `default_dir` 에 모델이 없을 때 같은 기기의 공용 폴더(`premium.discount`, `RaonZena`, `logis-center`)에서 이미 내려받은 모델을 찾는다.
-pub fn probe_shared_model_dir(default_dir: &Path) -> PathBuf {
-    probe_shared_model_dir_with(default_dir, &|k| std::env::var_os(k))
-}
-
-pub fn probe_shared_model_dir_with(default_dir: &Path, env: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> PathBuf {
+/// `default_dir` 에 모델이 없을 때 같은 기기에서 이미 내려받은 모델을 찾는다. 없으면 세 앱이 함께 쓰는 폴더에 새로 받는다
+/// (`premium_discount_manifest::models`).
+fn shared_model_dir(default_dir: &Path, store: &Store) -> PathBuf {
     if has_embeddinggemma_installed(default_dir) {
         return default_dir.to_path_buf();
     }
-    let mut roots: Vec<PathBuf> = Vec::new();
-    if let Some(local) = env("LOCALAPPDATA")
-        .or_else(|| env("XDG_DATA_HOME"))
-        .map(PathBuf::from)
-    {
-        for app in ["premium.discount", "RaonZena", "logis-center"] {
-            roots.push(local.join(app).join("models").join("embeddinggemma-2"));
-        }
-        roots.push(local.join("RaonZena").join("premium-discount").join("model"));
-    }
-    if let Some(home) = env("HOME").map(PathBuf::from) {
-        for base in [
-            home.join("Library").join("Application Support"),
-            home.join(".local").join("share"),
-        ] {
-            for app in ["premium.discount", "RaonZena", "logis-center"] {
-                roots.push(base.join(app).join("models").join("embeddinggemma-2"));
-            }
-            roots.push(base.join("RaonZena").join("premium-discount").join("model"));
-        }
-    }
-    roots
-        .into_iter()
-        .find(|cand| has_embeddinggemma_installed(cand))
-        .unwrap_or_else(|| default_dir.to_path_buf())
+    // Raon Zena 안에서 띄운 판이 쓰던 자리
+    let companion = store.roots().filter(|root| root.ends_with("RaonZena/models")).map(|root| root.with_file_name("premium-discount").join("model"));
+    store
+        .find(&["embeddinggemma-2"], has_embeddinggemma_installed)
+        .or_else(|| companion.into_iter().find(|dir| has_embeddinggemma_installed(dir)))
+        .unwrap_or_else(|| store.root().join("embeddinggemma-2"))
 }
 
 /// env는 환경 변수 조회 함수 (테스트에서 바꿔 끼운다). 설정 파일이 깨졌으면 파일 경로가 든 오류 문구를 돌려준다.
@@ -179,6 +158,26 @@ pub fn resolve(env: &dyn Fn(&str) -> Option<String>, config_dir: &Path, default_
 }
 
 impl Settings {
+    /// 사용자가 정하지 않은 모델 폴더를 세 앱이 함께 쓰는 폴더에서 정한다. 이 앱이 예전에 받아 둔 모델이 있으면 그대로 쓴다.
+    /// 데이터(DB · 세션 · 통계)는 `data_dir` 에 그대로 있다.
+    pub fn share_models(&mut self, store: &Store) {
+        if self.model_dir_explicit {
+            return;
+        }
+        let own = self.model_dir.parent().unwrap_or(Path::new(".")).to_path_buf();
+        self.model_dir = shared_model_dir(&self.model_dir, store);
+        let laya = |dir: &Path| dir.join(premium_discount_app::laya::WEIGHTS_FILE).is_file();
+        let qwen = |dir: &Path| {
+            [premium_discount_app::qwen35::WEIGHTS_FILE, premium_discount_app::embeddinggemma::TEXT_WEIGHTS_FILE].iter().any(|f| dir.join(f).is_file())
+        };
+        if self.filter_model_dir == own.join("laya-multilingual") && !laya(&self.filter_model_dir) {
+            self.filter_model_dir = store.place(&["laya-multilingual"], laya);
+        }
+        if self.draft_model_dir == own.join("qwen3.5-0.8b") && !qwen(&self.draft_model_dir) {
+            self.draft_model_dir = store.place(&["Qwen3.5-0.8B", "qwen3.5-0.8b"], qwen);
+        }
+    }
+
     /// `auto_cloud_sync` 및 `allow_public_ghost_fetch` 를 `config.json` 에 기존 필드와 병합해 원자적으로 저장한다.
     pub fn persist_sync_flags(&self) -> Result<(), String> {
         if let Some(parent) = self.config_path.parent() {
@@ -302,9 +301,34 @@ mod tests {
         std::fs::write(shared.join("tokenizer.json"), b"{}").unwrap();
         std::fs::write(shared.join("model-text.safetensors"), b"weights").unwrap();
         let def = temp("shared-default-missing").join("models").join("embeddinggemma-2");
-        let found = probe_shared_model_dir_with(&def, &|k| (k == "LOCALAPPDATA").then(|| local_root.as_os_str().to_os_string()));
-        assert_eq!(found, shared);
+        let store = Store::with(&|k| (k == "LOCALAPPDATA").then(|| local_root.as_os_str().to_os_string()));
+        assert_eq!(shared_model_dir(&def, &store), shared);
         let _ = std::fs::remove_dir_all(&local_root);
+    }
+
+    #[test]
+    fn new_models_go_to_the_folder_the_three_apps_share_and_data_stays() {
+        let (cfg, data, local) = (temp("share-cfg"), temp("share-data"), temp("share-local"));
+        let store = Store::with(&|k| (k == "LOCALAPPDATA").then(|| local.as_os_str().to_os_string()));
+        let root = local.join("Qntology").join("models");
+        let mut s = resolve(&no_env, &cfg, &data).unwrap();
+        s.share_models(&store);
+        assert_eq!((s.model_dir.clone(), s.draft_model_dir.clone(), s.filter_model_dir.clone()), (root.join("embeddinggemma-2"), root.join("Qwen3.5-0.8B"), root.join("laya-multilingual")));
+        assert_eq!(s.data_dir, data);
+
+        // 이 앱이 예전에 받아 둔 모델은 다시 받지 않는다
+        let old = data.join("models").join("qwen3.5-0.8b");
+        std::fs::create_dir_all(&old).unwrap();
+        std::fs::write(old.join(premium_discount_app::qwen35::WEIGHTS_FILE), b"w").unwrap();
+        let mut s = resolve(&no_env, &cfg, &data).unwrap();
+        s.share_models(&store);
+        assert_eq!(s.draft_model_dir, old);
+
+        // 직접 정한 폴더는 건드리지 않는다
+        std::fs::write(cfg.join("config.json"), r#"{"model_dir":"/m/embeddinggemma-2"}"#).unwrap();
+        let mut s = resolve(&no_env, &cfg, &data).unwrap();
+        s.share_models(&store);
+        assert_eq!((s.model_dir, s.filter_model_dir), (PathBuf::from("/m/embeddinggemma-2"), PathBuf::from("/m/laya-multilingual")));
     }
 
     #[test]

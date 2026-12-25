@@ -1772,9 +1772,7 @@ pub fn run() {
             let config_dir = app.path().app_config_dir()?;
             let mut settings = settings::resolve(&|k| std::env::var(k).ok(), &config_dir, &data_default);
             if let Ok(ref mut s) = settings {
-                if !s.model_dir_explicit {
-                    s.model_dir = settings::probe_shared_model_dir(&s.model_dir);
-                }
+                s.share_models(&premium_discount_manifest::models::Store::open());
             }
 
             let backend = settings.as_ref().ok().and_then(|s| HttpBackend::new(s.server_url.clone()).ok());

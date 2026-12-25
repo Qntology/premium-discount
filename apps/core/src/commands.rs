@@ -678,7 +678,15 @@ impl<B: EvalBackend, E: Embedder, F: ProfanityFilter> AppCore<B, E, F> {
         let _gate = self.flush_gate.lock().await;
         let flush_snap = self.outbox.read().await.flush_snapshot();
         let net = run_flush_snapshot(flush_snap, self.evaluator.backend()).await;
-        let report = self.outbox.write().await.apply_flush_outcome(net).await;
+        let report = {
+            let mut outbox = self.outbox.write().await;
+            let report = outbox.apply_flush_outcome(net).await;
+            // 이 길에는 쉬는 동안 정리하는 일꾼이 없다. 쓸 때마다 작은 파일이 하나씩 남아 저장도 검색도 점점 느려지므로 쌓이면 여기서 합친다
+            if let Some(Err(e)) = outbox.maintain_if_needed(now_ms(), MAINTAIN_EVERY_MS, false).await {
+                eprintln!("outbox maintain: {e}");
+            }
+            report
+        };
         if let Some(sent) = report.sent.into_iter().find(|s| s.local_id == local_id) {
             return Ok(outcome_from_response_pub(sent.response)?.into());
         }
@@ -739,6 +747,7 @@ impl<B: EvalBackend, E: Embedder, F: ProfanityFilter> AppCore<B, E, F> {
 
     pub async fn cmd_search_remote(&self, args: SearchArgs) -> Result<SearchResponse, CommandError> {
         let _hold = InteractiveHoldGuard::enter(&self.interactive_hold);
+        self.evaluator.backend().retry_now();
         let mut found = self.evaluator.search(&args.query, search_options(&args)).await?;
         let ids: Vec<String> = found.matches.iter().map(|m| m.id.clone()).collect();
         let mine = self.outbox.read().await.votes().my_votes(&ids).await?;
@@ -917,6 +926,7 @@ impl<B: EvalBackend, E: Embedder, F: ProfanityFilter> AppCore<B, E, F> {
         };
 
         // Phase 2: 락 0개 상태에서 네트워크 HTTP I/O 실행.
+        self.evaluator.backend().retry_now();
         let flush_net = run_flush_snapshot(flush_snap, self.evaluator.backend()).await;
         let sync_net = run_sync_snapshot(sync_snap, self.evaluator.backend()).await;
         let (mut voted, dirty_votes) = VoteStore::execute_flush_network(queued_votes, self.evaluator.backend()).await;
@@ -1009,6 +1019,7 @@ impl<B: EvalBackend, E: Embedder, F: ProfanityFilter> AppCore<B, E, F> {
 
     /// 서버에서 세션을 발급받아 QR 로그인을 시작한다. 이전에 시작한 로그인은 버린다.
     pub async fn cmd_login_start(&self) -> Result<LoginStartResult, CommandError> {
+        self.evaluator.backend().retry_now();
         let issued = self.evaluator.backend().session_start().await?;
         *self.pending.lock().await = Some(PendingLogin { session: Session { hash: issued.hash, token: issued.token }, started: Instant::now() });
         Ok(LoginStartResult { address: issued.address, mailto: issued.mailto, expires_in_sec: self.login_ttl.as_secs() })
@@ -1480,6 +1491,19 @@ mod tests {
         let done = core.cmd_flush_outbox().await.unwrap();
         assert_eq!((done.sent, done.remaining), (1, 0));
         assert_eq!(server.saved.lock().unwrap()[0].bcc.as_deref(), Some(BCC), "다시 보낼 때도 같은 bcc");
+    }
+
+    #[tokio::test]
+    async fn many_submissions_do_not_leave_the_archive_in_pieces() {
+        use crate::local::FRAGMENT_COMPACT_THRESHOLD;
+        let (core, server) = core().await;
+        server.offline.store(true, Ordering::SeqCst);
+        for i in 0..FRAGMENT_COMPACT_THRESHOLD + 5 {
+            core.cmd_submit_evaluation(submit(&format!("이어서 쓴 글 {i}"))).await.unwrap();
+        }
+        let outbox = core.outbox_lock().read().await;
+        assert!(outbox.db().writes_since_optimize() < FRAGMENT_COMPACT_THRESHOLD, "{}", outbox.db().writes_since_optimize());
+        assert_eq!(outbox.queued(), FRAGMENT_COMPACT_THRESHOLD + 5, "합쳐도 보낼 글은 그대로다");
     }
 
     #[tokio::test]
