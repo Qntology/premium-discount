@@ -239,8 +239,9 @@ impl<B: Backend> PdSyncServer<B> {
             bail!("invalid_input: give `ref` (parent on the server) or `parent_local` (parent in the outbox), not both");
         }
         // The app's own dictionary (premium-discount-filter), in process: obvious profanity is answered here without
-        // starting premium-discount-app (its model filter, laya, may still block what this lets through).
-        if self.dictionary.judge(text) == premium_discount_filter::Verdict::Profane {
+        // starting premium-discount-app. A word that is ordinary in another language is left to the app, which asks the vector
+        // of the text (its model filter, laya, may also block what this lets through).
+        if self.dictionary.word(text) == premium_discount_filter::Word::Sure {
             let mut out = cc_fields(&cc);
             out.insert("status".into(), json!("blocked"));
             out.insert("filter".into(), json!("dictionary"));

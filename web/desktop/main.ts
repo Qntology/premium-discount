@@ -1725,6 +1725,11 @@ function wireTauriEvents() {
 	})
 	void ev.listen<FetchProgress>('pd://model-progress', (e) => renderDownload(e.payload))
 	void ev.listen<{ ready: boolean }>('pd://model-ready', () => void activateWhenModelReady())
+	// 등록할 때는 대기열에 넣었다고 답했지만, 벡터를 만들고 보니 욕설이라 지운 글. 말없이 사라지지 않게 알린다
+	void ev.listen<string[]>('pd://blocked', () => {
+		showNotice(noticeEl, describeSubmit({ status: 'blocked' }))
+		void refresh({ flush: false })
+	})
 }
 
 async function boot() {

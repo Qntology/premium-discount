@@ -12,6 +12,7 @@ use tokio::sync::RwLock;
 use crate::embedding::{check_contract, l2_normalize, Embedder};
 use crate::embeddinggemma::{cache_key_blake3, with_prompt, EpochWatch, Role};
 use crate::error::AppError;
+use crate::filter::{ProfanityFilter, Verdict};
 use crate::items_draft::{format_draft_for_embedding, DraftArgs, DraftRunner};
 use crate::nav_trials::{NavTrialStore, GEMMA_NAV_SPACE};
 use crate::outbox::{Outbox, MAINTAIN_EVERY_MS};
@@ -284,6 +285,8 @@ pub struct VectorizerCycleReport {
     pub drafts_completed: usize,
     pub evals_indexed: usize,
     pub evals_queued_sync: usize,
+    /// 벡터를 보고서야 욕설로 판정된 평가의 `local_id`. 저장하지도 보내지도 않고 대기열에서 지운다
+    pub evals_blocked: Vec<String>,
     pub drafts_vectorized: usize,
     pub nav_labels_vectorized: usize,
     pub cache_hits: usize,
@@ -316,6 +319,7 @@ pub async fn run_vectorizer_cycle<E, D>(
     outbox: &RwLock<Outbox>,
     nav_store: Option<&Arc<Mutex<NavTrialStore>>>,
     embedder: &Arc<E>,
+    filter: &dyn ProfanityFilter,
     draft_runner: Option<&D>,
     cache: &Arc<Mutex<Gm2pVectorCache>>,
     interactive_hold: &Arc<AtomicUsize>,
@@ -335,6 +339,7 @@ where
         drafts_completed: 0,
         evals_indexed: 0,
         evals_queued_sync: 0,
+        evals_blocked: Vec::new(),
         drafts_vectorized: 0,
         nav_labels_vectorized: 0,
         cache_hits: 0,
@@ -549,6 +554,7 @@ where
         };
 
         let mut eval_batch = Vec::new();
+        let mut blocked = Vec::new();
         let mut finalized_draft_req_ids = Vec::new();
         let mut nav_updates = Vec::new();
         for (item, maybe_vec) in work_items.into_iter().zip(resolved.into_iter()) {
@@ -556,7 +562,12 @@ where
             match item {
                 WorkItem::Eval(entry) => {
                     if surviving.contains(&entry.request_id) {
-                        eval_batch.push((entry, vec));
+                        // 대기열에 넣을 때는 벡터가 없었다. 같은 판정을 여기서 한다
+                        if filter.check_vector(&entry.text, &vec)? == Verdict::Profane {
+                            blocked.push(entry);
+                        } else {
+                            eval_batch.push((entry, vec));
+                        }
                     }
                 }
                 WorkItem::Draft(entry) => {
@@ -570,6 +581,10 @@ where
             }
         }
 
+        for entry in blocked {
+            staging.lock().unwrap_or_else(|p| p.into_inner()).drop_entry(&entry.request_id)?;
+            report.evals_blocked.push(entry.local_id);
+        }
         if !eval_batch.is_empty() {
             let mut ob = outbox.write().await;
             let (indexed, queued_sync) = ob
@@ -618,6 +633,7 @@ mod tests {
     use crate::api::text_hash;
     use crate::commands::CommandError;
     use crate::embedding::EMBEDDING_DIM;
+    use crate::filter::LocalFilter;
     use crate::items_draft::ItemDraft;
     use crate::local::test_support::temp_dir;
 
@@ -713,6 +729,43 @@ mod tests {
         assert_eq!(map, vec![0, 1, 0]);
     }
 
+    /// The texts of the desktop wait here before they have a vector, so nobody had asked it: a rude text the list does not
+    /// know was stored and sent, while the same text through the command line was not.
+    #[tokio::test]
+    async fn a_waiting_text_is_judged_by_its_vector_too() {
+        struct Leaning;
+        impl Embedder for Leaning {
+            fn embed(&self, text: &str) -> Result<Vec<f32>, AppError> {
+                let lean = if text.contains("rau") { 2.0 } else { 0.0 };
+                Ok(premium_discount_distill::safety::RudeDirection::gemma2().vector_leaning(lean))
+            }
+        }
+        let dir = temp_dir("worker-late-check");
+        let staging = Arc::new(Mutex::new(StagingJournal::open(&dir).unwrap()));
+        let outbox = RwLock::new(Outbox::open_with_staging(&dir, staging.clone()).await.unwrap());
+        for (id, text) in [("req-clean", "Le train a du retard"), ("req-rude", "ein rauer Satz")] {
+            staging.lock().unwrap().enqueue_evaluation(id.into(), "example.com".into(), text.into(), text_hash(text), None, None, None, None, 1_000).unwrap();
+        }
+        let rude = staging.lock().unwrap().get_by_request_id("req-rude").unwrap().local_id.clone();
+        let done = run_vectorizer_cycle(
+            &staging,
+            &outbox,
+            None,
+            &Arc::new(Leaning),
+            &LocalFilter::default(),
+            None::<&MockDraftRunner>,
+            &Arc::new(Mutex::new(Gm2pVectorCache::default())),
+            &Arc::new(AtomicUsize::new(0)),
+            &Arc::new(AtomicU64::new(0)),
+            VectorizerCycleConfig { auto_cloud_sync: true, now_ms: 2_000, available_mb_override: Some(512), ..Default::default() },
+        )
+        .await
+        .unwrap();
+        assert_eq!((done.evals_indexed, done.evals_queued_sync, done.evals_blocked), (1, 1, vec![rude]));
+        assert!(staging.lock().unwrap().get_by_request_id("req-rude").is_none(), "nothing of it stays");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[tokio::test]
     async fn worker_honors_preemption_epoch_fencing_and_crossover_swap() {
         let dir = temp_dir("worker-contracts");
@@ -766,6 +819,7 @@ mod tests {
             &outbox,
             None,
             &embedder,
+            &LocalFilter::default(),
             Some(&draft_runner),
             &cache,
             &hold,
@@ -787,6 +841,7 @@ mod tests {
             &outbox,
             None,
             &embedder,
+            &LocalFilter::default(),
             Some(&draft_runner),
             &cache,
             &hold,
@@ -835,6 +890,7 @@ mod tests {
             &outbox,
             None,
             &fencing_embedder,
+            &LocalFilter::default(),
             None::<&MockDraftRunner>,
             &cache,
             &hold,

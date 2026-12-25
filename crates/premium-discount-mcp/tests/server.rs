@@ -187,6 +187,11 @@ fn defaults_and_refusals() {
         .unwrap();
     assert_eq!(app.calls()[1].1["bcc"], Value::Null);
 
+    // A French delay is spelled like a rude English word. Only the app can tell, by the vector of the text, so it is asked.
+    app.reply(Ok(json!({"status": "queued", "local_id": "local-9"})));
+    let late = s.call("pd_enqueue_node", &json!({"text": "Le train a du retard", "cc": "a.com"})).unwrap();
+    assert_eq!((late["status"].as_str(), late.get("filter")), (Some("queued"), None));
+
     // Obvious profanity is blocked by the dictionary in process: the app is not asked (nor started).
     let before = app.calls().len();
     let blocked = s.call("pd_enqueue_node", &json!({"text": "이 시발 패치 뭐야", "cc": "a.com"})).unwrap();
