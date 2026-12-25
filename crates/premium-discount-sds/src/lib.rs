@@ -13,6 +13,7 @@
 //!   global → unscoped 백오프 읽기, 혼동 동점 깨기, 전이 사전확률.
 //! * [`matrix`] – 이중 센터링과 마진 순 1:1 배정(동점 모양은 부르는 쪽이 정함).
 //! * [`knots`]  – 단조 구간 선형 보정표와 그 역변환: 보정 눈금의 문턱을 원시 점수에 그대로 쓰게 한다.
+//! * [`language`] – 질문의 벡터에서 언어의 몫을 덜어, 어느 언어의 글이든 뜻으로 찾게 한다.
 //! * [`dimension`] · [`route`] – L0 차원 게이트(확정 · 프로브 1회 · 전환 시 면책과 핵심 맥락 이관)와 왕복 루프의
 //!   연산자 5개 · 해결 구도 5개 라우팅, 루프 위반 검사.
 //! * [`mechanics`] · [`degeneracy`] · [`chain`] – 보호 탐색 면책과 속도비 정규화, 서브프레임 반감기 · 시정수별 원인
@@ -34,12 +35,14 @@ pub mod faceted;
 pub mod geometry;
 pub mod knots;
 pub mod knots_f64;
+pub mod language;
 pub mod lapjv;
 pub mod ledger;
 pub mod matrix;
 pub mod mechanics;
 pub mod moments;
 pub mod perforate;
+pub mod place;
 pub mod pool;
 pub mod ring_moments;
 pub mod route;
@@ -70,6 +73,7 @@ pub use matrix::{
     AssignDiag, TieKind,
 };
 pub use moments::{backoff, Moments};
+pub use place::{open_rivals, place, place_by_scores, place_scores};
 pub use premium_discount_schema::N2sfGrade;
 pub use scope::{team_fate, MinObs, RunRetire, Scope, TeamFate, WriteMode};
 pub use stats::{

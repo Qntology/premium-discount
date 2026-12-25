@@ -1,6 +1,7 @@
 //! 이 기기에서 텍스트 모델을 찾는 곳.
 //!
-//! 모델마다 순서: 직접 지정한 환경 변수(`PD_*`, 예전 이름 `RAON_*`), 그다음 모델 폴더들 — premium.discount
+//! 모델마다 순서: 직접 지정한 환경 변수(`PD_*`, 예전 이름 `RAON_*`), 세 앱이 함께 쓰는 폴더
+//! (`%LOCALAPPDATA%\Qntology\models\…`, `premium_discount_manifest::models`), 그다음 예전 폴더들 — premium.discount
 //! (`%LOCALAPPDATA%\premium.discount\models\…`), Raon Zena(`%LOCALAPPDATA%\RaonZena\models\…`, 앱의 내려받기가 두는 곳),
 //! Qntology/logis-center(`%LOCALAPPDATA%\logis-center\models\…`). 이미 같은 파일을 가진 기기에서 두 번 받지 않게 한다.
 
@@ -15,7 +16,7 @@ pub const EMBEDDING_GEMMA2_SPACE_TAG: &str = "embeddinggemma-2-text-v1";
 pub const GRANITE_DIR: &str = "granite-embedding-97m-multilingual-r2";
 
 /// 모델 폴더를 둘 수 있는 앱 이름 (`%LOCALAPPDATA%\<앱>\models`), 먼저 볼 것부터
-pub const APPS: [&str; 3] = ["premium.discount", "RaonZena", "logis-center"];
+pub const APPS: [&str; 3] = premium_discount_manifest::models::OLDER_APPS;
 
 /// 사용자 데이터 폴더 (`%LOCALAPPDATA%`, `$XDG_DATA_HOME`, `~/.local/share`)
 fn data_local() -> Option<PathBuf> {
@@ -39,10 +40,11 @@ pub fn raon_models_dir() -> Option<PathBuf> {
     app_models_dir("RaonZena")
 }
 
-/// 찾아볼 모델 폴더, 먼저 볼 것부터: `PD_MODELS_DIR`, `RAON_MODELS_DIR`, 그다음 [`APPS`] 순서
+/// 찾아볼 모델 폴더, 먼저 볼 것부터: `PD_MODELS_DIR`, `RAON_MODELS_DIR`, 함께 쓰는 폴더, 그다음 [`APPS`] 순서
 pub fn search_roots() -> Vec<PathBuf> {
     let mut v: Vec<PathBuf> = ["PD_MODELS_DIR", "RAON_MODELS_DIR"].iter().filter_map(|n| env_path(&[n])).collect();
-    v.extend(APPS.iter().filter_map(|a| app_models_dir(a)));
+    let store = premium_discount_manifest::models::Store::open();
+    v.extend(store.roots().map(Path::to_path_buf).filter(|r| !v.contains(r)).collect::<Vec<_>>());
     v
 }
 

@@ -489,6 +489,107 @@ pub fn paired_bootstrap_bca_ci(diffs: &[f64], alpha: f64, n_boot: usize, seed: u
     }
 }
 
+/// Sums the differences of each group, in the order of the group names; also the size of each group.
+fn group_sums(diffs: &[f64], groups: &[&str]) -> Vec<(f64, usize)> {
+    let mut by_name: BTreeMap<&str, (f64, usize)> = BTreeMap::new();
+    for (d, g) in diffs.iter().zip(groups) {
+        let sum = by_name.entry(g).or_insert((0.0, 0));
+        sum.0 += d;
+        sum.1 += 1;
+    }
+    by_name.into_values().collect()
+}
+
+/// How much wider an interval from `g` groups has to be than the bootstrap makes it: Student's quantile over the normal one
+/// (Cornish-Fisher expansion), and the degree of freedom that the mean takes.
+fn student_widening(alpha: f64, g: usize) -> f64 {
+    let (z, df) = (norm_inv_cdf(1.0 - alpha * 0.5), (g - 1) as f64);
+    let student = z + (z.powi(3) + z) / (4.0 * df) + (5.0 * z.powi(5) + 16.0 * z.powi(3) + 3.0 * z) / (96.0 * df * df);
+    student / z * (g as f64 / df).sqrt()
+}
+
+/// `(1 - alpha)` interval of the mean difference when the cases of one group move together: pages of one site, one
+/// passage in twelve languages, runs on one map. Whole groups are resampled, because ten pages of a site are not ten
+/// witnesses. With few groups the interval is widened by Student's factor. NaN for fewer than two groups.
+pub fn paired_group_bootstrap_ci(diffs: &[f64], groups: &[&str], alpha: f64, n_boot: usize, seed: u64) -> (f64, f64) {
+    let bad = (f64::NAN, f64::NAN);
+    if diffs.is_empty() || diffs.len() != groups.len() || diffs.iter().any(|x| !x.is_finite()) || !(alpha > 0.0 && alpha < 1.0) || n_boot == 0 {
+        return bad;
+    }
+    let sums = group_sums(diffs, groups);
+    let g = sums.len();
+    if g < 2 {
+        return bad;
+    }
+    let mean = diffs.iter().sum::<f64>() / diffs.len() as f64;
+    let mut rng = SplitMix64::new(seed);
+    let mut boot: Vec<f64> = (0..n_boot)
+        .map(|_| {
+            let (sum, cases) = (0..g).map(|_| sums[rng.next_usize(g)]).fold((0.0, 0), |a, b| (a.0 + b.0, a.1 + b.1));
+            sum / cases as f64
+        })
+        .collect();
+    boot.sort_by(|a, b| a.total_cmp(b));
+    let at = |q: f64| boot[((q * n_boot as f64).floor() as usize).min(n_boot - 1)];
+    let widen = student_widening(alpha, g);
+    (mean - (mean - at(alpha * 0.5)) * widen, mean + (at(1.0 - alpha * 0.5) - mean) * widen)
+}
+
+/// The lower end of the `(1 - alpha)` interval of `tried[0]`, the change that was put forward because it looked best among
+/// all that were measured on the same cases. The best of ten changes without a gain looks like a gain one time in five, so
+/// its lead has to beat the luckiest of as many changes without one. Whole groups are resampled for all changes at once:
+/// ten settings of one rule share their luck and count for little more than one (Westfall and Young, studentised means).
+pub fn chosen_lower_bound(tried: &[&[f64]], groups: &[&str], alpha: f64, n_boot: usize, seed: u64) -> f64 {
+    let cases = groups.len();
+    if tried.is_empty() || tried.iter().any(|d| d.len() != cases || d.iter().any(|x| !x.is_finite())) || !(alpha > 0.0 && alpha < 1.0) || n_boot < 2 {
+        return f64::NAN;
+    }
+    let sums: Vec<Vec<(f64, usize)>> = tried.iter().map(|diffs| group_sums(diffs, groups)).collect();
+    let g = sums[0].len();
+    if g < 2 {
+        return f64::NAN;
+    }
+    let means: Vec<f64> = tried.iter().map(|diffs| diffs.iter().sum::<f64>() / cases as f64).collect();
+    let mut rng = SplitMix64::new(seed);
+    let mut boot = vec![vec![0.0f64; tried.len()]; n_boot];
+    for row in &mut boot {
+        let picks: Vec<usize> = (0..g).map(|_| rng.next_usize(g)).collect();
+        let drawn = picks.iter().map(|&i| sums[0][i].1).sum::<usize>() as f64;
+        for (mean, own) in row.iter_mut().zip(&sums) {
+            *mean = picks.iter().map(|&i| own[i].0).sum::<f64>() / drawn;
+        }
+    }
+    let spread: Vec<f64> = (0..tried.len()).map(|j| (boot.iter().map(|row| (row[j] - means[j]).powi(2)).sum::<f64>() / n_boot as f64).sqrt()).collect();
+    let mut luckiest: Vec<f64> = boot.iter().map(|row| (0..row.len()).filter(|&j| spread[j] > 1e-15).map(|j| (row[j] - means[j]) / spread[j]).fold(0.0, f64::max)).collect();
+    luckiest.sort_by(|a, b| a.total_cmp(b));
+    let lead = luckiest[(((1.0 - alpha * 0.5) * n_boot as f64).floor() as usize).min(n_boot - 1)];
+    means[0] - lead * spread[0] * student_widening(alpha, g)
+}
+
+/// Which slices (languages, kinds of pages) got worse for a reason other than chance: a one-sided sign-flip test on the
+/// sums of the groups of each slice, corrected for the number of slices (Holm). Returns the corrected p-value and the
+/// verdict for each slice. A slice that is only noisy is not accused; twelve slices would always hold an unlucky one.
+pub fn slices_shown_worse(slices: &[(&[f64], &[&str])], alpha: f64, n_perm: usize, seed: u64) -> Vec<(f64, bool)> {
+    let raw: Vec<f64> = slices
+        .iter()
+        .enumerate()
+        .map(|(i, (diffs, groups))| {
+            let sums: Vec<f64> = group_sums(diffs, groups).into_iter().map(|(sum, _)| sum).collect();
+            let two_sided = sign_flip_permutation_p(&sums, n_perm, seed.wrapping_add(i as u64));
+            if two_sided.is_nan() || sums.iter().sum::<f64>() >= 0.0 { 1.0 } else { two_sided * 0.5 }
+        })
+        .collect();
+    let mut order: Vec<usize> = (0..raw.len()).collect();
+    order.sort_by(|&a, &b| raw[a].total_cmp(&raw[b]));
+    let mut out = vec![(1.0, false); raw.len()];
+    let mut so_far = 0.0f64;
+    for (rank, &i) in order.iter().enumerate() {
+        so_far = so_far.max((raw[i] * (raw.len() - rank) as f64).min(1.0));
+        out[i] = (so_far, so_far < alpha);
+    }
+    out
+}
+
 /// Two-sided sign-flip permutation p-value over paired differences `diffs`.
 /// Uses exact $2^n$ enumeration for `diffs.len() <= 14` and deterministic `SplitMix64` sampling otherwise.
 pub fn sign_flip_permutation_p(diffs: &[f64], n_perm: usize, seed: u64) -> f64 {
@@ -719,5 +820,45 @@ mod tests {
         // Invalid input yields AuditError
         let err_v = evaluate_gate_e1(&[1.0], &[1.0, 2.0], Polarity::HigherIsBetter, 100, 100, 1);
         assert_eq!(err_v.exit, GateExit::AuditError);
+    }
+}
+
+#[cfg(test)]
+mod group_tests {
+    use super::*;
+
+    #[test]
+    fn ten_pages_of_a_site_are_one_witness() {
+        // Three sites better, one worse: forty cases look convincing, four sites do not.
+        let diffs: Vec<f64> = (0..40).map(|i| if i / 10 < 3 { 0.1 } else { -0.05 } + (i % 10) as f64 * 1e-3).collect();
+        let sites: Vec<String> = (0..40).map(|i| format!("s{}", i / 10)).collect();
+        let sites: Vec<&str> = sites.iter().map(String::as_str).collect();
+        let alone: Vec<String> = (0..40).map(|i| format!("c{i:02}")).collect();
+        let alone: Vec<&str> = alone.iter().map(String::as_str).collect();
+        assert!(paired_group_bootstrap_ci(&diffs, &alone, 0.05, 4000, 1).0 > 0.0);
+        assert!(paired_group_bootstrap_ci(&diffs, &sites, 0.05, 4000, 1).0 < 0.0);
+        assert!(paired_group_bootstrap_ci(&diffs, &vec!["one"; 40], 0.05, 4000, 1).0.is_nan());
+        assert!(paired_group_bootstrap_ci(&diffs, &sites[1..], 0.05, 4000, 1).0.is_nan());
+        // The same change is less certain when it is the best of several, and as certain when the others are copies of it.
+        let other: Vec<f64> = (0..40).map(|i| if (i * 7) % 5 < 2 { 0.12 } else { -0.08 }).collect();
+        let alone_bound = chosen_lower_bound(&[&diffs], &alone, 0.05, 4000, 1);
+        assert!(chosen_lower_bound(&[&diffs, &other], &alone, 0.05, 4000, 1) < alone_bound);
+        assert!((chosen_lower_bound(&[&diffs, &diffs], &alone, 0.05, 4000, 1) - alone_bound).abs() < 1e-12);
+        assert!(chosen_lower_bound(&[&diffs, &other[1..]], &alone, 0.05, 4000, 1).is_nan());
+        // Every case its own group: close to the interval over cases.
+        let (a, b) = (paired_group_bootstrap_ci(&diffs, &alone, 0.05, 10_000, 1), paired_bootstrap_ci95(&diffs, 10_000, 2));
+        assert!((a.0 - b.0).abs() < 0.004 && (a.1 - b.1).abs() < 0.004, "{a:?} {b:?}");
+    }
+
+    #[test]
+    fn a_noisy_slice_is_not_accused_and_a_worse_one_is() {
+        let names: Vec<String> = (0..20).map(|i| format!("g{i}")).collect();
+        let groups: Vec<&str> = names.iter().map(String::as_str).collect();
+        let noisy: Vec<f64> = (0..20).map(|i| if i == 0 { -1.2 } else { 0.01 }).collect(); // one bad page out of twenty
+        let worse: Vec<f64> = (0..20).map(|i| -0.1 + (i % 5) as f64 * 0.02).collect();
+        let better: Vec<f64> = worse.iter().map(|d| -d).collect();
+        let found = slices_shown_worse(&[(&noisy, &groups), (&worse, &groups), (&better, &groups)], 0.05, 10_000, 1);
+        assert_eq!(found.iter().map(|f| f.1).collect::<Vec<_>>(), [false, true, false], "{found:?}");
+        assert!(slices_shown_worse(&[], 0.05, 100, 1).is_empty());
     }
 }

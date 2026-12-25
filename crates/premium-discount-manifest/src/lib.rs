@@ -11,6 +11,8 @@ use std::path::{Component, Path, PathBuf};
 
 pub use sha2::{Digest, Sha256};
 
+pub mod models;
+
 /// 받을 파일 하나 (크기와 SHA-256 고정)
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FileSpec {

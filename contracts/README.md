@@ -8,6 +8,8 @@
 | `verdict_v1.json` | 매개변수(`params`)와 사례 19개(입력 + 기대 결과). 구현들이 통과해야 하는 기준 |
 | `gen_verdict_v2.py` | PD-Verdict v2 참조 구현. v1 의 함수를 그대로 쓰고 매개변수만 넓힙니다. 실행하면 `verdict_v2.json` 을 다시 씁니다 |
 | `verdict_v2.json` | v2 매개변수와 사례 25개(v1 사례 19개 + 접근성 내비게이션 사례 6개) |
+| `gen_verdict_v4.py` | PD-Verdict v4 참조 구현: v1 + 사람마다의 기준선. 실행하면 `verdict_v4.json` 을 다시 씁니다 |
+| `verdict_v4.json` | v4 매개변수, v1 사례 19개(그대로), 버릇 8개, 표를 준 사람을 아는 사례 5개 |
 | `gen_wallet_v1.mjs` | 인증의 지갑 갈래(사용자가 시드 구문을 보관하는 익명 계정) 참조 구현. ethers 로 `wallet_v1.json` 을 다시 씁니다 |
 | `wallet_v1.json` | 시드 구문 → 주소 · 개인 키 2건, EIP-191 서명 3건, 요청 서명 2건, 거절할 시드 구문 3건. 서버(`workers/www/src/auth.ts`)와 `crates/premium-discount-identity` 가 같은 값을 냅니다 |
 | `gen_analytic_blob_v1.mjs` | 웹 분석 사건 BLOB 코덱의 사례를 pako 로 만듭니다(`analytic_blob_v1.json` 을 다시 씀) |
@@ -48,6 +50,7 @@ python contracts/check_org_xsd_v1.py            # CN4 생성기·72 벡터·소�
 powershell contracts/check_org_xsd_cross_runtime.ps1  # 네이티브·wasm 결정론 벡터 대조(선택)
 python contracts/gen_verdict_v1.py   # premium-discount 폴더에서
 python contracts/gen_verdict_v2.py
+python contracts/gen_verdict_v4.py
 node contracts/gen_wallet_v1.mjs     # workers/www/node_modules 의 ethers 를 씁니다
 node contracts/gen_analytic_blob_v1.mjs   # workers/www/node_modules 의 pako 를 씁니다
 ```
@@ -108,14 +111,26 @@ v3(`pd-verdict/3`)는 v2 의 매개변수 · 관측 형식 그대로 **순위 �
 - `(n, mean, sd)` 로 합계 · 제곱합을 되감아 O(1) 로 차감한다 (`Baseline::without_value`, TS `withoutValue`). D1 은 감사와 로컬 대조를 위해 `verdict_scopes` · `nav_verdict_scopes` 에 `sum_v` · `sum_v2` 를 함께 둔다 (`workers/migrations/0017_scope_sufficient_stats.sql`).
 - `nav_counts` 는 계속 `pd-verdict/2` 태그로 받는다 (기기가 보내는 관측 형식은 v2 와 같다). 판정 행 `nav_verdicts.recipe` 만 `pd-verdict/3` 으로 남긴다 (`workers/cron/src/nav_verdicts.rs` 의 `NAV_JUDGE_RECIPE`).
 
+## PD-Verdict v4: 사람마다의 기준선
+
+v4(`pd-verdict/4`)는 v1 의 규칙 1 · 2(근거량과 값)에 표를 준 **사람의 버릇**을 더합니다. 뭐든 좋다는 사람의 추천은 글보다 그 사람을 말하고, 뭐든 싫다는 사람의 추천은 다른 사람의 추천보다 많은 것을 말합니다.
+
+- **버릇** `lean = Σ(표 − 같은 평가에 표를 준 다른 사람들의 평균) / (표의 수 + prior)`. 남들보다 얼마나 더 칭찬하는가입니다. `prior` 4 는 버릇이 드러나지 않은 표를 네 번 먼저 보았다고 치는 것이라, 몇 번 안 본 사람은 0 쪽에 남습니다. 혼자 준 표는 견줄 데가 없어 세지 않습니다.
+- **무게** `u = weight × credit × 2^(−age / H) × (1 − share × min(|lean|, 1)²)`, **값** `v = Σ(u × (sign − lean)) / (Σu + k)`(−1..1 로 자름). `share` 0.5 는 늘 같은 표만 누르는 사람의 표가 잃는 몫입니다.
+- 규칙 3 아래(기준선 · 등급 · grade · 이유)는 v1 그대로입니다. 표를 준 사람을 모르면(`lean` 0) v1 과 같은 결과입니다.
+- 사람마다 최근 표 200개(임시값)를 봅니다. 확인된 로그인의 추천 · 비추천만, 자기 글에 준 표는 빼고 셉니다.
+- **서버 cron(Rust)이 이 규칙으로 판정합니다.** 원본 TypeScript 는 v1 에 머뭅니다. 앱과 raon-zena 의 로컬 판정은 표를 준 사람이 한 명이라 쓰지 않습니다.
+- 근거: benchmark 저장소의 표의 세계(`scripts/run_vote_world.py`). 버릇이 다른 40명이 석 달 동안 누른 표에서, 모든 사람과 장소를 아는 판정자가 뚜렷하다고 보는 평결과 같은 비율이 88 % 에서 91 % 로 올랐습니다. 매개변수를 고를 때 본 세계와 보지 않은 세계에서 같았습니다.
+
 ## 매개변수를 바꿀 때
 
 값을 하나라도 바꾸면 `RECIPE` 를 올리고(`pd-verdict/2`) 새 파일로 냅니다. 판정 행은 recipe 를 남기므로, recipe 가 다른 판정끼리는 비교하지 않습니다. 구현들은 자기 상수가 `params` 와 같은지 시험합니다.
 
 | 구현 | 위치 | 시험 |
 | --- | --- | --- |
-| 참조 (Python) | `contracts/gen_verdict_v1.py`, `gen_verdict_v2.py`, `gen_verdict_v3.py` | 이 파일이 기대값을 만듭니다 |
+| 참조 (Python) | `contracts/gen_verdict_v1.py`, `gen_verdict_v2.py`, `gen_verdict_v3.py`, `gen_verdict_v4.py` | 이 파일이 기대값을 만듭니다 |
 | 서버 cron (TypeScript) | `workers/cron/src/verdict.ts` | `workers/cron/test/verdict.test.ts`(v1), `workers/cron/test/verdict_v2.test.ts`(v2, 계약의 `params` 를 넘겨서), `workers/cron/test/verdict_v3.test.ts`(v3 + `withoutValue` 대조) |
+| 서버 cron (Rust, 배포본) | `workers/cron/src/verdicts.rs` · `verdict.rs` | v4. `cargo test -p premium-discount-cron` (workers 폴더에서) |
 | 앱 E2E 가짜 서버 | `apps/core/tests/e2e/mock_server.py` | 참조 구현을 그대로 import |
 | Rust 라이브러리 | `crates/premium-discount-verdict` (`Params::v1()`, `Params::v2()`, `Params::v3()`) | `cargo test -p premium-discount-verdict` (premium-discount 폴더에서): 세 계약의 매개변수와 사례 전부, v2 가 v1 사례를 그대로 담는지, v3 의 자기 차감이 풀을 다시 읽은 값과 같은지 |
 | raon-zena (Rust) | `crates/zena-verdict` | 사본(`contracts/verdict_v1.json`)의 해시, 옆 저장소 원본과의 대조, 사례 전부. `premium-discount-verdict` 로 옮길 예정 |
