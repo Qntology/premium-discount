@@ -1,6 +1,6 @@
 # 하네스: 자식 — 재는 자 (premium-discount)
 
-부모는 [benchmark/HARNESS.md](https://github.com/Qntology/benchmark/blob/main/HARNESS.md)다. 부모는 벤치마크를 세 프로젝트의 이어달리기로 풀어 처음 깨진 마디를 찾고, 이 저장소는 맡은 마디의 실패를 **제 N:N 세계에서 되살려 고친 뒤** 올려 보낸다. 이 문서는 그 자리와 규칙을 정한다. 형제는 [louis-vision](https://github.com/Qntology/louis-vision/blob/main/HARNESS.md)과 [logis-center](https://github.com/Qntology/logis-center/blob/main/HARNESS.md)다.
+부모는 [benchmark/HARNESS.md](https://github.com/Qntology/benchmark/blob/main/HARNESS.md)다. 부모는 문항마다 세 프로젝트에서 알맞은 조합을 골라 풀고 처음 깨진 마디를 찾는다. 이 저장소는 맡은 마디의 실패를 **제 N:N 세계에서 되살려 고친 뒤** 올려 보낸다. 부모와 자식은 같은 일곱 걸음을 걷고, 세 프로젝트는 서로를 쓰는 고리다. 이 문서는 그 자리와 규칙을 정한다. 형제는 [louis-vision](https://github.com/Qntology/louis-vision/blob/main/HARNESS.md)과 [logis-center](https://github.com/Qntology/logis-center/blob/main/HARNESS.md)다.
 
 `loop.py` 명령은 모두 benchmark 저장소의 폴더에서 돌린다. 갈래의 정의와 배운 것은 그곳의 `projects/premium-discount.json`이, 지금 상태는 `python scripts/loop.py show premium-discount.<갈래>`가 답한다.
 
@@ -8,10 +8,21 @@
 
 **재는 자.** 정말 나아졌는지, 뜻이 같은지, 배운 것을 올려도 되는지를 되풀이해도 같은 답으로 정한다.
 
-- **재귀의 맨 아래다.** 여기 온 실패는 더 내려갈 곳이 없다. 여기서 고치거나 "새 접근 필요"로 쉰다.
-- **라이브러리(`crates/`)는 위의 둘을 모른다.** 앱(`apps/`)만 `louis-vision`의 글 인코더(`lv-core`)를 쓴다. 그래서 합치는 차례가 라이브러리 → `louis-vision` → 앱이다.
+- **고리의 맨 아래이면서 위쪽이다.** 라이브러리는 층 0이다. 여기 온 실패는 더 내려갈 곳이 없으므로 여기서 고치거나 "새 접근 필요"로 쉰다. 앱과 눈 평가기(`crates/premium-discount-vision-eval`)는 `louis-vision` 위에 서므로 층 2다. 거기서 드러난 실패의 원인은 `louis-vision`에 있을 수 있다.
+- **`louis-vision`과 서로를 쓴다.** `louis-vision`은 이 저장소의 자로 재고, 이 저장소의 앱은 `louis-vision`의 글 인코더(`lv-core`)로 뜻을 견주고, 눈 평가기는 `louis-vision`이 본 것을 잰다. 크레이트로 보면 원이 아니다: 나머지 라이브러리는 위의 둘을 모른다. 그래서 합치는 차례가 라이브러리 → `louis-vision` → 앱과 평가기다.
 - **여기 하나가 위 여럿을 움직인다.** 표 전체 배정을 고치자(IL-042) `louis-vision`의 라벨 읽기와 `logis-center`의 필드 배정이 함께 올랐다(IL-044, IL-049).
-- **선수이면서 심판이다.** 답의 일부를 맡으면서 판정도 한다. `judge`를 고친 바퀴는 고치기 전의 `judge`로도 판정한다.
+- **선수이면서 심판이다.** 답의 일부를 맡으면서 판정도 한다. 하네스는 고리가 쉴 때의 `judge`를 보관해 두고, `judge`가 바뀌었으면 그때의 것도 같은 답을 내야 채택한다.
+
+**빌려준 것의 주인.** 위의 둘이 직접 쓰는 크레이트 가운데 제 갈래가 없는 것은 고장이 어디서 드러나는지를 정해 두었다(benchmark의 `projects/premium-discount.json`의 `lends`).
+
+| 크레이트 | 드러나는 곳 |
+|---|---|
+| `premium-discount-cpu-kernels`, `-quant`, `-manifest` | `louis-vision.encode` |
+| `premium-discount-identity`, `-nav`, `-window` | `louis-vision.documents` |
+| `premium-discount-nlp`, `-relay` | `logis-center.search` |
+| `premium-discount-schema` | `logis-center.fields` |
+
+이 크레이트를 고쳤으면 그 갈래의 세계를 다시 돌린다.
 
 하지 않는 것: 화면과 문서를 보는 일(`louis-vision`), 쪽을 구조로 바꾸고 업무 자료를 잇는 일(`logis-center`), 욕설이나 도메인 낱말을 소스에 적는 일.
 
@@ -67,6 +78,18 @@
 | 쉬는 동안 배우기 | `apps/core/src/idle_distill.rs::run_idle_distill` | 없다. 배우는 일은 부르는 쪽이 넣어 주어야 하고, Rust로 된 학습기는 없다 |
 | 승격과 되돌리기 | `apps/core/src/idle_distill.rs::promote_if_canary` | 없다. 앞 세대를 남기지 않으므로 되돌릴 곳도 아직 없다 |
 
+### 보는 눈 재기 — `premium-discount.eyesight`
+
+받는 것은 `louis-vision`이 답한 문서, 화면, 공간과 그 정답, 내는 것은 맞은 수와 놓친 수다. 재는 자가 눈을 빌려 그 눈을 다시 재는 곳이라, 고리가 여기서 닫힌다.
+
+| 단계 | 코드 | 앱이 닿는 길 |
+|---|---|---|
+| 문서 재기 | `crates/premium-discount-vision-eval/src/doc_eval.rs::run_doc_eval_suite` | 평가기의 명령만. 코드 안의 정해진 숫자로 저를 시험한다 |
+| 화면 재기 | `crates/premium-discount-vision-eval/src/screen_eval.rs::run_screen_eval_suite` | 없다 |
+| 공간 재기 | `crates/premium-discount-vision-eval/src/spatial_eval.rs::run_spatial_eval_suite` | 없다 |
+
+`louis-vision`을 고친 바퀴는 버전을 올리기 **전의** 평가기로 잰다. 눈과 자가 함께 바뀌면 저절로 나아 보인다.
+
 ## 3. N:N 세계 (자식 시나리오)
 
 부모가 넘긴 실패는 아래 세계의 **새 검사**가 된다. 정답은 사람이 적지 않고 세계가 계산한다.
@@ -77,6 +100,7 @@
 | 라벨표의 세계: 화면 240장 × 라벨 다섯 벌 | relative | 라벨 × 필드 × 열두 언어, 뜻이 겹치는 라벨, 필드가 없는 라벨 | 아니다. 표는 `logis-center`가 쓰고 배정은 예제 `place_labels`가 한다 | `scripts/count_labels.py count` |
 | 뜻의 세계: 주장 56가지 × 열두 언어 | meaning | 같은 주제의 반대 주장, 거친 글과 점잖은 글, 닿지 않다가 돌아오는 서버, 그 서버에서 찾는 다른 사람 | 화면 없는 앱과 이 저장소의 서버 | `scripts/run_meaning_world.py` |
 | 표의 세계: 사람 40명 × 평가 120개 × 석 달 | promotion | 버릇이 다른 사람들, 분위기가 다른 장소, 도중에 바뀌는 값어치, 두 번 누른 표 | 서버의 cron과 앱의 읽기 | `scripts/run_vote_world.py` |
+| **눈의 세계: 없다** | eyesight | 만들 것: `louis-vision`이 답한 문서와 화면에 일부러 틀린 답(거의 맞은 것, 없는 것을 봤다고 한 것)을 섞는다. 맞은 것은 받고 틀린 것은 잡아내는가 | – | 평가기가 바깥에서 준 답을 재는 명령부터 있어야 한다 |
 
 **계약으로 적힌 N:N은 자식 시나리오로 세지 않는다.** `contracts/`의 CNN, CL-SD, CL-OVF, CN, CN2, CN3, CN4, BN 같은 묶음은 라이브러리 시험이다. 앱을 지나지 않으므로 어느 단계가 깨졌는지 알려 주지 못한다. 지키는 데는 계속 쓰고, 그 능력이 앱에 이어지는 날 위의 세계로 올린다. 어느 갈래도 아닌 큰 묶음(코스 내비게이션)은 갈래를 새로 정한 뒤에 다룬다.
 
@@ -112,21 +136,23 @@
 | meaning | `python scripts/loop.py hand logis-center.search --to premium-discount.meaning --why "…"` |
 | promotion | `python scripts/loop.py hand premium-discount.meaning --to premium-discount.promotion --why "…"` |
 | judge | 부모의 마디 `profanity-12.5`만 넘긴다. 잘못된 판정은 하네스의 빚이다: `python scripts/loop.py miss --why "…" --found-by harness` |
+| eyesight | `python scripts/loop.py hand louis-vision.documents --to premium-discount.eyesight --why "이것을 재 달라: …"` (`louis-vision.find`도) |
 
 1. 넘어온 말에 벤치마크의 과제가 들어 있으면 받지 않는다. 종류로 다시 적어 달라고 한다.
 2. 그 종류를 세계에 넣는다. 다른 낱말, 다른 언어, 다른 배치로도 되살아나야 한다.
 3. 되살아나면 `python scripts/loop.py take premium-discount.<갈래> --check "<기록에 남는 새 검사의 말>"`. 예전 기록에 이미 있던 말을 대지 않는다.
 4. 되살아나지 않으면 돌려보낸다. 까닭을 적는다: 이미 맞는 단계인가, 앞 마디의 실패인가.
 5. 그다음은 갈래의 한 바퀴다. 점수표가 필요한 실패는 `logis-center`나 `louis-vision`의 세계에서 표를 다시 뽑는다. 벤치마크에서 뽑지 않는다.
+6. **앱에서 드러났지만 원인이 벡터에 있으면 `louis-vision`으로 넘긴다:** `python scripts/loop.py hand premium-discount.meaning --to louis-vision.encode --about belebele.3 --why "…"`. `--about`은 무엇 때문인지를 잇는다. 실패는 지나온 자리로 되돌아가지 못한다.
 
 ## 6. 고친 것을 올리는 법
 
 1. 라이브러리의 고침을 먼저 합친다. `crates/`에는 앱, 저장소, 화면, 비동기 런타임이 들어오지 않는다.
 2. `louis-vision`이 이 저장소의 새 버전으로 고정을 올린다.
-3. 이 저장소의 `apps/`가 `louis-vision`의 새 버전으로 고정을 올린다(`scripts/sync_vision_nn_pins.py`).
+3. 이 저장소의 `apps/`와 눈 평가기가 `louis-vision`의 새 버전으로 고정을 올린다(`scripts/sync_vision_nn_pins.py`).
 4. `logis-center`가 둘을 올린다.
 5. 곳마다 `python .github/scripts/verify-pins.py`가 통과해야 한다. 버전은 이 문서에 적지 않는다. `Cargo.toml`이 답이다.
-6. 부모에 [올리는 쪽지](https://github.com/Qntology/benchmark/blob/main/HARNESS.md#notes)를 보낸다. `place.rs`나 `matrix.rs`를 고쳤으면 위의 여섯 갈래가 모두 다시 잰다.
+6. 바퀴를 닫으면 위 갈래와 부탁한 이어달리기에 "다시 재기"가 붙는다([올리는 쪽지](https://github.com/Qntology/benchmark/blob/main/HARNESS.md#notes)). `place.rs`나 `matrix.rs`를 고쳤으면 위의 여섯 갈래가 모두 다시 잰다. 버전이 뒤처졌는지는 `python scripts/loop.py ring`이 알려 준다.
 
 나아지지 않았으면 되돌린다. 부모가 나빠졌다고 하면 이 저장소만 앞 버전으로 되돌린다. 위의 고침은 그대로 둔다.
 
@@ -145,5 +171,6 @@
 | meaning · 뜻 벡터 | 이 저장소에서 가장 약한 단계다. 2,016개 중 1,447 |
 | meaning · 욕설 점수 | 공개할 수 있는 헤드가 없다. 배포되는 앱은 거친 글 64개 중 7개를 막는다. 데스크톱의 저장 길은 헤드가 있어도 묻지 않는다 |
 | promotion의 뒤 세 단계 | 앱이 닿지 않는다. 배운 것을 올리는 마디(`webmainbench.5`)가 여기서 막힌다 |
+| eyesight 전체 | 바깥에서 준 답을 재지 못한다. 그래서 `louis-vision`의 답을 이 저장소의 자로 잰 적이 없다. 명령을 열고 눈의 세계를 만든다 |
 | judge | 판정 스크립트가 함께 재 본 변경(`also_tried`)을 `judge`에 보내지 않는다. 지금은 하네스가 카드의 `dev.tried`(함께 재 본 변경의 수)로 따로 막는다. 두 계산을 하나로 합친다 |
 | 길 찾기 | 하네스의 자동 길 찾기는 이름으로 찾아 세 곳이 틀린다: 기준선 쌓기, 이중 중심화, 욕설 점수. 2장의 표가 맞다 |
