@@ -2377,6 +2377,7 @@ dependencies = [
  "once_cell",
  "onnxruntime",
  "onnxruntime-sys",
+ "premium-discount-manifest",
  "regex",
  "serde",
  "serde_json",

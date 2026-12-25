@@ -285,6 +285,14 @@ wallet.test.ts(계약 · 위조 · 5분)는 `workers/www/tests/contracts.rs` 가
 그 뒤 fix-graph-similar-overfetch 도 같은 파일에 덧댄다: Vectorize query 의 topK 를 바꾸므로 query 를 부르는 시나리오가 모두 다르다(유령이 없으면
 그 topK 와 판정 요약 IN 의 묶은 값만).
 
+## 원본과 달라진 규칙
+
+| id | 무엇이 달라졌나 | 배포 전에 |
+| --- | --- | --- |
+| rule-verdict-by-person (`pd-verdict/4`) | cron 이 표마다 그 사람의 버릇(같은 평가에 표를 준 다른 사람들보다 얼마나 더 칭찬하는가)을 덜어 E · v 를 셉니다. 규칙과 근거는 `contracts/README.md` 의 v4. 평가 하나를 계산할 때 읽기가 하나 늘고(`SQL_HABITS`), `eval_verdicts.recipe` 가 `pd-verdict/4` 가 됩니다. 있던 행은 sweep 이 한 실행에 25건씩 새로 계산하므로 그동안 두 규칙의 값이 한 기준선에 섞입니다 | `0021_votes_by_voter.sql`(사람에서 시작하는 색인)을 적용합니다. 없어도 답은 같지만 표를 모두 훑습니다 |
+
+원본 TypeScript 에는 이 규칙이 없으므로 `node cron.mjs` 의 판정 시나리오(`verdict_*`)는 이제 원본과 다릅니다(더 읽는 문장 하나, recipe, 버릇이 드러난 표의 E · v).
+
 ## 알려진 차이 (관찰되지 않거나 www 가 막는 것)
 
 - 표 값(`eval_votes.value`)은 crate 의 `Obs.sign`(i32)으로, 시각(`created_at` · `tier_since`)은 i64 로 읽습니다. www 는 값 1 · −1 · 0 과 `Date.now()` 만

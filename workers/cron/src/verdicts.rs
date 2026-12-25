@@ -5,10 +5,12 @@
 //! 2. 그 평가들이 속한 범위(secondary: cc+to, primary: cc, global: 전체)의 기준선을 다시 계산한다
 //! 3. 그 평가들과, 건드린 secondary·primary 범위의 피어를 다시 판정한다
 //!
+//! 1번에서 표마다 그 사람의 버릇(같은 평가에 표를 준 다른 사람들보다 얼마나 더 칭찬하는가)을 던다. 원본에는 없는 규칙이다 (pd-verdict/4).
+//!
 //! JS 의 `Map` · `Set` 은 처음 넣은 자리를 지키며 값만 바꾼다 — `IndexMap::insert` 가 같다.
 
 use indexmap::{IndexMap, IndexSet};
-use premium_discount_verdict::{baseline_of, evidence_in, judge_in, Baseline, Baselines, Context, Level, Obs, Prev, Tier};
+use premium_discount_verdict::{baseline_of, evidence_by_person, judge_in, Baseline, Baselines, Context, Habit, Level, Obs, Prev, Tier};
 use premium_discount_worker_common::js::{self, Env};
 use premium_discount_worker_common::jsv::{strict_eq, R, V};
 use premium_discount_worker_common::stringify_str;
@@ -19,6 +21,7 @@ use crate::verdict::{math, params, tier_of, track, weight_of, RECIPE};
 const VERDICT_BATCH: f64 = 50.0; // 한 번의 실행에서 처리할 투표 표시 최대 건수 (임시값)
 const VERDICT_SWEEP: f64 = 25.0; // 실행마다 다시 계산할 가장 오래된 판정 수 (임시값)
 const JUDGE_LIMIT: f64 = 500.0; // 건드린 범위마다 다시 판정할 피어 최대 수 (임시값)
+const HABIT_VOTES: f64 = 200.0; // 한 사람의 버릇을 볼 최근 표의 수 (임시값)
 const JUDGE_CHUNK: usize = 200; // 판정 결과를 JSON 배열 하나로 묶는 행 수
 const GLOBAL_SCOPE: &str = "*";
 
@@ -29,6 +32,8 @@ const SQL_SWEEP: &str = "SELECT \"eval_id\" FROM eval_verdicts ORDER BY \"update
 const SQL_EVALUATION: &str = "SELECT \"cc\", \"to\", \"from\" FROM evaluations WHERE \"id\" = ?1";
 const SQL_CLEAR_MARK: &str = "DELETE FROM verdict_dirty WHERE \"eval_id\" = ?1 AND \"at\" <= ?2";
 const SQL_VOTES: &str = "SELECT \"voter\", \"voter_kind\", \"kind\", \"value\", \"created_at\" FROM eval_votes WHERE \"eval_id\" = ?1 ORDER BY \"created_at\", \"id\"";
+/// 표를 준 사람들의 최근 표와, 그 평가가 받은 표의 수. 확인된 로그인의 표만 보고 자기 글에 준 표는 뺀다
+const SQL_HABITS: &str = "SELECT \"voter\", \"eval_id\", \"value\", \"up\", \"down\" FROM (\n\tSELECT v.\"voter\", v.\"eval_id\", v.\"value\", j.\"up\", j.\"down\", v.\"created_at\", v.\"id\",\n\t ROW_NUMBER() OVER (PARTITION BY v.\"voter\" ORDER BY v.\"created_at\" DESC, v.\"id\" DESC) AS \"nth\"\n\tFROM eval_votes v JOIN evaluations w ON w.\"id\" = v.\"eval_id\" JOIN eval_verdicts j ON j.\"eval_id\" = v.\"eval_id\"\n\tWHERE v.\"voter\" IN (SELECT \"value\" FROM json_each(?1)) AND v.\"voter_kind\" = 'session' AND v.\"kind\" = 'vote' AND v.\"voter\" <> w.\"from\"\n) WHERE \"nth\" <= ?2 ORDER BY \"created_at\", \"id\"";
 const SQL_UPSERT_VERDICT: &str = "INSERT INTO eval_verdicts (\"eval_id\", \"cc\", \"to\", \"evidence\", \"value\", \"up\", \"down\", \"level\", \"rank\", \"tier\", \"grade\", \"tier_since\", \"reasons\", \"recipe\", \"updated_at\", \"judged_at\")\n\t\t VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, NULL, NULL, 'unrated', NULL, ?8, '[]', ?9, ?8, ?8)\n\t\t ON CONFLICT (\"eval_id\") DO UPDATE SET \"evidence\" = excluded.\"evidence\", \"value\" = excluded.\"value\",\n\t\t \"up\" = excluded.\"up\", \"down\" = excluded.\"down\", \"updated_at\" = excluded.\"updated_at\"";
 const SQL_DROP_MARKS: &str = "DELETE FROM verdict_dirty WHERE \"eval_id\" = ?1";
 const SQL_STALE: &str = "SELECT \"cc\", \"to\" FROM eval_verdicts WHERE \"eval_id\" = ?1";
@@ -243,6 +248,7 @@ async fn compute_verdict(env: &Env, id: &V, ev: &V, now: f64) -> R<()> {
 
     let from = ev.g("from")?;
     let mut obs: Vec<Obs> = Vec::new();
+    let mut voters: Vec<String> = Vec::new();
     let (mut up, mut down) = (0.0, 0.0);
     for v in latest.values() {
         let value = v.g("value")?;
@@ -252,6 +258,7 @@ async fn compute_verdict(env: &Env, id: &V, ev: &V, now: f64) -> R<()> {
         // 확인된 로그인의 표만 센다. 게스트 주소는 IP 만 바꾸면 늘릴 수 있고, 작성자는 자기 평가를 올릴 수 없어야 한다
         let counted = strict_eq(&v.g("voter_kind")?, &V::from("session")) && !strict_eq(&v.g("voter")?, &from);
         let weight = if counted { weight_of(&v.g("kind")?) } else { 0.0 };
+        voters.push(if counted { v.g("voter")?.to_str() } else { String::new() });
         obs.push(Obs {
             kind: v.g("kind")?.to_str(),
             // www 는 1 · -1 · 0 만 받는다 (그 밖의 값은 docs/workers-rs.md "알려진 차이")
@@ -267,7 +274,9 @@ async fn compute_verdict(env: &Env, id: &V, ev: &V, now: f64) -> R<()> {
             down += 1.0;
         }
     }
-    let (e, value) = evidence_in(math(), &obs, now as i64, track(), params());
+    let habits = read_habits(env, &voters).await?;
+    let leans: Vec<f64> = voters.iter().map(|voter| habits.get(voter).copied().unwrap_or(0.0)).collect();
+    let (e, value) = evidence_by_person(math(), &obs, &leans, now as i64, track(), params());
 
     // 새 행은 unrated 로 시작하고 같은 실행의 판정 단계에서 등급을 받는다. 있던 행은 E·v 와 표 수만 바꾼다
     js::run(&stmt(
@@ -277,6 +286,25 @@ async fn compute_verdict(env: &Env, id: &V, ev: &V, now: f64) -> R<()> {
     )?)
     .await?;
     Ok(())
+}
+
+/// 표를 준 사람마다의 버릇 ([`Habit`]). 같은 평가에 거듭 준 표는 마지막 것만 본다. 아직 판정하지 않은 평가는 견줄 수가 없어 빠진다
+async fn read_habits(env: &Env, voters: &[String]) -> R<IndexMap<String, f64>> {
+    let known: IndexSet<&str> = voters.iter().map(String::as_str).filter(|voter| !voter.is_empty()).collect();
+    let Some(habit) = params().habit.filter(|_| !known.is_empty()) else {
+        return Ok(IndexMap::new());
+    };
+    let list = V::from(known.into_iter().map(V::from).collect::<Vec<_>>());
+    let rs = js::all(&stmt(env, SQL_HABITS, &[V::from(stringify_str(&list)), V::Num(HABIT_VOTES)])?).await?;
+    let mut latest: IndexMap<(String, String), (i32, f64, f64)> = IndexMap::new();
+    for r in rs.g("results")?.items() {
+        latest.insert((r.g("voter")?.to_key(), r.g("eval_id")?.to_key()), (r.g("value")?.to_num() as i32, r.g("up")?.to_num(), r.g("down")?.to_num()));
+    }
+    let mut seen: IndexMap<String, Habit> = IndexMap::new();
+    for ((voter, _), (sign, up, down)) in latest {
+        seen.entry(voter).or_default().add(sign, up, down);
+    }
+    Ok(seen.into_iter().map(|(voter, habits)| (voter, habits.lean(&habit))).collect())
 }
 
 /// `dropVerdict` — 평가가 없다. 표시를 지우고, 남은 판정 행도 지운 뒤 그 범위를 다시 계산하게 한다

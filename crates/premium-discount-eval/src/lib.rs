@@ -46,7 +46,7 @@ pub use hygiene::{cargo_tree_duplicates, contains_ident_bounded, scan_engine_tre
 pub use ranking::{
     cer_char_level, check_e3_non_inferiority, check_e3_polarity_split, check_e3_slices, check_expansion_and_non_reversal,
     effective_ms_1, evaluate_gate_e1, group_means, mrr, ndcg_at_k, paired_bootstrap_bca_ci, paired_bootstrap_ci95,
-    recall_at_k, sign_flip_permutation_p, E3Criteria, E3Outcome, EquivalenceTier, GateE1Verdict, GateExit, Polarity, SplitMix64,
+    chosen_lower_bound, paired_group_bootstrap_ci, recall_at_k, sign_flip_permutation_p, slices_shown_worse, E3Criteria, E3Outcome, EquivalenceTier, GateE1Verdict, GateExit, Polarity, SplitMix64,
 };
 pub use sds_audit::{
     parse_sds_trace_jsonl, sd_mode_matches, summarize_sds_trace, verify_sds_trace_stream, SdsDialect, SdsInvariantReport,

@@ -17,6 +17,10 @@
 //! v3(`pd-verdict/3`)는 3번의 기준선을 동료 풀에서만 만든다: 판정 대상 자신의 값을 빼고([`Baseline::without_value`])
 //! `|v − μ|` · `sd` 를 다시 묶는다. 로컬 원장(`premium-discount-sds` 의 `Moments::without`)이 이미 쓰는 자기 배제를
 //! 서버 스코프 기준선에도 같은 규칙으로 적용한다. v1 · v2 는 같은 코드가 `self_exclusive = false` 로 지나간다.
+//!
+//! v4(`pd-verdict/4`)는 v1 의 1번과 2번에 사람마다의 기준선을 더한다: 표마다 그 사람의 버릇([`Habit`]: 같은 평가에 표를 준
+//! 다른 사람들보다 얼마나 더 칭찬하는가)을 덜어 세고, 버릇뿐인 사람의 표는 덜 무겁게 센다([`evidence_by_person`]).
+//! 뭐든 좋다는 사람의 추천은 글보다 그 사람을 말하기 때문이다. 3번 아래는 그대로다.
 
 use std::collections::BTreeMap;
 
@@ -26,6 +30,8 @@ pub const RECIPE_V1: &str = "pd-verdict/1";
 pub const RECIPE_V2: &str = "pd-verdict/2";
 /// `pd-verdict/3`: v2 의 매개변수에 순위 기준선의 자기 제외를 더한다 (교차 감사 취약점 E). v1 · v2 판정은 그대로 재현된다.
 pub const RECIPE_V3: &str = "pd-verdict/3";
+/// `pd-verdict/4`: v1 + 사람마다의 기준선 ([`Habit`]). 표를 준 사람을 아는 쪽(서버 cron)만 쓴다
+pub const RECIPE_V4: &str = "pd-verdict/4";
 
 /// 접근성 내비게이션의 행동 로그가 에피소드마다 남기는 관측 종류 (v2)
 pub const IMPLICIT: &str = "implicit";
@@ -179,6 +185,18 @@ pub struct Params {
     /// 계약 파일 v1 · v2 는 이 필드가 없어 기본값(false)으로 읽히고, 그대로 판정된다.
     #[serde(default)]
     pub self_exclusive: bool,
+    /// `pd-verdict/4` 만 있다: 사람마다의 기준선. 없으면 표를 준 사람을 보지 않는다
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub habit: Option<HabitParams>,
+}
+
+/// 사람마다의 기준선 ([`Habit`])의 매개변수
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct HabitParams {
+    /// 버릇이 드러나지 않은 표를 이만큼 먼저 보았다고 친다. 몇 번 안 본 사람을 단정하지 않는다
+    pub prior: f64,
+    /// 늘 같은 표만 누르는 사람의 표가 잃는 몫
+    pub share: f64,
 }
 
 impl Params {
@@ -195,6 +213,7 @@ impl Params {
         Params {
             k: 2.0,
             self_exclusive: false,
+            habit: None,
             eps: 0.05,
             enter: 0.5,
             exit: 0.3,
@@ -244,12 +263,20 @@ impl Params {
         p
     }
 
+    /// `pd-verdict/4`: v1 + 사람마다의 기준선
+    pub fn v4() -> Params {
+        let mut p = Params::v1();
+        p.habit = Some(HabitParams { prior: 4.0, share: 0.5 });
+        p
+    }
+
     /// recipe 이름의 매개변수. 모르는 이름은 None
     pub fn for_recipe(recipe: &str) -> Option<Params> {
         match recipe {
             RECIPE_V1 => Some(Params::v1()),
             RECIPE_V2 => Some(Params::v2()),
             RECIPE_V3 => Some(Params::v3()),
+            RECIPE_V4 => Some(Params::v4()),
             _ => None,
         }
     }
@@ -314,17 +341,55 @@ pub fn evidence(obs: &[Obs], now_ms: i64, track: &TrackParams, params: &Params) 
 
 /// [`evidence`] 를 주어진 초월 함수로
 pub fn evidence_in(math: &Math, obs: &[Obs], now_ms: i64, track: &TrackParams, params: &Params) -> (f64, f64) {
+    weigh(math, obs.iter().map(|o| (o, 0.0)), now_ms, track, params)
+}
+
+/// [`evidence_in`] 과 같되 표마다 그 사람의 버릇([`Habit::lean`])을 던다. `leans` 가 짧으면 나머지는 버릇을 모르는 것으로 본다
+pub fn evidence_by_person(math: &Math, obs: &[Obs], leans: &[f64], now_ms: i64, track: &TrackParams, params: &Params) -> (f64, f64) {
+    weigh(math, obs.iter().zip(leans.iter().copied().chain(std::iter::repeat(0.0))), now_ms, track, params)
+}
+
+fn weigh<'a>(math: &Math, obs: impl Iterator<Item = (&'a Obs, f64)>, now_ms: i64, track: &TrackParams, params: &Params) -> (f64, f64) {
+    let share = params.habit.map_or(0.0, |habit| habit.share);
     let (mut e, mut s) = (0.0, 0.0);
-    for o in obs {
+    for (o, lean) in obs {
         if o.sign == 0 {
             continue;
         }
         let age = (now_ms - o.at_ms).max(0) as f64;
-        let u = o.weight * o.credit * (math.pow)(2.0, -age / track.half_life_ms);
+        let mut u = o.weight * o.credit * (math.pow)(2.0, -age / track.half_life_ms);
+        if lean != 0.0 {
+            u *= 1.0 - share * lean.abs().min(1.0) * lean.abs().min(1.0);
+        }
         e += u;
-        s += u * o.sign as f64;
+        s += u * (o.sign as f64 - lean);
     }
-    (e, s / (e + params.k))
+    (e, (s / (e + params.k)).clamp(-1.0, 1.0))
+}
+
+/// 한 사람이 표를 주는 버릇: 같은 평가에 표를 준 다른 사람들보다 얼마나 더 칭찬하는가. 사람의 것이지 글의 것이 아니다
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Habit {
+    sum: f64,
+    seen: f64,
+}
+
+impl Habit {
+    /// 이 사람의 표 하나. `up` · `down` 은 그 평가가 받은 표의 수이고 이 표도 들어 있다. 혼자 준 표는 견줄 데가 없어 세지 않는다.
+    /// 방금 바꾼 표가 수에 아직 없을 수 있으므로 다른 사람들의 평균은 -1..1 로 자른다
+    pub fn add(&mut self, sign: i32, up: f64, down: f64) {
+        let others = up + down - 1.0;
+        if sign == 0 || others < 1.0 {
+            return;
+        }
+        self.sum += sign as f64 - ((up - down - sign as f64) / others).clamp(-1.0, 1.0);
+        self.seen += 1.0;
+    }
+
+    /// 다른 사람들보다 더 칭찬하는 만큼 (-2..2, 모르면 0)
+    pub fn lean(&self, params: &HabitParams) -> f64 {
+        self.sum / (self.seen + params.prior)
+    }
 }
 
 /// [`judge`] 가 `E` · `v` 말고 더 보는 것
@@ -584,6 +649,7 @@ mod tests {
     const CONTRACT_V1: &str = include_str!("../../../contracts/verdict_v1.json");
     const CONTRACT_V2: &str = include_str!("../../../contracts/verdict_v2.json");
     const CONTRACT_V3: &str = include_str!("../../../contracts/verdict_v3.json");
+    const CONTRACT_V4: &str = include_str!("../../../contracts/verdict_v4.json");
 
     #[derive(Deserialize)]
     struct Contract {
@@ -664,6 +730,46 @@ mod tests {
             assert_eq!(same.case, old.case, "{} 입력", old.name);
             assert!((same.expect.evidence - old.expect.evidence).abs() <= 1e-12, "{} 근거량", old.name);
             assert!((same.expect.value - old.expect.value).abs() <= 1e-12, "{} 값", old.name);
+        }
+    }
+
+    #[test]
+    fn what_a_person_always_does_says_little_about_a_text() {
+        // 표를 준 사람을 모르는 사례는 v1 과 똑같다
+        check(CONTRACT_V4, RECIPE_V4, Params::v4(), 19);
+
+        #[derive(Deserialize)]
+        struct ByPerson {
+            tolerance: f64,
+            habits: Vec<Seen>,
+            by_person: Vec<Counted>,
+        }
+        #[derive(Deserialize)]
+        struct Seen {
+            name: String,
+            votes: Vec<(i32, f64, f64)>,
+            lean: f64,
+        }
+        #[derive(Deserialize)]
+        struct Counted {
+            name: String,
+            now_ms: i64,
+            obs: Vec<Obs>,
+            leans: Vec<f64>,
+            evidence: f64,
+            value: f64,
+        }
+        let (params, contract): (Params, ByPerson) = (Params::v4(), serde_json::from_str(CONTRACT_V4).unwrap());
+        assert!(contract.habits.len() >= 5 && contract.by_person.len() >= 4);
+        for case in &contract.habits {
+            let mut habit = Habit::default();
+            case.votes.iter().for_each(|&(sign, up, down)| habit.add(sign, up, down));
+            assert!((habit.lean(&params.habit.unwrap()) - case.lean).abs() <= contract.tolerance, "{}", case.name);
+        }
+        let track = params.track("pd").unwrap();
+        for case in &contract.by_person {
+            let (e, v) = evidence_by_person(&Math::STD, &case.obs, &case.leans, case.now_ms, track, &params);
+            assert!((e - case.evidence).abs() <= contract.tolerance && (v - case.value).abs() <= contract.tolerance, "{}: {e} {v}", case.name);
         }
     }
 
