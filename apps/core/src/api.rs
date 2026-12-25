@@ -1,5 +1,5 @@
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use serde::de::DeserializeOwned;
@@ -241,6 +241,8 @@ pub trait EvalBackend: Send + Sync {
     }
     /// 이후 요청에 쓸 세션으로 바꾼다
     fn set_session(&self, _session: Session) {}
+    /// 방금 서버에 닿지 못했어도 다음 요청은 정말로 보낸다. 사용자가 서버를 직접 부르는 명령(로그인 · 서버 검색 · 대기열 보내기)이 먼저 부른다
+    fn retry_now(&self) {}
     /// 지금 요청에 쓰는 세션
     fn session(&self) -> Session {
         Session::anonymous()
@@ -363,6 +365,9 @@ impl<T: EvalBackend + ?Sized> EvalBackend for Arc<T> {
     fn session(&self) -> Session {
         (**self).session()
     }
+    fn retry_now(&self) {
+        (**self).retry_now()
+    }
     async fn analytic_site(&self, host: &str) -> Result<Value, AppError> {
         (**self).analytic_site(host).await
     }
@@ -462,6 +467,17 @@ pub fn text_hash(text: &str) -> String {
         .collect()
 }
 
+/// 서버에 닿지 못한 뒤 다시 부르지 않는 시간 (처음, 가장 길 때). 잇달아 실패하면 두 배씩 는다.
+/// 글과 검색은 이 기기에서 먼저 답할 수 있으므로, 끊긴 서버를 글 하나마다 연결 제한 시간만큼 기다리지 않는다.
+const REST_FIRST: Duration = Duration::from_secs(5);
+const REST_MOST: Duration = Duration::from_secs(60);
+
+#[derive(Default)]
+struct Rest {
+    until: Option<Instant>,
+    length: Duration,
+}
+
 /// Cloudflare Worker HTTP 구현
 #[derive(Clone)]
 pub struct HttpBackend {
@@ -470,18 +486,43 @@ pub struct HttpBackend {
     /// 로그인 세션. 기본값은 익명 자리값이고, 요청마다 x-oauth-hash / x-oauth-token 헤더로 보낸다.
     /// 로그인하면 실행 중에 바뀌고 clone 간에도 같은 세션을 공유하도록 Arc<RwLock>으로 둔다.
     session: Arc<std::sync::RwLock<Session>>,
+    rest: Arc<std::sync::Mutex<Rest>>,
 }
 
 impl HttpBackend {
     pub fn new(base_url: impl Into<String>) -> Result<Self, AppError> {
         let client = reqwest::Client::builder()
+            .connect_timeout(Duration::from_secs(5))
             .timeout(Duration::from_secs(15))
             .build()?;
         Ok(Self {
             base_url: base_url.into().trim_end_matches('/').to_string(),
             client,
             session: Arc::new(std::sync::RwLock::new(Session::anonymous())),
+            rest: Arc::default(),
         })
+    }
+
+    /// 요청 하나를 보내고 답을 읽는다. 방금 서버에 닿지 못했으면 보내지 않고 바로 Offline이다.
+    async fn send<R: DeserializeOwned>(&self, request: reqwest::RequestBuilder) -> Result<R, AppError> {
+        if self.rest().until.is_some_and(|until| Instant::now() < until) {
+            return Err(AppError::Offline("the server could not be reached a moment ago".into()));
+        }
+        let sent = request.send().await.map_err(send_error);
+        {
+            let mut rest = self.rest();
+            *rest = if matches!(sent, Err(AppError::Offline(_))) {
+                let length = (rest.length * 2).clamp(REST_FIRST, REST_MOST);
+                Rest { until: Some(Instant::now() + length), length }
+            } else {
+                Rest::default()
+            };
+        }
+        read_response(sent?).await
+    }
+
+    fn rest(&self) -> std::sync::MutexGuard<'_, Rest> {
+        self.rest.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// 로그인 세션을 붙인다. 서버 검증은 아직 연결되지 않아 지금은 게스트로 처리된다.
@@ -507,16 +548,8 @@ impl HttpBackend {
         R: DeserializeOwned,
     {
         let session = self.session();
-        let resp = self
-            .client
-            .post(format!("{}{}", self.base_url, path))
-            .header("x-oauth-hash", &session.hash)
-            .header("x-oauth-token", &session.token)
-            .json(body)
-            .send()
-            .await
-            .map_err(send_error)?;
-        read_response(resp).await
+        let request = self.client.post(format!("{}{}", self.base_url, path));
+        self.send(request.header("x-oauth-hash", &session.hash).header("x-oauth-token", &session.token).json(body)).await
     }
 
     async fn get<R>(&self, path: &str, query: &[(&str, &str)]) -> Result<R, AppError>
@@ -531,14 +564,7 @@ impl HttpBackend {
     where
         R: DeserializeOwned,
     {
-        let resp = self
-            .client
-            .get(format!("{}{}", self.base_url, path))
-            .query(query)
-            .send()
-            .await
-            .map_err(send_error)?;
-        read_response(resp).await
+        self.send(self.client.get(format!("{}{}", self.base_url, path)).query(query)).await
     }
 
     /// 지정한 세션으로 조회한다 (아직 쓰기 시작하지 않은 로그인 대기 세션을 확인할 때)
@@ -546,16 +572,8 @@ impl HttpBackend {
     where
         R: DeserializeOwned,
     {
-        let resp = self
-            .client
-            .get(format!("{}{}", self.base_url, path))
-            .query(query)
-            .header("x-oauth-hash", &session.hash)
-            .header("x-oauth-token", &session.token)
-            .send()
-            .await
-            .map_err(send_error)?;
-        read_response(resp).await
+        let request = self.client.get(format!("{}{}", self.base_url, path)).query(query);
+        self.send(request.header("x-oauth-hash", &session.hash).header("x-oauth-token", &session.token)).await
     }
 }
 
@@ -622,15 +640,8 @@ impl EvalBackend for HttpBackend {
 
     async fn session_start(&self) -> Result<SessionStart, AppError> {
         // 발급에는 세션이 필요 없다. 익명 자리값으로 보낸다
-        let resp = self
-            .client
-            .post(format!("{}/session/start", self.base_url))
-            .header("x-oauth-hash", ANONYMOUS_HASH)
-            .header("x-oauth-token", ANONYMOUS_TOKEN)
-            .send()
-            .await
-            .map_err(send_error)?;
-        read_response(resp).await
+        let request = self.client.post(format!("{}/session/start", self.base_url));
+        self.send(request.header("x-oauth-hash", ANONYMOUS_HASH).header("x-oauth-token", ANONYMOUS_TOKEN)).await
     }
 
     async fn session_status(&self, session: &Session) -> Result<SessionStatus, AppError> {
@@ -643,6 +654,11 @@ impl EvalBackend for HttpBackend {
 
     fn session(&self) -> Session {
         HttpBackend::session(self)
+    }
+
+    fn retry_now(&self) {
+        // 쉬는 길이는 남긴다. 다시 닿지 못하면 더 오래 쉰다
+        self.rest().until = None;
     }
 
     async fn analytic_site(&self, host: &str) -> Result<Value, AppError> {
@@ -1069,6 +1085,42 @@ mod response_recovery_tests {
             vector: vec![0.0; 2],
             ref_: None,
         }
+    }
+
+    #[tokio::test]
+    async fn a_server_out_of_reach_is_not_waited_for_again_until_the_user_asks() {
+        let place = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = place.local_addr().unwrap();
+        drop(place);
+        let backend = HttpBackend::new(format!("http://{addr}")).unwrap();
+        assert!(matches!(backend.save(&save_req()).await.unwrap_err(), AppError::Offline(_)));
+
+        // 서버가 돌아왔지만 아직 쉬는 중이다: 묻지 않고 바로 답한다
+        let place = std::net::TcpListener::bind(addr).unwrap();
+        place.set_nonblocking(true).unwrap();
+        let asked = Instant::now();
+        for _ in 0..20 {
+            assert!(matches!(backend.clone().save(&save_req()).await.unwrap_err(), AppError::Offline(_)), "clone 도 함께 쉰다");
+        }
+        assert!(asked.elapsed() < Duration::from_millis(500), "{:?}", asked.elapsed());
+        assert!(place.accept().is_err(), "아무도 연결하지 않았다");
+        drop(place);
+
+        // 사용자가 직접 부르면 다시 닿고, 닿은 뒤로는 쉬지 않는다
+        let server = std::net::TcpListener::bind(addr).unwrap();
+        let answers = std::thread::spawn(move || {
+            for _ in 0..2 {
+                let (mut sock, _) = server.accept().unwrap();
+                let mut buf = [0u8; 4096];
+                let _ = std::io::Read::read(&mut sock, &mut buf);
+                std::io::Write::write_all(&mut sock, &http("400 Bad Request", "nope", None)).unwrap();
+            }
+        });
+        backend.retry_now();
+        for _ in 0..2 {
+            assert!(matches!(backend.save(&save_req()).await.unwrap_err(), AppError::Server { status: 400, .. }));
+        }
+        answers.join().unwrap();
     }
 
     #[tokio::test]

@@ -171,7 +171,7 @@ impl EmbeddingGemma {
             .map_err(embed_error("입력 임베딩 표 열기 실패"))?;
         let fingerprint = options
             .quant
-            .key("text")
+            .cache_key("text", options.encoder)
             .and_then(|k| Fingerprint::of(&weights, "text", &k).ok());
         let mut cache = fingerprint
             .as_ref()

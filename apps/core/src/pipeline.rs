@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 
+use premium_discount_sds::language::{Question, QuestionMeans};
 use serde::Serialize;
 
 use crate::api::{
@@ -361,8 +362,10 @@ impl<B: EvalBackend, E: Embedder, F: ProfanityFilter> Evaluator<B, E, F> {
             )));
         }
         let cc = cc.map(normalize_cc).transpose()?;
-        let vector = self.embed_checked(&with_prompt(Role::Query, text))?;
-        outbox.search(&vector, top_k as usize, cc.as_deref()).await
+        let question = self.embed_question(text)?;
+        let mut found = outbox.search(&question.vector, top_k as usize, cc.as_deref()).await?;
+        found.iter_mut().for_each(|m| m.score = question.similarity(m.score));
+        Ok(found)
     }
 
     /// 큐에 쌓인 저장을 보낸다. 앱을 시작할 때와 연결이 돌아왔을 때 호출한다.
@@ -463,8 +466,9 @@ impl<B: EvalBackend, E: Embedder, F: ProfanityFilter> Evaluator<B, E, F> {
         self.backend.status(request_id).await
     }
 
-    /// 검색 요청 만들기: 질의와 필터를 검사하고 질의 접두어를 붙여 임베딩한다 (욕설 필터는 저장 경로에만 적용)
-    fn build_search_request(&self, text: &str, opts: &SearchOptions) -> Result<SearchRequest, AppError> {
+    /// 검색 요청 만들기: 질의와 필터를 검사하고 질의 접두어를 붙여 임베딩한다 (욕설 필터는 저장 경로에만 적용).
+    /// 함께 주는 [`Question`] 으로 돌아온 점수를 사람이 보던 눈금으로 옮긴다
+    fn build_search_request(&self, text: &str, opts: &SearchOptions) -> Result<(SearchRequest, Question), AppError> {
         let text = non_empty("query", text)?;
         if !(TOP_K_MIN..=TOP_K_MAX).contains(&opts.top_k) {
             return Err(AppError::InvalidInput(format!(
@@ -486,22 +490,25 @@ impl<B: EvalBackend, E: Embedder, F: ProfanityFilter> Evaluator<B, E, F> {
         };
 
         // 검색 질의에는 질의 접두어를 붙여서 임베딩한다
-        let vector = self.embed_checked(&with_prompt(Role::Query, text))?;
-        Ok(SearchRequest {
-            vector,
+        let question = self.embed_question(text)?;
+        let req = SearchRequest {
+            vector: question.vector.clone(),
             top_k: opts.top_k,
             cc,
             root,
             ref_,
             to,
             tier,
-        })
+        };
+        Ok((req, question))
     }
 
     /// 평가 확인: 질문 임베딩 -> 서버 벡터 검색 (욕설 필터는 저장 경로에만 적용)
     pub async fn search(&self, text: &str, opts: SearchOptions) -> Result<SearchResponse, AppError> {
-        let req = self.build_search_request(text, &opts)?;
-        self.backend.search(&req).await
+        let (req, question) = self.build_search_request(text, &opts)?;
+        let mut found = self.backend.search(&req).await?;
+        found.matches.iter_mut().for_each(|m| m.score = question.similarity(m.score));
+        Ok(found)
     }
 
     /// 내 글(로컬)과 서버 검색을 한 번의 임베딩으로 함께 찾아 합친다.
@@ -510,10 +517,10 @@ impl<B: EvalBackend, E: Embedder, F: ProfanityFilter> Evaluator<B, E, F> {
     /// - 로컬 검색은 cc 필터만 지원한다. root·ref·to·tier 필터가 있으면 로컬 결과를 섞지 않는다 (필터를 어기게 된다).
     /// - 서버 검색이 실패하면(오프라인 등) 오류 대신 로컬 결과를 돌려주고 이유를 remote_error에 담는다.
     pub async fn search_merged(&self, text: &str, opts: SearchOptions, outbox: &Outbox) -> Result<MergedSearch, AppError> {
-        let req = self.build_search_request(text, &opts)?;
+        let (req, question) = self.build_search_request(text, &opts)?;
         let top_k = req.top_k as usize;
 
-        let local = if req.root.is_none() && req.ref_.is_none() && req.to.is_none() && req.tier.is_none() {
+        let mut local = if req.root.is_none() && req.ref_.is_none() && req.to.is_none() && req.tier.is_none() {
             outbox.search(&req.vector, top_k, req.cc.as_deref()).await?
         } else {
             Vec::new()
@@ -523,10 +530,12 @@ impl<B: EvalBackend, E: Embedder, F: ProfanityFilter> Evaluator<B, E, F> {
             // 가산으로 순위가 바뀌므로 서버에는 여유 있게 묻는다 (top_k 16, 유령 제거 여유 포함 32 ≤ 50)
             remote_req.top_k = remote_req.top_k.max(SCOPE_REMOTE_TOP_K);
         }
-        let (remote, remote_error) = match self.backend.search(&remote_req).await {
+        let (mut remote, remote_error) = match self.backend.search(&remote_req).await {
             Ok(resp) => (resp.matches, None),
             Err(err) => (Vec::new(), Some(err.to_string())),
         };
+        local.iter_mut().for_each(|m| m.score = question.similarity(m.score));
+        remote.iter_mut().for_each(|m| m.score = question.similarity(m.score));
         let matches = match &opts.scope {
             Some(scope) => merge_matches_scoped(local, remote, top_k, scope),
             None => merge_matches(local, remote, top_k),
@@ -541,6 +550,14 @@ impl<B: EvalBackend, E: Embedder, F: ProfanityFilter> Evaluator<B, E, F> {
             check_budget(&[Input::Text { tokens }])?;
         }
         Ok(())
+    }
+
+    /// 질문의 벡터. 질문과 같은 언어의 글이 아니라 뜻이 같은 글이 앞에 오도록 언어의 몫을 덜어 낸다
+    fn embed_question(&self, text: &str) -> Result<Question, AppError> {
+        let vector = self.embed_checked(&with_prompt(Role::Query, text))?;
+        // 글자 수가 아니라 모델의 조각 수로 짧은 말을 안다 (특수 토큰 둘을 뺀다)
+        let pieces = self.embedder.token_count(text)?.map_or(usize::MAX, |n| n.saturating_sub(2));
+        Ok(QuestionMeans::gemma2().without_language(&vector, pieces))
     }
 
     /// 예산 검사 + 임베딩 (검색 질의용)

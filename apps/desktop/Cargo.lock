@@ -5744,7 +5744,7 @@ checksum = "4050469837a6ff301cd14c1f8f24f88549e6d548f24f64e2148eb0f72cebc51f"
 [[package]]
 name = "lv-agent"
 version = "0.1.0"
-source = "git+https://github.com/Qntology/louis-vision?rev=3225c8a6e9cfb7253e6728217d144e18d7bb6c1d#3225c8a6e9cfb7253e6728217d144e18d7bb6c1d"
+source = "git+https://github.com/Qntology/louis-vision?rev=38929b192f5d57787cecdc5f15b3996c68bf4e5f#38929b192f5d57787cecdc5f15b3996c68bf4e5f"
 dependencies = [
  "anyhow",
  "chrono",
@@ -5752,8 +5752,8 @@ dependencies = [
  "lv-doc",
  "lv-domain",
  "lv-sds",
- "premium-discount-eval 0.1.0 (git+https://github.com/Qntology/premium-discount?rev=05b614817113cff5686131976e4296c8b993218d)",
- "premium-discount-sds 0.1.0 (git+https://github.com/Qntology/premium-discount?rev=05b614817113cff5686131976e4296c8b993218d)",
+ "premium-discount-eval 0.1.0 (git+https://github.com/Qntology/premium-discount?rev=d8b84a52c46fdd3f83db2149125f157bc7d870f8)",
+ "premium-discount-sds 0.1.0 (git+https://github.com/Qntology/premium-discount?rev=d8b84a52c46fdd3f83db2149125f157bc7d870f8)",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -5763,7 +5763,7 @@ dependencies = [
 [[package]]
 name = "lv-core"
 version = "0.1.0"
-source = "git+https://github.com/Qntology/louis-vision?rev=3225c8a6e9cfb7253e6728217d144e18d7bb6c1d#3225c8a6e9cfb7253e6728217d144e18d7bb6c1d"
+source = "git+https://github.com/Qntology/louis-vision?rev=38929b192f5d57787cecdc5f15b3996c68bf4e5f#38929b192f5d57787cecdc5f15b3996c68bf4e5f"
 dependencies = [
  "anyhow",
  "blake3",
@@ -5775,12 +5775,12 @@ dependencies = [
  "lv-sds",
  "memmap2",
  "once_cell",
- "premium-discount-cpu-kernels 0.1.0 (git+https://github.com/Qntology/premium-discount?rev=05b614817113cff5686131976e4296c8b993218d)",
- "premium-discount-distill 0.1.0 (git+https://github.com/Qntology/premium-discount?rev=05b614817113cff5686131976e4296c8b993218d)",
- "premium-discount-eval 0.1.0 (git+https://github.com/Qntology/premium-discount?rev=05b614817113cff5686131976e4296c8b993218d)",
- "premium-discount-nms 0.1.0 (git+https://github.com/Qntology/premium-discount?rev=05b614817113cff5686131976e4296c8b993218d)",
- "premium-discount-quant 0.1.0 (git+https://github.com/Qntology/premium-discount?rev=05b614817113cff5686131976e4296c8b993218d)",
- "premium-discount-relay 0.1.0 (git+https://github.com/Qntology/premium-discount?rev=05b614817113cff5686131976e4296c8b993218d)",
+ "premium-discount-cpu-kernels 0.1.0 (git+https://github.com/Qntology/premium-discount?rev=d8b84a52c46fdd3f83db2149125f157bc7d870f8)",
+ "premium-discount-distill 0.1.0 (git+https://github.com/Qntology/premium-discount?rev=d8b84a52c46fdd3f83db2149125f157bc7d870f8)",
+ "premium-discount-eval 0.1.0 (git+https://github.com/Qntology/premium-discount?rev=d8b84a52c46fdd3f83db2149125f157bc7d870f8)",
+ "premium-discount-nms 0.1.0 (git+https://github.com/Qntology/premium-discount?rev=d8b84a52c46fdd3f83db2149125f157bc7d870f8)",
+ "premium-discount-quant 0.1.0 (git+https://github.com/Qntology/premium-discount?rev=d8b84a52c46fdd3f83db2149125f157bc7d870f8)",
+ "premium-discount-relay 0.1.0 (git+https://github.com/Qntology/premium-discount?rev=d8b84a52c46fdd3f83db2149125f157bc7d870f8)",
  "rayon",
  "safetensors 0.8.0",
  "serde",
@@ -5796,7 +5796,7 @@ dependencies = [
 [[package]]
 name = "lv-doc"
 version = "0.1.0"
-source = "git+https://github.com/Qntology/louis-vision?rev=3225c8a6e9cfb7253e6728217d144e18d7bb6c1d#3225c8a6e9cfb7253e6728217d144e18d7bb6c1d"
+source = "git+https://github.com/Qntology/louis-vision?rev=38929b192f5d57787cecdc5f15b3996c68bf4e5f#38929b192f5d57787cecdc5f15b3996c68bf4e5f"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -5812,11 +5812,11 @@ dependencies = [
  "lv-sds",
  "once_cell",
  "pdf-extract",
- "premium-discount-eval 0.1.0 (git+https://github.com/Qntology/premium-discount?rev=05b614817113cff5686131976e4296c8b993218d)",
- "premium-discount-identity 0.1.0 (git+https://github.com/Qntology/premium-discount?rev=05b614817113cff5686131976e4296c8b993218d)",
- "premium-discount-nms 0.1.0 (git+https://github.com/Qntology/premium-discount?rev=05b614817113cff5686131976e4296c8b993218d)",
- "premium-discount-quant 0.1.0 (git+https://github.com/Qntology/premium-discount?rev=05b614817113cff5686131976e4296c8b993218d)",
- "premium-discount-sds 0.1.0 (git+https://github.com/Qntology/premium-discount?rev=05b614817113cff5686131976e4296c8b993218d)",
+ "premium-discount-eval 0.1.0 (git+https://github.com/Qntology/premium-discount?rev=d8b84a52c46fdd3f83db2149125f157bc7d870f8)",
+ "premium-discount-identity 0.1.0 (git+https://github.com/Qntology/premium-discount?rev=d8b84a52c46fdd3f83db2149125f157bc7d870f8)",
+ "premium-discount-nms 0.1.0 (git+https://github.com/Qntology/premium-discount?rev=d8b84a52c46fdd3f83db2149125f157bc7d870f8)",
+ "premium-discount-quant 0.1.0 (git+https://github.com/Qntology/premium-discount?rev=d8b84a52c46fdd3f83db2149125f157bc7d870f8)",
+ "premium-discount-sds 0.1.0 (git+https://github.com/Qntology/premium-discount?rev=d8b84a52c46fdd3f83db2149125f157bc7d870f8)",
  "quick-xml 0.41.0",
  "rayon",
  "serde",
@@ -5830,15 +5830,15 @@ dependencies = [
 [[package]]
 name = "lv-domain"
 version = "0.1.0"
-source = "git+https://github.com/Qntology/louis-vision?rev=3225c8a6e9cfb7253e6728217d144e18d7bb6c1d#3225c8a6e9cfb7253e6728217d144e18d7bb6c1d"
+source = "git+https://github.com/Qntology/louis-vision?rev=38929b192f5d57787cecdc5f15b3996c68bf4e5f#38929b192f5d57787cecdc5f15b3996c68bf4e5f"
 dependencies = [
  "anyhow",
  "chrono",
  "lv-sds",
- "premium-discount-eval 0.1.0 (git+https://github.com/Qntology/premium-discount?rev=05b614817113cff5686131976e4296c8b993218d)",
- "premium-discount-relay 0.1.0 (git+https://github.com/Qntology/premium-discount?rev=05b614817113cff5686131976e4296c8b993218d)",
- "premium-discount-schema 0.1.0 (git+https://github.com/Qntology/premium-discount?rev=05b614817113cff5686131976e4296c8b993218d)",
- "premium-discount-sds 0.1.0 (git+https://github.com/Qntology/premium-discount?rev=05b614817113cff5686131976e4296c8b993218d)",
+ "premium-discount-eval 0.1.0 (git+https://github.com/Qntology/premium-discount?rev=d8b84a52c46fdd3f83db2149125f157bc7d870f8)",
+ "premium-discount-relay 0.1.0 (git+https://github.com/Qntology/premium-discount?rev=d8b84a52c46fdd3f83db2149125f157bc7d870f8)",
+ "premium-discount-schema 0.1.0 (git+https://github.com/Qntology/premium-discount?rev=d8b84a52c46fdd3f83db2149125f157bc7d870f8)",
+ "premium-discount-sds 0.1.0 (git+https://github.com/Qntology/premium-discount?rev=d8b84a52c46fdd3f83db2149125f157bc7d870f8)",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -5847,16 +5847,16 @@ dependencies = [
 [[package]]
 name = "lv-kernels"
 version = "0.1.0"
-source = "git+https://github.com/Qntology/louis-vision?rev=3225c8a6e9cfb7253e6728217d144e18d7bb6c1d#3225c8a6e9cfb7253e6728217d144e18d7bb6c1d"
+source = "git+https://github.com/Qntology/louis-vision?rev=38929b192f5d57787cecdc5f15b3996c68bf4e5f#38929b192f5d57787cecdc5f15b3996c68bf4e5f"
 dependencies = [
- "premium-discount-cpu-kernels 0.1.0 (git+https://github.com/Qntology/premium-discount?rev=05b614817113cff5686131976e4296c8b993218d)",
+ "premium-discount-cpu-kernels 0.1.0 (git+https://github.com/Qntology/premium-discount?rev=d8b84a52c46fdd3f83db2149125f157bc7d870f8)",
  "rayon",
 ]
 
 [[package]]
 name = "lv-planar"
 version = "0.1.0"
-source = "git+https://github.com/Qntology/louis-vision?rev=3225c8a6e9cfb7253e6728217d144e18d7bb6c1d#3225c8a6e9cfb7253e6728217d144e18d7bb6c1d"
+source = "git+https://github.com/Qntology/louis-vision?rev=38929b192f5d57787cecdc5f15b3996c68bf4e5f#38929b192f5d57787cecdc5f15b3996c68bf4e5f"
 dependencies = [
  "anyhow",
  "image",
@@ -5867,8 +5867,8 @@ dependencies = [
  "lv-screen",
  "lv-sds",
  "lv-spatial",
- "premium-discount-eval 0.1.0 (git+https://github.com/Qntology/premium-discount?rev=05b614817113cff5686131976e4296c8b993218d)",
- "premium-discount-sds 0.1.0 (git+https://github.com/Qntology/premium-discount?rev=05b614817113cff5686131976e4296c8b993218d)",
+ "premium-discount-eval 0.1.0 (git+https://github.com/Qntology/premium-discount?rev=d8b84a52c46fdd3f83db2149125f157bc7d870f8)",
+ "premium-discount-sds 0.1.0 (git+https://github.com/Qntology/premium-discount?rev=d8b84a52c46fdd3f83db2149125f157bc7d870f8)",
  "rayon",
  "serde",
  "serde_json",
@@ -5879,7 +5879,7 @@ dependencies = [
 [[package]]
 name = "lv-router"
 version = "0.1.0"
-source = "git+https://github.com/Qntology/louis-vision?rev=3225c8a6e9cfb7253e6728217d144e18d7bb6c1d#3225c8a6e9cfb7253e6728217d144e18d7bb6c1d"
+source = "git+https://github.com/Qntology/louis-vision?rev=38929b192f5d57787cecdc5f15b3996c68bf4e5f#38929b192f5d57787cecdc5f15b3996c68bf4e5f"
 dependencies = [
  "anyhow",
  "chacha20poly1305",
@@ -5897,7 +5897,7 @@ dependencies = [
 [[package]]
 name = "lv-screen"
 version = "0.1.0"
-source = "git+https://github.com/Qntology/louis-vision?rev=3225c8a6e9cfb7253e6728217d144e18d7bb6c1d#3225c8a6e9cfb7253e6728217d144e18d7bb6c1d"
+source = "git+https://github.com/Qntology/louis-vision?rev=38929b192f5d57787cecdc5f15b3996c68bf4e5f#38929b192f5d57787cecdc5f15b3996c68bf4e5f"
 dependencies = [
  "anyhow",
  "candle-core",
@@ -5905,8 +5905,8 @@ dependencies = [
  "lv-core",
  "lv-kernels",
  "lv-sds",
- "premium-discount-eval 0.1.0 (git+https://github.com/Qntology/premium-discount?rev=05b614817113cff5686131976e4296c8b993218d)",
- "premium-discount-quant 0.1.0 (git+https://github.com/Qntology/premium-discount?rev=05b614817113cff5686131976e4296c8b993218d)",
+ "premium-discount-eval 0.1.0 (git+https://github.com/Qntology/premium-discount?rev=d8b84a52c46fdd3f83db2149125f157bc7d870f8)",
+ "premium-discount-quant 0.1.0 (git+https://github.com/Qntology/premium-discount?rev=d8b84a52c46fdd3f83db2149125f157bc7d870f8)",
  "serde",
  "serde_json",
  "tokenizers",
@@ -5916,11 +5916,11 @@ dependencies = [
 [[package]]
 name = "lv-sds"
 version = "0.1.0"
-source = "git+https://github.com/Qntology/louis-vision?rev=3225c8a6e9cfb7253e6728217d144e18d7bb6c1d#3225c8a6e9cfb7253e6728217d144e18d7bb6c1d"
+source = "git+https://github.com/Qntology/louis-vision?rev=38929b192f5d57787cecdc5f15b3996c68bf4e5f#38929b192f5d57787cecdc5f15b3996c68bf4e5f"
 dependencies = [
  "candle-core",
  "candle-nn",
- "premium-discount-sds 0.1.0 (git+https://github.com/Qntology/premium-discount?rev=05b614817113cff5686131976e4296c8b993218d)",
+ "premium-discount-sds 0.1.0 (git+https://github.com/Qntology/premium-discount?rev=d8b84a52c46fdd3f83db2149125f157bc7d870f8)",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -5930,7 +5930,7 @@ dependencies = [
 [[package]]
 name = "lv-spatial"
 version = "0.1.0"
-source = "git+https://github.com/Qntology/louis-vision?rev=3225c8a6e9cfb7253e6728217d144e18d7bb6c1d#3225c8a6e9cfb7253e6728217d144e18d7bb6c1d"
+source = "git+https://github.com/Qntology/louis-vision?rev=38929b192f5d57787cecdc5f15b3996c68bf4e5f#38929b192f5d57787cecdc5f15b3996c68bf4e5f"
 dependencies = [
  "anyhow",
  "candle-core",
@@ -5941,9 +5941,9 @@ dependencies = [
  "lv-core",
  "lv-kernels",
  "lv-sds",
- "premium-discount-distill 0.1.0 (git+https://github.com/Qntology/premium-discount?rev=05b614817113cff5686131976e4296c8b993218d)",
- "premium-discount-eval 0.1.0 (git+https://github.com/Qntology/premium-discount?rev=05b614817113cff5686131976e4296c8b993218d)",
- "premium-discount-sds 0.1.0 (git+https://github.com/Qntology/premium-discount?rev=05b614817113cff5686131976e4296c8b993218d)",
+ "premium-discount-distill 0.1.0 (git+https://github.com/Qntology/premium-discount?rev=d8b84a52c46fdd3f83db2149125f157bc7d870f8)",
+ "premium-discount-eval 0.1.0 (git+https://github.com/Qntology/premium-discount?rev=d8b84a52c46fdd3f83db2149125f157bc7d870f8)",
+ "premium-discount-sds 0.1.0 (git+https://github.com/Qntology/premium-discount?rev=d8b84a52c46fdd3f83db2149125f157bc7d870f8)",
  "rayon",
  "safetensors 0.8.0",
  "serde",
@@ -7429,7 +7429,7 @@ dependencies = [
 [[package]]
 name = "premium-discount-cpu-kernels"
 version = "0.1.0"
-source = "git+https://github.com/Qntology/premium-discount?rev=05b614817113cff5686131976e4296c8b993218d#05b614817113cff5686131976e4296c8b993218d"
+source = "git+https://github.com/Qntology/premium-discount?rev=d8b84a52c46fdd3f83db2149125f157bc7d870f8#d8b84a52c46fdd3f83db2149125f157bc7d870f8"
 dependencies = [
  "half",
  "rayon",
@@ -7440,6 +7440,7 @@ name = "premium-discount-desktop"
 version = "0.1.0"
 dependencies = [
  "premium-discount-app",
+ "premium-discount-manifest 0.1.0",
  "serde",
  "serde_json",
  "tauri",
@@ -7464,25 +7465,27 @@ dependencies = [
  "premium-discount-sds 0.1.0",
  "serde",
  "serde_json",
+ "unicode-normalization",
  "zeroize",
 ]
 
 [[package]]
 name = "premium-discount-distill"
 version = "0.1.0"
-source = "git+https://github.com/Qntology/premium-discount?rev=05b614817113cff5686131976e4296c8b993218d#05b614817113cff5686131976e4296c8b993218d"
+source = "git+https://github.com/Qntology/premium-discount?rev=d8b84a52c46fdd3f83db2149125f157bc7d870f8#d8b84a52c46fdd3f83db2149125f157bc7d870f8"
 dependencies = [
  "anyhow",
  "blake3",
  "candle-core",
  "candle-nn",
  "half",
- "premium-discount-cpu-kernels 0.1.0 (git+https://github.com/Qntology/premium-discount?rev=05b614817113cff5686131976e4296c8b993218d)",
- "premium-discount-quant 0.1.0 (git+https://github.com/Qntology/premium-discount?rev=05b614817113cff5686131976e4296c8b993218d)",
- "premium-discount-schema 0.1.0 (git+https://github.com/Qntology/premium-discount?rev=05b614817113cff5686131976e4296c8b993218d)",
- "premium-discount-sds 0.1.0 (git+https://github.com/Qntology/premium-discount?rev=05b614817113cff5686131976e4296c8b993218d)",
+ "premium-discount-cpu-kernels 0.1.0 (git+https://github.com/Qntology/premium-discount?rev=d8b84a52c46fdd3f83db2149125f157bc7d870f8)",
+ "premium-discount-quant 0.1.0 (git+https://github.com/Qntology/premium-discount?rev=d8b84a52c46fdd3f83db2149125f157bc7d870f8)",
+ "premium-discount-schema 0.1.0 (git+https://github.com/Qntology/premium-discount?rev=d8b84a52c46fdd3f83db2149125f157bc7d870f8)",
+ "premium-discount-sds 0.1.0 (git+https://github.com/Qntology/premium-discount?rev=d8b84a52c46fdd3f83db2149125f157bc7d870f8)",
  "serde",
  "serde_json",
+ "unicode-normalization",
  "zeroize",
 ]
 
@@ -7498,7 +7501,7 @@ dependencies = [
 [[package]]
 name = "premium-discount-eval"
 version = "0.1.0"
-source = "git+https://github.com/Qntology/premium-discount?rev=05b614817113cff5686131976e4296c8b993218d#05b614817113cff5686131976e4296c8b993218d"
+source = "git+https://github.com/Qntology/premium-discount?rev=d8b84a52c46fdd3f83db2149125f157bc7d870f8#d8b84a52c46fdd3f83db2149125f157bc7d870f8"
 dependencies = [
  "anyhow",
  "serde",
@@ -7525,7 +7528,7 @@ dependencies = [
 [[package]]
 name = "premium-discount-identity"
 version = "0.1.0"
-source = "git+https://github.com/Qntology/premium-discount?rev=05b614817113cff5686131976e4296c8b993218d#05b614817113cff5686131976e4296c8b993218d"
+source = "git+https://github.com/Qntology/premium-discount?rev=d8b84a52c46fdd3f83db2149125f157bc7d870f8#d8b84a52c46fdd3f83db2149125f157bc7d870f8"
 dependencies = [
  "getrandom 0.3.4",
  "hmac 0.12.1",
@@ -7546,7 +7549,7 @@ dependencies = [
 [[package]]
 name = "premium-discount-manifest"
 version = "0.1.0"
-source = "git+https://github.com/Qntology/premium-discount?rev=05b614817113cff5686131976e4296c8b993218d#05b614817113cff5686131976e4296c8b993218d"
+source = "git+https://github.com/Qntology/premium-discount?rev=d8b84a52c46fdd3f83db2149125f157bc7d870f8#d8b84a52c46fdd3f83db2149125f157bc7d870f8"
 dependencies = [
  "sha2 0.10.9",
 ]
@@ -7580,14 +7583,14 @@ dependencies = [
 [[package]]
 name = "premium-discount-nms"
 version = "0.1.0"
-source = "git+https://github.com/Qntology/premium-discount?rev=05b614817113cff5686131976e4296c8b993218d#05b614817113cff5686131976e4296c8b993218d"
+source = "git+https://github.com/Qntology/premium-discount?rev=d8b84a52c46fdd3f83db2149125f157bc7d870f8#d8b84a52c46fdd3f83db2149125f157bc7d870f8"
 dependencies = [
  "anyhow",
  "daachorse",
- "premium-discount-cpu-kernels 0.1.0 (git+https://github.com/Qntology/premium-discount?rev=05b614817113cff5686131976e4296c8b993218d)",
- "premium-discount-quant 0.1.0 (git+https://github.com/Qntology/premium-discount?rev=05b614817113cff5686131976e4296c8b993218d)",
- "premium-discount-schema 0.1.0 (git+https://github.com/Qntology/premium-discount?rev=05b614817113cff5686131976e4296c8b993218d)",
- "premium-discount-sds 0.1.0 (git+https://github.com/Qntology/premium-discount?rev=05b614817113cff5686131976e4296c8b993218d)",
+ "premium-discount-cpu-kernels 0.1.0 (git+https://github.com/Qntology/premium-discount?rev=d8b84a52c46fdd3f83db2149125f157bc7d870f8)",
+ "premium-discount-quant 0.1.0 (git+https://github.com/Qntology/premium-discount?rev=d8b84a52c46fdd3f83db2149125f157bc7d870f8)",
+ "premium-discount-schema 0.1.0 (git+https://github.com/Qntology/premium-discount?rev=d8b84a52c46fdd3f83db2149125f157bc7d870f8)",
+ "premium-discount-sds 0.1.0 (git+https://github.com/Qntology/premium-discount?rev=d8b84a52c46fdd3f83db2149125f157bc7d870f8)",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -7613,14 +7616,14 @@ dependencies = [
 [[package]]
 name = "premium-discount-quant"
 version = "0.1.0"
-source = "git+https://github.com/Qntology/premium-discount?rev=05b614817113cff5686131976e4296c8b993218d#05b614817113cff5686131976e4296c8b993218d"
+source = "git+https://github.com/Qntology/premium-discount?rev=d8b84a52c46fdd3f83db2149125f157bc7d870f8#d8b84a52c46fdd3f83db2149125f157bc7d870f8"
 dependencies = [
  "anyhow",
  "half",
  "memmap2",
- "premium-discount-cpu-kernels 0.1.0 (git+https://github.com/Qntology/premium-discount?rev=05b614817113cff5686131976e4296c8b993218d)",
- "premium-discount-manifest 0.1.0 (git+https://github.com/Qntology/premium-discount?rev=05b614817113cff5686131976e4296c8b993218d)",
- "premium-discount-sds 0.1.0 (git+https://github.com/Qntology/premium-discount?rev=05b614817113cff5686131976e4296c8b993218d)",
+ "premium-discount-cpu-kernels 0.1.0 (git+https://github.com/Qntology/premium-discount?rev=d8b84a52c46fdd3f83db2149125f157bc7d870f8)",
+ "premium-discount-manifest 0.1.0 (git+https://github.com/Qntology/premium-discount?rev=d8b84a52c46fdd3f83db2149125f157bc7d870f8)",
+ "premium-discount-sds 0.1.0 (git+https://github.com/Qntology/premium-discount?rev=d8b84a52c46fdd3f83db2149125f157bc7d870f8)",
  "rayon",
  "serde",
  "serde_json",
@@ -7640,10 +7643,10 @@ dependencies = [
 [[package]]
 name = "premium-discount-relay"
 version = "0.1.0"
-source = "git+https://github.com/Qntology/premium-discount?rev=05b614817113cff5686131976e4296c8b993218d#05b614817113cff5686131976e4296c8b993218d"
+source = "git+https://github.com/Qntology/premium-discount?rev=d8b84a52c46fdd3f83db2149125f157bc7d870f8#d8b84a52c46fdd3f83db2149125f157bc7d870f8"
 dependencies = [
- "premium-discount-nms 0.1.0 (git+https://github.com/Qntology/premium-discount?rev=05b614817113cff5686131976e4296c8b993218d)",
- "premium-discount-sds 0.1.0 (git+https://github.com/Qntology/premium-discount?rev=05b614817113cff5686131976e4296c8b993218d)",
+ "premium-discount-nms 0.1.0 (git+https://github.com/Qntology/premium-discount?rev=d8b84a52c46fdd3f83db2149125f157bc7d870f8)",
+ "premium-discount-sds 0.1.0 (git+https://github.com/Qntology/premium-discount?rev=d8b84a52c46fdd3f83db2149125f157bc7d870f8)",
  "serde",
 ]
 
@@ -7661,10 +7664,10 @@ dependencies = [
 [[package]]
 name = "premium-discount-schema"
 version = "0.1.0"
-source = "git+https://github.com/Qntology/premium-discount?rev=05b614817113cff5686131976e4296c8b993218d#05b614817113cff5686131976e4296c8b993218d"
+source = "git+https://github.com/Qntology/premium-discount?rev=d8b84a52c46fdd3f83db2149125f157bc7d870f8#d8b84a52c46fdd3f83db2149125f157bc7d870f8"
 dependencies = [
  "anyhow",
- "premium-discount-identity 0.1.0 (git+https://github.com/Qntology/premium-discount?rev=05b614817113cff5686131976e4296c8b993218d)",
+ "premium-discount-identity 0.1.0 (git+https://github.com/Qntology/premium-discount?rev=d8b84a52c46fdd3f83db2149125f157bc7d870f8)",
  "serde",
  "sha2 0.10.9",
  "unicode-normalization",
@@ -7685,10 +7688,10 @@ dependencies = [
 [[package]]
 name = "premium-discount-sds"
 version = "0.1.0"
-source = "git+https://github.com/Qntology/premium-discount?rev=05b614817113cff5686131976e4296c8b993218d#05b614817113cff5686131976e4296c8b993218d"
+source = "git+https://github.com/Qntology/premium-discount?rev=d8b84a52c46fdd3f83db2149125f157bc7d870f8#d8b84a52c46fdd3f83db2149125f157bc7d870f8"
 dependencies = [
  "anyhow",
- "premium-discount-schema 0.1.0 (git+https://github.com/Qntology/premium-discount?rev=05b614817113cff5686131976e4296c8b993218d)",
+ "premium-discount-schema 0.1.0 (git+https://github.com/Qntology/premium-discount?rev=d8b84a52c46fdd3f83db2149125f157bc7d870f8)",
  "serde",
  "serde_json",
  "sha2 0.10.9",
