@@ -61,9 +61,9 @@
 
 | 단계 | 코드 | 앱이 닿는 길 |
 |---|---|---|
-| 검사와 거르기 | `apps/core/src/pipeline.rs::check_and_filter_standalone` | 데스크톱의 저장. 시나리오가 재는 화면 없는 앱은 같은 파일의 `check_and_filter`를 지난다 |
+| 검사와 거르기 | `apps/core/src/pipeline.rs::check_and_filter_standalone` | 데스크톱의 저장. 시나리오가 재는 화면 없는 앱은 같은 파일의 `check_and_filter`를 지난다. 글만 보고는 어느 언어에서든 욕설인 낱말만 막는다 |
 | 뜻 벡터 | `apps/core/src/pipeline.rs::embed_checked_standalone` | `cmd_submit_evaluation`. 데스크톱은 뒤에서 도는 `worker.rs`가 만든다 |
-| 욕설 점수 | `crates/premium-discount-distill/src/safety.rs::SafetyHead` | `embeddinggemma.rs`의 `open_safety_head`. 모델 폴더에 헤드 파일이 있을 때만이다 |
+| 욕설 점수 | `crates/premium-discount-distill/src/safety.rs::RudeDirection` | `filter.rs::check_vector`. 저장할 벡터를 프로그램에 든 방향 하나와 내적하고, 그 언어의 점잖은 글과 거친 글이 놓인 자리로 잰다(표 40KB, `scripts/rude_direction.py`). 바로 저장하는 길(`pipeline.rs::embed_if_clean`)과 대기열(`worker.rs::run_vectorizer_cycle`)이 모두 묻는다. 모델 폴더에 큰 헤드(`SafetyHead`) 파일이 있으면 그것이 대신 정한다 |
 | 저장하고 보내기 | `apps/core/src/api.rs::send` | `cmd_submit_evaluation`, `cmd_flush_outbox` |
 | 내 글에서 찾기 | `apps/core/src/pipeline.rs::search_local` | `cmd_search_local` |
 | 합쳐 보여 주기 | `apps/core/src/pipeline.rs::search_merged` | `cmd_search_merged` |
@@ -117,7 +117,7 @@
 | `belebele.3` | meaning · 뜻 벡터 | 뜻의 세계. 같은 주장이 열두 언어에서 앞에 오는가 |
 | `belebele.4` | meaning · 내 글에서 찾기 | 뜻의 세계의 짧은 질문 |
 | `profanity-12.3` | meaning · 뜻 벡터 | 뜻의 세계의 거친 글 |
-| `profanity-12.4` | meaning · 욕설 점수 | 뜻의 세계를 헤드가 있는 모델 폴더로 돌린다 |
+| `profanity-12.4` | meaning · 욕설 점수 | 뜻의 세계를 배포되는 모델 폴더 그대로 돌린다. 큰 헤드의 몫은 헤드가 있는 폴더로 따로 잰다 |
 | `profanity-12.5` | judge · 문턱 정하기 | 판정의 세계의 문턱 두 가지. 언어마다 기준이 다른 상황을 더한다 |
 | `profanity-12.6` | meaning · 저장하고 보내기 | 뜻의 세계. 막은 글이 서버에 가지 않는가 |
 | `minecraft-like.4` | relative · 기준선 쌓기 | 아직 없다. 본 지 오래된 것과 방금 본 것이 어긋나는 기록을 만든다 |
@@ -169,8 +169,8 @@
 | 곳 | 무엇이 문제인가 |
 |---|---|
 | meaning · 뜻 벡터 | 이 저장소에서 가장 약한 단계다. 2,016개 중 1,447 |
-| meaning · 욕설 점수 | 공개할 수 있는 헤드가 없다. 배포되는 앱은 거친 글 64개 중 7개를 막는다. 데스크톱의 저장 길은 헤드가 있어도 묻지 않는다 |
+| meaning · 욕설 점수 | 배포되는 앱은 처음 보는 실제 댓글에서 거친 글의 13%만 막는다(방향을 넣기 전 7%). 프랑스어 18%, 스페인어 11%이고 일본어와 중국어는 거의 막지 못한다. 문턱을 당기면 33%까지 오르지만 점잖은 댓글의 1.8%가 함께 막혀, 거친 글이 스물에 하나라면 점잖은 글을 더 많이 잃는다. 우리 글만으로 배운 방향의 가르는 힘은 AUC 0.85, 공개할 수 없는 자료로 배운 헤드는 0.91이다. 나머지는 서버가 거른다 |
 | promotion의 뒤 세 단계 | 앱이 닿지 않는다. 배운 것을 올리는 마디(`webmainbench.5`)가 여기서 막힌다 |
 | eyesight 전체 | 바깥에서 준 답을 재지 못한다. 그래서 `louis-vision`의 답을 이 저장소의 자로 잰 적이 없다. 명령을 열고 눈의 세계를 만든다 |
 | judge | 판정 스크립트가 함께 재 본 변경(`also_tried`)을 `judge`에 보내지 않는다. 지금은 하네스가 카드의 `dev.tried`(함께 재 본 변경의 수)로 따로 막는다. 두 계산을 하나로 합친다 |
-| 길 찾기 | 하네스의 자동 길 찾기는 이름으로 찾아 세 곳이 틀린다: 기준선 쌓기, 이중 중심화, 욕설 점수. 2장의 표가 맞다 |
+| 길 찾기 | 하네스의 자동 길 찾기는 이름으로 찾아 두 곳이 틀린다: 기준선 쌓기, 이중 중심화. 2장의 표가 맞다 |

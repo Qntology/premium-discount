@@ -2010,6 +2010,7 @@ pub fn run() {
                             core.outbox_lock(),
                             nav_vec.as_ref(),
                             &embedder,
+                            sh.filter.as_ref(),
                             draft_vec.as_ref(),
                             &cache,
                             &hold_vec,
@@ -2022,6 +2023,9 @@ pub fn run() {
                         )
                         .await;
                         if let Ok(rep) = report {
+                            if !rep.evals_blocked.is_empty() {
+                                let _ = app_for_vec.emit("pd://blocked", &rep.evals_blocked);
+                            }
                             if rep.evals_queued_sync > 0 || (pol.auto_cloud_sync && rep.nav_labels_vectorized > 0) {
                                 sync_sig.notify_one();
                             }

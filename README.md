@@ -129,7 +129,7 @@ flowchart TD
 | `premium-discount-nav` | 접근성 내비게이션 코어: 후보 영역 합치기 · 번호(1~9) 매기기 · 이름의 개인정보 거르기 · 마찰 SDS · 타임트라이얼(`navmap/1`, `navmark/1`, `trial/1`) |
 | `premium-discount-identity` | 익명 계정(ethers 호환 BIP-39 지갑) · `hashId` · EIP-191 서명 · 요청 서명 · 글 속 시드 구문 감지 · `zeroize`. 기준 `contracts/wallet_v1.json` |
 | `premium-discount-schema` | `cc` 정규화(envelope), `to` · `bcc` 콘텐츠 주소(address), 앱 명령 인자 · 결과 · 오류 계약(contract) |
-| `premium-discount-filter` | 사전 기반 로컬 욕설 필터(한국어 어간 · 영어 낱말). 모델 · 네트워크 없음 |
+| `premium-discount-filter` | 사전 기반 로컬 욕설 필터(한국어 어간 · 영어 낱말). 모델 · 네트워크 없음. 벡터를 만드는 앱은 사전이 모르는 언어의 글을 저장할 벡터와 `premium-discount-distill`의 방향 하나를 내적해 거른다 |
 | `premium-discount-manifest` | 고정 파일(이름 · 크기 · SHA-256) 내려받기 검증 규칙(`.part`, 확인 뒤 이름 바꾸기, 안전한 상대 경로). HTTP 없음 |
 | `premium-discount-window` | 오버레이 창 계산(3단계 크기 · 자리 · 누르기/끌기 · 확장 스타일 · 알파 · 제자리 복귀)과 Win32 창 식별. 기본 기능 `win32` |
 | `premium-discount-mcp-protocol` | 최소 MCP(JSON-RPC 2.0, stdio 한 줄 한 메시지): `McpClient` · `serve()`. 스레드만, async 런타임 없음 |

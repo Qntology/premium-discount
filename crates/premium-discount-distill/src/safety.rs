@@ -7,6 +7,7 @@
 //! file (louis-vision `tools/distill/safety_head.py` trains and exports it).
 
 use std::collections::HashMap;
+use std::sync::OnceLock;
 
 use anyhow::{bail, ensure, Context, Result};
 
@@ -207,6 +208,96 @@ fn read_safetensors(bytes: &[u8]) -> Result<(Tensors, HashMap<String, String>)> 
     Ok((tensors, meta))
 }
 
+/// A vector that leans less than this to the usual text does not come from the model of the direction.
+const STRANGE: f32 = 0.3;
+
+/// A text belongs to a language if it leans to it by this much more than to any other.
+const LEAD: f32 = 0.02;
+
+/// How far a text leans towards rude ones: a dot product of its stored vector with one direction, the same for every language.
+///
+/// The direction is the mean of rude texts minus the mean of clean ones, from own synthetic texts in twelve languages only
+/// (`scripts/rude_direction.py`). So it is part of the program, needs no file beside it, and asks for no computation but the
+/// one that makes the vector anyway. Every language has its own scale on it: rude texts lean less far in Chinese than in
+/// English. The vector says which language it is. The larger [`SafetyHead`] knows more, but its weights cannot be given away.
+pub struct RudeDirection {
+    direction: Vec<f32>,
+    usual: Vec<f32>,
+    /// The mean of the texts of each language, and where its clean and its rude texts lie on the direction
+    languages: Vec<(Vec<f32>, [f32; 2])>,
+    alone: f32,
+    with_word: f32,
+}
+
+impl RudeDirection {
+    /// Little-endian: width and number of languages (`u32`), then as `f32` the direction, the means of the languages, the places
+    /// of their clean and rude texts, the threshold for a vector alone and the one for a text that also has a listed word.
+    pub fn from_bytes(bytes: &[u8]) -> Option<Self> {
+        let word = |at: usize| Some(u32::from_le_bytes(bytes.get(4 * at..4 * at + 4)?.try_into().ok()?) as usize);
+        let (width, count) = (word(0)?, word(1)?);
+        let numbers: Vec<f32> = bytes[8..].chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect();
+        let length = width.checked_mul(count.checked_add(1)?)?.checked_add(count.checked_mul(2)?)?.checked_add(2)?;
+        if width == 0 || count < 2 || bytes.len() % 4 != 0 || numbers.len() != length || numbers.iter().any(|x| !x.is_finite()) {
+            return None;
+        }
+        let (direction, rest) = numbers.split_at(width);
+        let (means, rest) = rest.split_at(width * count);
+        let mut usual: Vec<f32> = (0..width).map(|i| means.iter().skip(i).step_by(width).sum()).collect();
+        unit(&mut usual);
+        let languages = means.chunks_exact(width).zip(rest.chunks_exact(2)).map(|(mean, places)| {
+            let mut mean = mean.to_vec();
+            unit(&mut mean);
+            (mean, [places[0], places[1]])
+        });
+        Some(RudeDirection { direction: direction.to_vec(), usual, languages: languages.collect(), alone: rest[2 * count], with_word: rest[2 * count + 1] })
+    }
+
+    /// The direction for the vectors of EmbeddingGemma 2 with its prompt for documents.
+    pub fn gemma2() -> &'static Self {
+        static DIRECTION: OnceLock<RudeDirection> = OnceLock::new();
+        DIRECTION.get_or_init(|| Self::from_bytes(include_bytes!("../assets/gemma2_rude_direction.f32")).expect("the table is part of the program"))
+    }
+
+    /// Whether the text of this normalised vector is rude. `listed`: it has a word that is rude in one language and ordinary in
+    /// another, so less is needed. `None`: the vector does not come from the model of the direction.
+    pub fn rude(&self, vector: &[f32], listed: bool) -> Option<bool> {
+        if vector.len() != self.direction.len() || dot(vector, &self.usual) < STRANGE {
+            return None;
+        }
+        Some(self.lean(vector) >= if listed { self.with_word } else { self.alone })
+    }
+
+    /// 0: as far as the clean texts of its language lean on average, 1: as far as the rude ones.
+    fn lean(&self, vector: &[f32]) -> f32 {
+        let (mut best, mut second) = ((0, f32::MIN), f32::MIN);
+        for (i, (mean, _)) in self.languages.iter().enumerate() {
+            let near = dot(vector, mean);
+            if near > best.1 {
+                (best, second) = ((i, near), best.1);
+            } else {
+                second = second.max(near);
+            }
+        }
+        let [clean, rude] = if best.1 - second >= LEAD { self.languages[best.0].1 } else { self.common() };
+        (dot(vector, &self.direction) - clean) / (rude - clean)
+    }
+
+    /// The scale of all languages together, for a text that leans to none of them.
+    fn common(&self) -> [f32; 2] {
+        [0, 1].map(|side| self.languages.iter().map(|(_, places)| places[side]).sum::<f32>() / self.languages.len() as f32)
+    }
+
+    /// A vector of this model that leans about so far, for the tests of those who ask.
+    #[doc(hidden)]
+    pub fn vector_leaning(&self, lean: f32) -> Vec<f32> {
+        let [clean, rude] = self.common();
+        let (own, place) = (dot(&self.usual, &self.direction), clean + lean * (rude - clean));
+        let mut rest: Vec<f32> = self.usual.iter().zip(&self.direction).map(|(u, d)| u - own * d).collect();
+        unit(&mut rest);
+        rest.iter().zip(&self.direction).map(|(r, d)| (1.0 - place * place).sqrt() * r + place * d).collect()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -221,6 +312,37 @@ mod tests {
         }
         let header = serde_json::to_vec(&header).unwrap();
         [(header.len() as u64).to_le_bytes().to_vec(), header, data].concat()
+    }
+
+    #[test]
+    fn a_listed_word_needs_less_and_a_vector_of_another_model_is_not_judged() {
+        let direction = RudeDirection::gemma2();
+        let rude = |lean: f32, listed: bool| direction.rude(&direction.vector_leaning(lean), listed).unwrap();
+        assert!(!rude(0.0, false) && !rude(0.0, true), "a listed word alone does not make a text rude");
+        assert!(!rude(0.9, false) && rude(0.9, true));
+        assert!(rude(2.0, false) && rude(2.0, true));
+        let mut axis = vec![0.0; 768];
+        axis[0] = 1.0;
+        assert_eq!((direction.rude(&axis, true), direction.rude(&[1.0, 0.0], true)), (None, None));
+        let bytes = include_bytes!("../assets/gemma2_rude_direction.f32");
+        assert!(RudeDirection::from_bytes(&bytes[..bytes.len() - 4]).is_none() && RudeDirection::from_bytes(&bytes[4..]).is_none() && RudeDirection::from_bytes(&[]).is_none());
+    }
+
+    /// Axis 0 is the direction, 1 and 2 are two languages. Rude texts of the second lean half as far as those of the first.
+    #[test]
+    fn every_language_has_its_own_scale() {
+        let numbers = [[1.0f32, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]].concat();
+        let bytes: Vec<u8> = [3u32, 2].iter().flat_map(|x| x.to_le_bytes()).chain(numbers.iter().chain(&[0.0, 0.4, 0.0, 0.2, 1.2, 0.7]).flat_map(|x| x.to_le_bytes())).collect();
+        let direction = RudeDirection::from_bytes(&bytes).unwrap();
+        let text = |place: f32, language: usize| {
+            let mut v = vec![place, 0.0, 0.0];
+            v[language] = (1.0 - place * place).sqrt();
+            v
+        };
+        assert!((direction.lean(&text(0.2, 1)) - 0.5).abs() < 1e-5 && (direction.lean(&text(0.2, 2)) - 1.0).abs() < 1e-5);
+        assert_eq!((direction.rude(&text(0.3, 1), false), direction.rude(&text(0.3, 2), false)), (Some(false), Some(true)));
+        let between = text(0.3, 1).iter().zip(text(0.3, 2)).map(|(a, b)| (a + b) / 2.0f32.sqrt()).collect::<Vec<_>>();
+        assert!((direction.lean(&between) - between[0] / 0.3).abs() < 1e-5, "a text that leans to neither is measured on the common scale");
     }
 
     /// A head of two numbers per piece: it passes the first two inputs on, bad is the first axis.

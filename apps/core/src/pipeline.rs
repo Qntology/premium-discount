@@ -401,12 +401,7 @@ impl<B: EvalBackend, E: Embedder, F: ProfanityFilter> Evaluator<B, E, F> {
     pub fn embed_checked_standalone(&self, c: Checked) -> Result<Option<(SaveRequest, Option<ParentRef>)>, AppError> {
         let prompted = with_prompt(Role::Document, &c.text);
         self.check_token_budget(&prompted)?;
-        let (vector, verdict) = self.embedder.embed_judged(&prompted)?;
-        if verdict == Some(Verdict::Profane) {
-            return Ok(None);
-        }
-        let vector = l2_normalize(vector)?;
-        check_contract(&vector)?;
+        let Some(vector) = self.embed_if_clean(&prompted, &c.text)? else { return Ok(None) };
         Ok(Some((
             SaveRequest {
                 request_id: c.request_id,
@@ -421,6 +416,18 @@ impl<B: EvalBackend, E: Embedder, F: ProfanityFilter> Evaluator<B, E, F> {
             },
             c.parent,
         )))
+    }
+
+    /// 저장할 벡터를 만들면서 욕설을 판정한다. 욕설이면 `None`이다. 모델 옆에 헤드가 있으면 헤드가, 없으면 필터가 그 벡터를 보고 정한다
+    fn embed_if_clean(&self, prompted: &str, text: &str) -> Result<Option<Vec<f32>>, AppError> {
+        let (vector, verdict) = self.embedder.embed_judged(prompted)?;
+        if verdict == Some(Verdict::Profane) {
+            return Ok(None);
+        }
+        let vector = l2_normalize(vector)?;
+        check_contract(&vector)?;
+        let blocked = verdict.is_none() && self.filter.check_vector(text, &vector)? == Verdict::Profane;
+        Ok((!blocked).then_some(vector))
     }
 
     /// 입력 검사와 멱등 키 (모델을 쓰지 않는다)
@@ -439,12 +446,7 @@ impl<B: EvalBackend, E: Embedder, F: ProfanityFilter> Evaluator<B, E, F> {
         if !self.embedder.judges() && self.filter.check(&c.text)? == Verdict::Profane {
             return Ok(Prepared::Blocked);
         }
-        let (vector, verdict) = self.embedder.embed_judged(&prompted)?;
-        if verdict == Some(Verdict::Profane) {
-            return Ok(Prepared::Blocked);
-        }
-        let vector = l2_normalize(vector)?;
-        check_contract(&vector)?;
+        let Some(vector) = self.embed_if_clean(&prompted, &c.text)? else { return Ok(Prepared::Blocked) };
         Ok(Prepared::Ready {
             req: SaveRequest {
                 request_id: c.request_id,
@@ -815,6 +817,19 @@ mod tests {
         // 판정이 함께 왔으면 필터에는 묻지 않는다
         let e = Evaluator::new(FakeBackend::default(), Judging(Some(Verdict::Clean)), FakeFilter { profane: true });
         assert!(!matches!(e.prepare(&input()).unwrap(), Prepared::Blocked));
+    }
+
+    /// 배포되는 앱에는 헤드가 없다. 그때는 저장할 벡터가 거친 글 쪽으로 기울었는지로 정한다
+    #[test]
+    fn without_a_head_the_stored_vector_decides_on_both_ways_to_save() {
+        let direction = premium_discount_distill::safety::RudeDirection::gemma2();
+        for (text, lean, blocked) in [("Le train a du retard", 0.0, false), ("Le train a du retard", 0.9, true), ("Das Paket ist da", 0.9, false), ("ein rauer Satz", 2.0, true)] {
+            let embedder = FakeEmbedder { vector: direction.vector_leaning(lean), calls: AtomicUsize::new(0) };
+            let e = Evaluator::new(FakeBackend::default(), embedder, crate::filter::LocalFilter::default());
+            assert_eq!(matches!(e.prepare(&input(text)).unwrap(), Prepared::Blocked), blocked, "{text} {lean}");
+            let checked = e.check_and_filter(&input(text)).unwrap().expect("no word that is rude in every language");
+            assert_eq!(e.embed_checked_standalone(checked).unwrap().is_none(), blocked, "{text} {lean}");
+        }
     }
 
     struct FakeFilter {

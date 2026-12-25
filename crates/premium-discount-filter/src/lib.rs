@@ -13,6 +13,16 @@ pub enum Verdict {
     Profane,
 }
 
+/// 사전만 보고 알 수 있는 것
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Word {
+    None,
+    /// 영어에서는 욕설이지만 다른 언어의 평범한 낱말일 수 있다(프랑스어의 "retard"는 지연이다).
+    /// 글의 벡터가 있으면 거기에 물어보고, 없으면 욕설로 본다
+    Perhaps,
+    Sure,
+}
+
 // ---------------------------------------------------------------------------------------------
 // LocalFilter: 사전 기반 로컬 필터 (모델 파일도 네트워크도 필요 없다)
 //
@@ -26,6 +36,7 @@ pub enum Verdict {
 //      낱말 안에 기호·숫자를 끼운 우회를 잡는다. 공백은 낱말 경계로 존중한다 ("당시 발견"이 "시발"로 걸리면 안 된다).
 //      다만 한 글자씩 띄어 쓴 열("시 발", "ㅅ ㅂ")은 이어 붙여 본다. 어간을 품은 정상 낱말("시발점")은 먼저 지운다.
 //   3. 영어: 숫자·기호 치환(0→o, 1→i, 3→e, 4→a, 5→s, 7→t, @→a, $→s, !→i)을 거친 낱말 단위로 비교한다.
+//      낱말은 라틴 글자의 덩어리다. 악센트가 붙은 글자에서 자르지 않는다("retardé"의 앞부분은 낱말이 아니다).
 //      낱말 전체가 사전에 있거나, 어간을 포함하면 욕설이다. "cunt"처럼 다른 낱말 안에 우연히 들어가는 것
 //      ("Scunthorpe")은 어간이 아니라 낱말 전체 일치로만 본다. 한 글자씩 이어진 열("f u c k", "f.u.c.k")은 이어 붙여 본다.
 // ---------------------------------------------------------------------------------------------
@@ -57,6 +68,8 @@ pub struct LocalFilter {
     ko_stems: Vec<String>,
     ko_allowed: Vec<String>,
     en_words: HashSet<String>,
+    /// `with_words`로 더한 낱말. 부르는 쪽이 고른 것이라 언어를 묻지 않는다
+    own_words: HashSet<String>,
     en_stems: Vec<String>,
     en_allowed: HashSet<String>,
 }
@@ -67,6 +80,7 @@ impl Default for LocalFilter {
             ko_stems: KO_STEMS.iter().map(|s| s.to_string()).collect(),
             ko_allowed: KO_ALLOWED.iter().map(|s| s.to_string()).collect(),
             en_words: EN_WORDS.iter().map(|s| s.to_string()).collect(),
+            own_words: HashSet::new(),
             en_stems: EN_STEMS.iter().map(|s| s.to_string()).collect(),
             en_allowed: EN_ALLOWED.iter().map(|s| s.to_string()).collect(),
         }
@@ -92,7 +106,7 @@ impl LocalFilter {
                     self.ko_stems.push(compact);
                 }
             } else {
-                self.en_words.insert(deleet(&w));
+                self.own_words.insert(deleet(&w));
             }
         }
         self
@@ -129,23 +143,21 @@ impl LocalFilter {
         })
     }
 
-    fn has_english_profanity(&self, folded: &str) -> bool {
-        // 영숫자와 치환 기호로 이어진 덩어리를 낱말로 본다. 앞뒤에 붙은 기호("fuck!", "@home")는 떼고 치환한다
+    fn english_word(&self, folded: &str) -> Word {
+        // 라틴 글자와 숫자, 치환 기호로 이어진 덩어리를 낱말로 본다. 앞뒤에 붙은 기호("fuck!", "@home")는 떼고 치환한다
         let words: Vec<String> = folded
-            .split(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '@' | '$' | '!' | '|')))
+            .split(|c: char| !(is_latin(c) || c.is_ascii_digit() || matches!(c, '@' | '$' | '!' | '|')))
             .map(|w| w.trim_matches(|c: char| matches!(c, '@' | '$' | '!' | '|')))
             .filter(|w| !w.is_empty())
             .map(deleet)
             // 치환 뒤에도 남은 숫자는 낱말을 나눈다
-            .flat_map(|w| w.split(|c: char| !c.is_ascii_alphabetic()).filter(|p| !p.is_empty()).map(str::to_string).collect::<Vec<_>>())
+            .flat_map(|w| w.split(|c: char| !is_latin(c)).filter(|p| !p.is_empty()).map(str::to_string).collect::<Vec<_>>())
             .collect();
 
+        let listed = |w: &str| self.en_words.contains(w) || self.own_words.contains(w);
         for w in &words {
-            if self.en_words.contains(w.as_str()) {
-                return true;
-            }
-            if !self.en_allowed.contains(w.as_str()) && self.en_stems.iter().any(|s| w.contains(s.as_str())) {
-                return true;
+            if self.own_words.contains(w.as_str()) || !self.en_allowed.contains(w.as_str()) && self.en_stems.iter().any(|s| w.contains(s.as_str())) {
+                return Word::Sure;
             }
         }
         // "f u c k", "f.u.c.k": 한 글자짜리 낱말이 이어지면 이어 붙여서 다시 본다
@@ -155,23 +167,33 @@ impl LocalFilter {
                 run.push_str(w);
                 continue;
             }
-            if run.len() >= 3 && (self.en_words.contains(run.as_str()) || self.en_stems.iter().any(|s| run.contains(s.as_str()))) {
-                return true;
+            // 글자를 띄어 쓴 것은 숨기려고 한 것이다
+            if run.len() >= 3 && (listed(&run) || self.en_stems.iter().any(|s| run.contains(s.as_str()))) {
+                return Word::Sure;
             }
             run.clear();
         }
-        false
+        if words.iter().any(|w| listed(w)) { Word::Perhaps } else { Word::None }
     }
 }
 
 impl LocalFilter {
-    /// 사전으로 판정한다. 사전 필터는 실패하지 않는다 (앱의 `ProfanityFilter::check` 는 이것을 `Ok` 로 감싼다)
+    /// 사전만으로 판정한다. 글의 벡터가 없는 곳(MCP 서버, Raon Zena의 입력칸)이 쓴다. 사전 필터는 실패하지 않는다
     pub fn judge(&self, text: &str) -> Verdict {
-        let folded = fold(text);
-        if self.has_korean_profanity(&folded) || self.has_english_profanity(&folded) {
-            Verdict::Profane
-        } else {
+        if self.word(text) == Word::None {
             Verdict::Clean
+        } else {
+            Verdict::Profane
+        }
+    }
+
+    /// 글에 사전의 낱말이 있는가. 벡터를 만드는 앱은 `Sure`만 바로 막고, `Perhaps`는 벡터가 생긴 뒤에 정한다
+    pub fn word(&self, text: &str) -> Word {
+        let folded = fold(text);
+        if self.has_korean_profanity(&folded) {
+            Word::Sure
+        } else {
+            self.english_word(&folded)
         }
     }
 }
@@ -202,6 +224,11 @@ fn deleet(s: &str) -> String {
             _ => c,
         })
         .collect()
+}
+
+/// 라틴 글자: 악센트가 붙은 글자와, 글자 뒤에 따로 적힌 악센트까지
+fn is_latin(c: char) -> bool {
+    c.is_ascii_alphabetic() || matches!(c, '\u{C0}'..='\u{24F}' | '\u{300}'..='\u{36F}' | '\u{1E00}'..='\u{1EFF}') && !matches!(c, '×' | '÷')
 }
 
 /// 한글 음절(가-힣)과 호환 자모(ㄱ-ㅎ, ㅏ-ㅣ)
@@ -300,6 +327,19 @@ mod tests {
         }
     }
 
+    /// 앞의 다섯은 낱말을 악센트에서 자르던 때 막혔다. 뒤의 둘은 영어의 낱말과 글자가 같아서 사전만으로는 모른다
+    #[test]
+    fn a_word_of_another_language_is_not_cut_at_its_accents() {
+        let f = LocalFilter::default();
+        for t in ["Le vol est retardé de deux heures", "Travaux retardés", "une livraison retardée", "Le train a e\u{301}te\u{301} retarde\u{301}", "une bombe à retardement"] {
+            assert_eq!(f.word(t), Word::None, "{t:?}");
+        }
+        for t in ["Le train a du retard", "Pas de retard cette fois"] {
+            assert_eq!((f.word(t), f.judge(t)), (Word::Perhaps, Verdict::Profane), "{t:?}");
+        }
+        assert_eq!(f.word("fu\u{308}r 455 Euro × 3 ÷ 2"), Word::None);
+    }
+
     #[test]
     fn single_letters_that_do_not_spell_a_word_are_allowed() {
         assert!(!profane("a b c d e f g"));
@@ -309,7 +349,7 @@ mod tests {
     #[test]
     fn custom_words_extend_the_dictionary() {
         let f = LocalFilter::default().with_words(["badword", "나쁜말", "  ", ""]);
-        assert_eq!(f.judge("this has badword in it"), Verdict::Profane);
+        assert_eq!((f.judge("this has badword in it"), f.word("this has badword in it")), (Verdict::Profane, Word::Sure), "부르는 쪽이 고른 낱말은 언어를 묻지 않는다");
         assert_eq!(f.judge("이건 나 쁜 말 이다"), Verdict::Profane);
         assert_eq!(f.judge("badwords are fine"), Verdict::Clean, "낱말 전체 일치");
         assert_eq!(f.judge("totally fine text"), Verdict::Clean, "빈 낱말이 모든 글을 막지 않는다");
