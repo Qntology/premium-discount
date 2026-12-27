@@ -8,7 +8,7 @@
 use half::{bf16, f16};
 use rayon::prelude::*;
 
-use crate::{is_force_scalar, mr, Blocking, MR_MAX, NR};
+use crate::{mr, Blocking, MR_MAX, NR};
 
 const Q8_BLK: usize = 32;
 
@@ -94,7 +94,7 @@ macro_rules! panel_for_every_isa {
         #[inline]
         fn $run(a: &[f32], k: usize, rows: usize, w: &[$weight], scales: &[u16], out: &mut Tile) {
             #[cfg(target_arch = "x86_64")]
-            if !is_force_scalar() {
+            if !crate::is_force_scalar() {
                 if std::is_x86_feature_detected!("avx512f") {
                     return unsafe { $avx512(a, k, rows, w, scales, out) };
                 }
