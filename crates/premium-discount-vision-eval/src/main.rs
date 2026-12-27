@@ -566,6 +566,20 @@ fn main() -> Result<()> {
         return Ok(());
     }
 
+    // `--suite answers --answers <jsonl>`: what eyes answered about documents, against what the documents print. One verdict for every row.
+    if flag_val(&args, "--suite") == Some("answers") {
+        let path = flag_val(&args, "--answers").context("--suite answers requires --answers <JSON Lines of case, field, group, shown, answer>")?;
+        let rows = std::fs::read_to_string(path)?
+            .lines()
+            .enumerate()
+            .filter(|(_, line)| !line.trim().is_empty())
+            .map(|(at, line)| serde_json::from_str(line).with_context(|| format!("{path}, line {}", at + 1)))
+            .collect::<anyhow::Result<Vec<premium_discount_vision_eval::answers::Row>>>()?;
+        anyhow::ensure!(!rows.is_empty(), "{path} holds no answers");
+        println!("{}", serde_json::to_string(&premium_discount_vision_eval::answers::judge_answers(&rows))?);
+        return Ok(());
+    }
+
     // `--suite meta-nav --meta-gate-input <json>`: CN3 meta-checkpoint/meta-course gate.
     if flag_val(&args, "--suite") == Some("meta-nav") {
         let path = flag_val(&args, "--meta-gate-input").map(PathBuf::from).ok_or_else(|| {

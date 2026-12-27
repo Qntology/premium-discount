@@ -16,6 +16,100 @@ struct SendPtr(*mut f32);
 unsafe impl Sync for SendPtr {}
 unsafe impl Send for SendPtr {}
 
+type Tile = [[f32; NR]; MR_MAX];
+
+/// `R` rows of `a` (stride `k`) against one Q8 panel: a sum per block of 32, then the block's scale.
+#[inline(always)]
+fn q8_rows<const R: usize>(a: &[f32], k: usize, quants: &[i8], scales: &[u16], out: &mut Tile) {
+    let mut acc = [[0.0f32; NR]; R];
+    for (block, scale) in scales.chunks_exact(NR).enumerate() {
+        let k0 = block * Q8_BLK;
+        let mut d = [0.0f32; NR];
+        for j in 0..NR {
+            d[j] = f16::from_bits(scale[j]).to_f32();
+        }
+        let mut sub = [[0.0f32; NR]; R];
+        for kk in k0..(k0 + Q8_BLK).min(k) {
+            let qk: &[i8; NR] = quants[kk * NR..kk * NR + NR].try_into().unwrap();
+            for r in 0..R {
+                let av = a[r * k + kk];
+                for j in 0..NR {
+                    sub[r][j] = av.mul_add(qk[j] as f32, sub[r][j]);
+                }
+            }
+        }
+        for r in 0..R {
+            for j in 0..NR {
+                acc[r][j] = d[j].mul_add(sub[r][j], acc[r][j]);
+            }
+        }
+    }
+    out[..R].copy_from_slice(&acc);
+}
+
+/// `R` rows of `a` (stride `k`) against one BF16 panel.
+#[inline(always)]
+fn bf16_rows<const R: usize>(a: &[f32], k: usize, panel: &[u16], _: &[u16], out: &mut Tile) {
+    let mut acc = [[0.0f32; NR]; R];
+    for kk in 0..k {
+        let wk: &[u16; NR] = panel[kk * NR..kk * NR + NR].try_into().unwrap();
+        for r in 0..R {
+            let av = a[r * k + kk];
+            for j in 0..NR {
+                acc[r][j] = av.mul_add(f32::from_bits((wk[j] as u32) << 16), acc[r][j]);
+            }
+        }
+    }
+    out[..R].copy_from_slice(&acc);
+}
+
+/// One panel for `rows` rows, compiled once for every instruction set. Without its `target_feature` a `mul_add` is a call of the C library, and the
+/// smaller weights were 12 times slower than the published ones. The value is the same either way: one fused chain per element.
+macro_rules! panel_for_every_isa {
+    ($run:ident, $any:ident, $fma:ident, $avx512:ident, $rows:ident, $weight:ty) => {
+        #[inline(always)]
+        fn $any(a: &[f32], k: usize, rows: usize, w: &[$weight], scales: &[u16], out: &mut Tile) {
+            match rows {
+                1 => $rows::<1>(a, k, w, scales, out),
+                2 => $rows::<2>(a, k, w, scales, out),
+                3 => $rows::<3>(a, k, w, scales, out),
+                4 => $rows::<4>(a, k, w, scales, out),
+                5 => $rows::<5>(a, k, w, scales, out),
+                _ => $rows::<6>(a, k, w, scales, out),
+            }
+        }
+
+        #[cfg(target_arch = "x86_64")]
+        #[target_feature(enable = "avx2,fma")]
+        unsafe fn $fma(a: &[f32], k: usize, rows: usize, w: &[$weight], scales: &[u16], out: &mut Tile) {
+            $any(a, k, rows, w, scales, out)
+        }
+
+        #[cfg(target_arch = "x86_64")]
+        #[target_feature(enable = "avx512f,fma")]
+        unsafe fn $avx512(a: &[f32], k: usize, rows: usize, w: &[$weight], scales: &[u16], out: &mut Tile) {
+            $any(a, k, rows, w, scales, out)
+        }
+
+        #[inline]
+        fn $run(a: &[f32], k: usize, rows: usize, w: &[$weight], scales: &[u16], out: &mut Tile) {
+            #[cfg(target_arch = "x86_64")]
+            if !crate::is_force_scalar() {
+                if std::is_x86_feature_detected!("avx512f") {
+                    return unsafe { $avx512(a, k, rows, w, scales, out) };
+                }
+                if std::is_x86_feature_detected!("fma") && std::is_x86_feature_detected!("avx2") {
+                    return unsafe { $fma(a, k, rows, w, scales, out) };
+                }
+            }
+            $any(a, k, rows, w, scales, out)
+        }
+    };
+}
+
+panel_for_every_isa!(q8_panel, q8_any, q8_fma, q8_avx512, q8_rows, i8);
+panel_for_every_isa!(bf16_panel, bf16_any, bf16_fma, bf16_avx512, bf16_rows, u16);
+
 /// `NR = 32` k-major packed `Q8_0`-style weight matrix `[N_valid, K]` (F32 activations, F32 FMA accumulation).
 /// Each group of `Q8_BLK = 32` along `K` stores `NR` `i8` quants per `k` step and a `[NR]` vector of `f16` scales.
 pub struct PackedQ8W {
@@ -112,8 +206,6 @@ impl PackedQ8W {
 
         let body = |&(p0, p1): &(usize, usize)| {
             let out_ptr = &out_ptr;
-            // Align kc to Q8_BLK multiple >= 32 so block scales map cleanly.
-            let kc_blocks = (blk.kc / Q8_BLK).max(1);
             let mut m0 = 0;
             while m0 < m {
                 let m1 = (m0 + blk.mc.max(mr)).min(m);
@@ -125,35 +217,7 @@ impl PackedQ8W {
                         let pq = self.panel_quants(p);
                         let ps = self.panel_scales(p);
                         let mut acc = [[0.0f32; NR]; MR_MAX];
-                        let mut kb0 = 0;
-                        while kb0 < self.k_blocks {
-                            let kb1 = (kb0 + kc_blocks).min(self.k_blocks);
-                            for kb in kb0..kb1 {
-                                let k0 = kb * Q8_BLK;
-                                let k1 = (k0 + Q8_BLK).min(k);
-                                let s_slice = &ps[kb * NR..kb * NR + NR];
-                                let mut d_f32 = [0.0f32; NR];
-                                for j in 0..NR {
-                                    d_f32[j] = f16::from_bits(s_slice[j]).to_f32();
-                                }
-                                let mut sub = [[0.0f32; NR]; MR_MAX];
-                                for kk in k0..k1 {
-                                    let qk = &pq[kk * NR..kk * NR + NR];
-                                    for r in 0..rows {
-                                        let av = a_blk[r * k + kk];
-                                        for j in 0..NR {
-                                            sub[r][j] = av.mul_add(qk[j] as f32, sub[r][j]);
-                                        }
-                                    }
-                                }
-                                for r in 0..rows {
-                                    for j in 0..NR {
-                                        acc[r][j] = d_f32[j].mul_add(sub[r][j], acc[r][j]);
-                                    }
-                                }
-                            }
-                            kb0 = kb1;
-                        }
+                        q8_panel(a_blk, k, rows, pq, ps, &mut acc);
                         let col0 = p * NR;
                         let valid = NR.min(n_valid.saturating_sub(col0));
                         for r in 0..rows {
@@ -270,7 +334,6 @@ impl PackedBF16W {
 
         let body = |&(p0, p1): &(usize, usize)| {
             let out_ptr = &out_ptr;
-            let kc = blk.kc.max(1);
             let mut m0 = 0;
             while m0 < m {
                 let m1 = (m0 + blk.mc.max(mr)).min(m);
@@ -281,21 +344,7 @@ impl PackedBF16W {
                     for p in p0..p1 {
                         let pw = self.panel(p);
                         let mut acc = [[0.0f32; NR]; MR_MAX];
-                        let mut k0 = 0;
-                        while k0 < k {
-                            let k1 = (k0 + kc).min(k);
-                            for kk in k0..k1 {
-                                let wk = &pw[kk * NR..kk * NR + NR];
-                                for r in 0..rows {
-                                    let av = a_blk[r * k + kk];
-                                    for j in 0..NR {
-                                        let w_f32 = f32::from_bits((wk[j] as u32) << 16);
-                                        acc[r][j] = av.mul_add(w_f32, acc[r][j]);
-                                    }
-                                }
-                            }
-                            k0 = k1;
-                        }
+                        bf16_panel(a_blk, k, rows, pw, &[], &mut acc);
                         let col0 = p * NR;
                         let valid = NR.min(n_valid.saturating_sub(col0));
                         for r in 0..rows {
@@ -387,6 +436,25 @@ mod tests {
         qw.gemm(&a[..k], 1, &mut out_m1, Blocking::default(), 1);
         for (x, y) in out_m1.iter().zip(&out1[..n_valid]) {
             assert_eq!(x.to_bits(), y.to_bits(), "single-row vs batch row 0");
+        }
+    }
+
+    /// Both panels, on whatever this processor has, give the bits of the plain loop. Row counts 1 to 7 reach every width of the tile, 91 columns and
+    /// 170 weights a partial panel and a partial block.
+    #[test]
+    fn fast_instructions_change_no_bit() {
+        let (n_valid, k) = (91usize, 170usize);
+        let (a, w) = (det(7 * k, 5), det(n_valid * k, 6));
+        let (q8, b16) = (PackedQ8W::pack_from_f32(&w, n_valid, k), PackedBF16W::pack_from_f32(&w, n_valid, k));
+        for rows in 1..=6 {
+            let mut plain = [[0.0f32; NR]; MR_MAX];
+            let mut fast = plain;
+            q8_any(&a, k, rows, q8.panel_quants(2), q8.panel_scales(2), &mut plain);
+            q8_panel(&a, k, rows, q8.panel_quants(2), q8.panel_scales(2), &mut fast);
+            assert_eq!(plain.map(|r| r.map(f32::to_bits)), fast.map(|r| r.map(f32::to_bits)), "q8, {rows} rows");
+            bf16_any(&a, k, rows, b16.panel(2), &[], &mut plain);
+            bf16_panel(&a, k, rows, b16.panel(2), &[], &mut fast);
+            assert_eq!(plain.map(|r| r.map(f32::to_bits)), fast.map(|r| r.map(f32::to_bits)), "bf16, {rows} rows");
         }
     }
 
