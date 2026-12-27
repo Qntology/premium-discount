@@ -248,6 +248,10 @@ fn months(text: &str) -> Option<Vec<(u32, u32, u32)>> {
         }
         named.push(month(word)?);
     }
+    // 2010.5 is an amount. Numbers alone are a month only as people write one: 06/2026, 2026-06, 2026年6月
+    if named.is_empty() && !text.contains(['/', '-', '月', '월']) || named.is_empty() && text.contains('.') {
+        return None;
+    }
     let found = if named.is_empty() { small.clone() } else if small.is_empty() { named } else { return None };
     if found.iter().any(|m| !(1..=12).contains(m)) {
         return None;
@@ -485,7 +489,7 @@ mod tests {
             ("1. 7. – 30. 9. 2025", "od 1. července do 30. září 2025"), ("2025.07.01 ~ 2025.09.30", "2025년 7월 1일부터 9월 30일까지"), ("김민수", "김 민수"), ("1,025.50 USD", "1.025,50 USD"), ("1.025 €", "1025 EUR"), ("Jan 1 to Mar 31, 2025", "2025-01-01 to 2025-03-31"), ("240 litros", "240 L"), ("240 صندوق", "240 صندوقاً"), ("第 88213 号", "第88213号"),
             ("Invoice no. 4711", "Invoice 4711"), ("Rechnungsnummer: 4711", "Rechnung Nr. 4711"), ("n. ordine 312/2025", "ordine n. 312/2025"), ("注文番号 7719", "注文 No.7719"), ("주문번호 7719", "주문 7719번"),
             ("Q3 2024", "July to September 2024"), ("3. Quartal 2024", "2024-07-01 - 2024-09-30"), ("2024年第3四半期", "2024年7月から9月まで"), ("2024년 3분기", "2024년 7월 ~ 9월"), ("2º trimestre de 2023", "abril a junio de 2023"),
-            ("06/2026", "June 2026"), ("01/01/2026 – 03/31/2026", "2026-01-01 - 2026-03-31"), ("7, avenue Foch, Paris", "7 avenue Foch Paris"), ("75,50 유로", "EUR 75.50"),
+            ("06/2026", "June 2026"), ("01/01/2026 – 03/31/2026", "2026-01-01 - 2026-03-31"), ("7, avenue Foch, Paris", "7 avenue Foch Paris"), ("75,50 유로", "EUR 75.50"), ("2010.5", "2,010.50"), ("2024.1", "2,024.10"),
         ] {
             assert!(same_value(one, other) && same_value(other, one), "{one} is {other}");
         }
@@ -500,7 +504,7 @@ mod tests {
             ("1,234円", "1,234元"), ("$ 800", "€ 800"), ("4 mars 2026", "4 mai 2026"), ("04/03/2026", "03/04/2026"), ("2026年1月1日から1月31日まで", "2026年1月1日"), ("第0417号", "第417号"),
             ("12 kg", "12 pcs"), ("12.5 t", "12.5 kg"), ("2.5억 원", "2.5만 원"), ("2,5 mld. Kč", "2,5 mio Kč"), ("0.05", "0.5"), ("240 boxes", "240 bags"), ("5 m", "5 mm"), ("김민수", "김민주"), ("1.025 €", "1,025 €"), ("R$ 1.025", "R$ 1,025"), ("240 l", "240 kg"), ("二〇二六年十二月二十四日", "2026-12-14"), ("juin 2026", "juillet 2026"),
             ("Invoice no. 4711", "Order no. 4711"), ("Invoice no. 0417", "Invoice 417"), ("Invoice no. 4711", "Invoice no. 4712"), ("Q2 2023", "Q3 2023"), ("Q2 2023", "April to May 2023"), ("Q2 2023", "Q2 2024"),
-            ("01/02/2026 – 03/31/2026", "2026-02-01 - 2026-03-31"), ("7, avenue Foch", "17, avenue Foch"), ("3 of 4", "3/4 2026"), ("June 2026", "2026-06-01"), ("12 kg", "no. 12"),
+            ("01/02/2026 – 03/31/2026", "2026-02-01 - 2026-03-31"), ("7, avenue Foch", "17, avenue Foch"), ("3 of 4", "3/4 2026"), ("June 2026", "2026-06-01"), ("12 kg", "no. 12"), ("2010.5", "2010-05"),
         ] {
             assert!(!same_value(one, other) && !same_value(other, one), "{one} is not {other}");
         }
