@@ -63,7 +63,7 @@
 |---|---|---|
 | 검사와 거르기 | `apps/core/src/pipeline.rs::check_and_filter_standalone` | 데스크톱의 저장. 시나리오가 재는 화면 없는 앱은 같은 파일의 `check_and_filter`를 지난다. 글만 보고는 어느 언어에서든 욕설인 낱말만 막는다 |
 | 뜻 벡터 | `apps/core/src/pipeline.rs::embed_checked_standalone` | `cmd_submit_evaluation`. 데스크톱은 뒤에서 도는 `worker.rs`가 만든다 |
-| 욕설 점수 | `crates/premium-discount-distill/src/safety.rs::RudeDirection` | `filter.rs::check_vector`. 저장할 벡터를 프로그램에 든 방향 하나와 내적하고, 그 언어의 점잖은 글과 거친 글이 놓인 자리로 잰다(표 40KB, `scripts/rude_direction.py`). 바로 저장하는 길(`pipeline.rs::embed_if_clean`)과 대기열(`worker.rs::run_vectorizer_cycle`)이 모두 묻는다. 모델 폴더에 큰 헤드(`SafetyHead`) 파일이 있으면 그것이 대신 정한다 |
+| 욕설 점수 | `crates/premium-discount-distill/src/safety.rs::RudeDirection` | `filter.rs::check_vector`. 저장할 벡터를 프로그램에 든 방향 하나와 내적하고, 그 언어의 점잖은 글과 거친 글이 놓인 자리로 잰다(표 40KB, `scripts/rude_direction.py`). 바로 저장하는 길(`pipeline.rs::embed_if_clean`)과 대기열(`worker.rs::run_vectorizer_cycle`)이 모두 묻는다. 모델 폴더에 큰 헤드(`SafetyHead`) 파일이 있으면 바로 저장하는 길에서만 그것이 대신 정한다 |
 | 저장하고 보내기 | `apps/core/src/api.rs::send` | `cmd_submit_evaluation`, `cmd_flush_outbox` |
 | 내 글에서 찾기 | `apps/core/src/pipeline.rs::search_local` | `cmd_search_local` |
 | 합쳐 보여 주기 | `apps/core/src/pipeline.rs::search_merged` | `cmd_search_merged` |
@@ -84,7 +84,7 @@
 
 | 단계 | 코드 | 앱이 닿는 길 |
 |---|---|---|
-| 문서 재기 | `crates/premium-discount-vision-eval/src/doc_eval.rs::run_doc_eval_suite` | 평가기의 명령만. 코드 안의 정해진 숫자로 저를 시험한다 |
+| 문서 재기 | `crates/premium-discount-vision-eval/src/answers.rs::judge_answers` | 평가기의 명령 `--suite answers --answers 파일`. 바깥에서 준 답과 정답을 한 줄에 하나씩 받아 맞음, 틀림, 놓침, 지어냄으로 가른다. 평가기 프로그램이 곧 이 갈래의 제품이라, 그 프로그램이 닿으면 닿은 것이다 |
 | 화면 재기 | `crates/premium-discount-vision-eval/src/screen_eval.rs::run_screen_eval_suite` | 없다 |
 | 공간 재기 | `crates/premium-discount-vision-eval/src/spatial_eval.rs::run_spatial_eval_suite` | 없다 |
 
@@ -100,7 +100,7 @@
 | 라벨표의 세계: 화면 240장 × 라벨 다섯 벌 | relative | 라벨 × 필드 × 열두 언어, 뜻이 겹치는 라벨, 필드가 없는 라벨 | 아니다. 표는 `logis-center`가 쓰고 배정은 예제 `place_labels`가 한다 | `scripts/count_labels.py count` |
 | 뜻의 세계: 주장 56가지 × 열두 언어 | meaning | 같은 주제의 반대 주장, 거친 글과 점잖은 글, 닿지 않다가 돌아오는 서버, 그 서버에서 찾는 다른 사람 | 화면 없는 앱과 이 저장소의 서버 | `scripts/run_meaning_world.py` |
 | 표의 세계: 사람 40명 × 평가 120개 × 석 달 | promotion | 버릇이 다른 사람들, 분위기가 다른 장소, 도중에 바뀌는 값어치, 두 번 누른 표 | 서버의 cron과 앱의 읽기 | `scripts/run_vote_world.py` |
-| **눈의 세계: 없다** | eyesight | 만들 것: `louis-vision`이 답한 문서와 화면에 일부러 틀린 답(거의 맞은 것, 없는 것을 봤다고 한 것)을 섞는다. 맞은 것은 받고 틀린 것은 잡아내는가 | – | 평가기가 바깥에서 준 답을 재는 명령부터 있어야 한다 |
+| 눈의 세계: 문서 200건의 답 1,328개와 값 쌍 754개 | eyesight | `louis-vision`이 낸 답, 맞는 답을 일부러 망친 것(한 글자 다름, 같은 문서의 다른 값, 빠뜨림, 지어냄), 다르게 적은 같은 값. 맞은 것은 받고 틀린 것은 잡아내는가. 화면과 공간은 만들 것 | 평가기의 명령 그대로 | `scripts/run_eyes_world.py` |
 
 **계약으로 적힌 N:N은 자식 시나리오로 세지 않는다.** `contracts/`의 CNN, CL-SD, CL-OVF, CN, CN2, CN3, CN4, BN 같은 묶음은 라이브러리 시험이다. 앱을 지나지 않으므로 어느 단계가 깨졌는지 알려 주지 못한다. 지키는 데는 계속 쓰고, 그 능력이 앱에 이어지는 날 위의 세계로 올린다. 어느 갈래도 아닌 큰 묶음(코스 내비게이션)은 갈래를 새로 정한 뒤에 다룬다.
 
@@ -170,7 +170,9 @@
 |---|---|
 | meaning · 뜻 벡터 | 이 저장소에서 가장 약한 단계다. 2,016개 중 1,447 |
 | meaning · 욕설 점수 | 배포되는 앱은 처음 보는 실제 댓글에서 거친 글의 13%만 막는다(방향을 넣기 전 7%). 프랑스어 18%, 스페인어 11%이고 일본어와 중국어는 거의 막지 못한다. 문턱을 당기면 33%까지 오르지만 점잖은 댓글의 1.8%가 함께 막혀, 거친 글이 스물에 하나라면 점잖은 글을 더 많이 잃는다. 우리 글만으로 배운 방향의 가르는 힘은 AUC 0.85, 공개할 수 없는 자료로 배운 헤드는 0.91이다. 나머지는 서버가 거른다 |
-| promotion의 뒤 세 단계 | 앱이 닿지 않는다. 배운 것을 올리는 마디(`webmainbench.5`)가 여기서 막힌다 |
-| eyesight 전체 | 바깥에서 준 답을 재지 못한다. 그래서 `louis-vision`의 답을 이 저장소의 자로 잰 적이 없다. 명령을 열고 눈의 세계를 만든다 |
+| promotion의 뒤 세 단계 | 앱이 닿지 않는다. 배운 것을 올리는 마디(`webmainbench.5`)가 여기서 막힌다. 쉬는 동안 무엇을 보고 배울지는 사용자가 정한다 |
+| eyesight · 화면, 공간 재기 | 바깥에서 준 답을 재지 못한다. 문서는 2026-12-27부터 잰다: 7,722개 중 7,694 |
+| meaning · 앱의 다른 길 | 코드를 읽어서 안 것이고 재지 않았다(추론). laya 필터가 설치되어 있으면 벡터의 판정을 묻지 않는다. 그렇게 정한 일이지만(`filter.rs`), 전에는 목록의 낱말이 먼저 막던 글이 이제는 laya에만 달렸다. 큰 욕설 헤드는 데스크톱의 대기열에서 묻지 않는다. 화면 없는 앱이 대기열에 넣은 글은 데스크톱 앱을 열 때까지 처리되지 않는다 |
+| meaning · 보고서의 찾기 | 코드를 읽어서 안 것이고 재지 않았다(추론). `cmd_analytic_report`는 `embed_question`을 지나지 않아, 질문에서 언어의 몫을 더는 일(IL-051)이 요약글 찾기에는 닿지 않는다. MCP와 명령줄만 부르므로 몫은 작다 |
 | judge | 판정 스크립트가 함께 재 본 변경(`also_tried`)을 `judge`에 보내지 않는다. 지금은 하네스가 카드의 `dev.tried`(함께 재 본 변경의 수)로 따로 막는다. 두 계산을 하나로 합친다 |
 | 길 찾기 | 하네스의 자동 길 찾기는 이름으로 찾아 두 곳이 틀린다: 기준선 쌓기, 이중 중심화. 2장의 표가 맞다 |
