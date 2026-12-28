@@ -92,7 +92,18 @@ pub fn same_value(one: &str, other: &str) -> bool {
     match (days(&one), days(&other)) {
         (Some(a), Some(b)) => return a == b,
         (None, None) => {}
+        // A quarter and its first and last day are one time
+        (a, b) => return matches!((a.or_else(|| months(&one)), b.or_else(|| months(&other))), (Some(a), Some(b)) if a == b),
+    }
+    match (months(&one), months(&other)) {
+        (Some(a), Some(b)) => return a == b,
+        (None, None) => {}
         _ => return false,
+    }
+    if let (Some(a), Some(b)) = (paper(&one), paper(&other)) {
+        if a.named || b.named {
+            return a.number == b.number && a.words == b.words;
+        }
     }
     // 1.025 and 1,025: whoever wrote both means two numbers, and which one is a thousand times the other nobody can say here
     if matches!((lone_sign(&one), lone_sign(&other)), (Some(a), Some(b)) if a != b) {
@@ -133,10 +144,124 @@ fn plain(text: &str) -> String {
             ' ' if before.is_none_or(|b| b == ' ' || unspaced(b)) || after.is_none_or(unspaced) => {}
             // The full stop of a short word (`Nr.`, `n.o`), not the one between digits
             '.' if before.is_some_and(|b| b.is_alphabetic() && !unspaced(b)) && signs.get(at + 1).is_none_or(|next| *next == ' ' || *next == 'o') => {}
+            // "12, rue de la Paix": a comma beside a word parts the lines of an address and says nothing more. The one inside a number has no space behind it
+            ',' if signs.get(at + 1) == Some(&' ') && (before.is_some_and(char::is_alphabetic) || after.is_some_and(char::is_alphabetic)) => {}
             c => out.push(c),
         }
     }
     out
+}
+
+/// The number of a paper apart from the words around it.
+struct Paper {
+    /// Sign for sign: 0417 is not 417, ST-8575 is not 8575
+    number: String,
+    words: Vec<String>,
+    /// Whether it says itself that it is a number: "no.", "番号"
+    named: bool,
+}
+
+/// Words that say "number" and nothing about the paper
+const NUMBERS: &[&str] = &["no", "nr", "n", "nro", "num", "number", "numero", "número", "numéro", "nummer", "numer", "číslo", "č", "#", "№", "رقم", "رقمها", "番号", "编号", "編號", "号码", "号", "第", "번호", "번", "호", "제"];
+
+/// "Invoice no. 88213", "88213 invoice" and "Invoice: 88213" name one paper, "Order 88213" another. `None` unless there is exactly one number.
+fn paper(text: &str) -> Option<Paper> {
+    let inside = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '/' | '.' | '_');
+    let (mut words, mut numbers, mut now, mut named) = (Vec::new(), Vec::new(), String::new(), text.contains(['#', '№']));
+    let mut close = |now: &mut String| {
+        let mut run = std::mem::take(now);
+        // no.88213: the word stands right before the number
+        if let Some((word, rest)) = run.split_once('.').filter(|(word, rest)| NUMBERS.contains(word) && !rest.is_empty()) {
+            (named, run) = (true, (rest.to_string(), word).0);
+        }
+        let run = run.trim_matches(['.', '-', '/', '_']).to_string();
+        if run.is_empty() {
+        } else if run.chars().any(|c| c.is_ascii_digit()) {
+            numbers.push(run);
+        } else {
+            words.push(run);
+        }
+    };
+    for c in text.chars() {
+        // letters of another script end a number and begin a word: 注文7719
+        if now.chars().next_back().is_some_and(|last| c.is_alphanumeric() && inside(c) != inside(last) && !(last.is_alphabetic() && c.is_alphabetic() && !unspaced(c) && !unspaced(last))) {
+            close(&mut now);
+        }
+        if c.is_alphanumeric() || inside(c) { now.push(c) } else { close(&mut now) }
+    }
+    close(&mut now);
+    let [number] = &numbers[..] else { return None };
+    let mut kept = Vec::new();
+    for word in words {
+        let word = word.strip_prefix("ال").map_or(word.clone(), str::to_string);
+        if NUMBERS.contains(&word.as_str()) {
+            named = true;
+            continue;
+        }
+        // Rechnungsnummer, 注文番号, 주문번호: the paper and the word for number in one
+        let paper = ["snummer", "nummer", "番号", "编号", "編號", "번호", "号"].iter().find_map(|end| word.strip_suffix(end)).filter(|rest| !rest.is_empty());
+        named |= paper.is_some();
+        kept.push(paper.map_or(word.clone(), str::to_string));
+    }
+    kept.sort();
+    Some(Paper { number: number.clone(), words: kept, named })
+}
+
+const QUARTERS: &[&str] = &["quarter", "quartal", "trimestre", "trim", "kwartaal", "čtvrtletí", "四半期", "季度", "분기", "ربع", "الربع"];
+const FIRSTS: [&[&str]; 4] = [
+    &["first", "erstes", "ersten", "primer", "premier", "primeiro", "primo", "eerste", "první", "一", "الأول", "i"],
+    &["second", "zweites", "zweiten", "segundo", "deuxième", "secondo", "tweede", "druhé", "二", "الثاني", "ii"],
+    &["third", "drittes", "dritten", "tercer", "troisième", "terceiro", "terzo", "derde", "třetí", "三", "الثالث", "iii"],
+    &["fourth", "viertes", "vierten", "cuarto", "quatrième", "quarto", "vierde", "čtvrté", "四", "الرابع", "iv"],
+];
+
+/// The first and the last day of the months that a text names if it names nothing else: a quarter, one month, or one to another.
+fn months(text: &str) -> Option<Vec<(u32, u32, u32)>> {
+    let mut words: Vec<String> = Vec::new();
+    let kind = |c: char| if c.is_ascii_digit() { 0 } else if unspaced(c) { 1 } else if c.is_alphabetic() { 2 } else { 3 };
+    for c in text.chars() {
+        match words.last_mut().filter(|word| word.chars().next_back().map(kind) == Some(kind(c))) {
+            Some(word) => word.push(c),
+            None => words.push(c.to_string()),
+        }
+    }
+    let words: Vec<&str> = words.iter().map(String::as_str).filter(|w| w.chars().any(char::is_alphanumeric)).collect();
+    let years: Vec<u32> = words.iter().filter(|w| w.len() == 4).filter_map(|w| w.parse().ok()).filter(|y| (1900..2200).contains(y)).collect();
+    let small: Vec<u32> = words.iter().filter(|w| w.len() <= 2).filter_map(|w| w.parse().ok()).collect();
+    if words.iter().filter(|w| w.starts_with(|c: char| c.is_ascii_digit())).count() != years.len() + small.len() || years.is_empty() || years.len() > 2 || words.iter().any(|w| ["日", "일"].contains(w)) {
+        return None;
+    }
+    let last = |year: u32, month: u32| match month { 2 if year % 4 == 0 && (year % 100 != 0 || year % 400 == 0) => 29, 2 => 28, 4 | 6 | 9 | 11 => 30, _ => 31 };
+    let span = |from: (u32, u32), to: (u32, u32)| Some(vec![(from.0, from.1, 1), (to.0, to.1, last(to.0, to.1))]);
+    let quarter = words.iter().any(|w| QUARTERS.iter().any(|q| w.contains(q)) || matches!(*w, "q" | "t"));
+    let known = |w: &str| AROUND_DAYS.contains(&w) || w.chars().all(|c| "年月第度的至到からまで".contains(c)) || matches!(w, "in" | "im" | "o" | "e" | "th" | "st" | "nd" | "rd" | "º" | "ª" | "third" | "제" | "월" | "년" | "에서" | "~" | "through" | "till" | "a" | "à" | "l" | "عام" | "سنة" | "شهر" | "roku" | "rok");
+    if quarter {
+        let ordinal = words.iter().filter_map(|w| FIRSTS.iter().position(|names| names.contains(w) || w.chars().any(unspaced) && names.iter().any(|n| n.chars().all(unspaced) && w.contains(n) && !w.contains("四半期")))).map(|at| at as u32 + 1).next();
+        let number = match (&small[..], ordinal) { ([n], None) => *n, ([], Some(n)) => n, _ => return None };
+        let stray = words.iter().any(|w| !w.starts_with(|c: char| c.is_ascii_digit()) && !matches!(*w, "q" | "t") && !QUARTERS.iter().any(|q| w.contains(q)) && !FIRSTS.iter().any(|names| names.contains(w)) && !known(w));
+        return (!stray && (1..=4).contains(&number) && years.len() == 1).then(|| span((years[0], number * 3 - 2), (years[0], number * 3))).flatten();
+    }
+    let mut named: Vec<u32> = Vec::new();
+    for word in &words {
+        if word.starts_with(|c: char| c.is_ascii_digit()) || known(word) {
+            continue;
+        }
+        named.push(month(word)?);
+    }
+    // 2010.5 is an amount. Numbers alone are a month only as people write one: 06/2026, 2026-06, 2026年6月
+    if named.is_empty() && !text.contains(['/', '-', '月', '월']) || named.is_empty() && text.contains('.') {
+        return None;
+    }
+    let found = if named.is_empty() { small.clone() } else if small.is_empty() { named } else { return None };
+    if found.iter().any(|m| !(1..=12).contains(m)) {
+        return None;
+    }
+    match (&found[..], &years[..]) {
+        ([one], [year]) => span((*year, *one), (*year, *one)),
+        ([from, to], [year]) => span((*year, *from), (*year, *to)).filter(|_| from <= to),
+        ([from, to], [first, second]) => span((*first, *from), (*second, *to)),
+        _ => None,
+    }
 }
 
 /// Chinese and Japanese signs. Korean is written with spaces, but one before a counting word says nothing either.
@@ -175,6 +300,10 @@ enum Part {
 /// The days that a text names if it names nothing else: one, or the two ends of a time. Of three numbers with the year at the end the first is the day, as
 /// everywhere but in the United States; so 03/04/2026 is not 04/03/2026.
 fn days(text: &str) -> Option<Vec<(u32, u32, u32)>> {
+    // 2024年7月から9月まで names two months, not the ninth of July
+    if text.contains(['月', '월']) && !text.contains(['日', '일']) {
+        return None;
+    }
     let text = counted(text);
     let mut parts: Vec<Part> = Vec::new();
     let mut signs = text.chars().peekable();
@@ -210,7 +339,13 @@ fn days(text: &str) -> Option<Vec<(u32, u32, u32)>> {
         [_, _, _, _, _, _] => vec![day(&parts[..3])?, day(&parts[3..])?],
         _ => return None,
     };
-    days.iter().all(|&(year, month, day)| (1900..2200).contains(&year) && (1..=12).contains(&month) && (1..=31).contains(&day)).then_some(days)
+    let real = |days: &[(u32, u32, u32)]| days.iter().all(|&(year, month, day)| (1900..2200).contains(&year) && (1..=12).contains(&month) && (1..=31).contains(&day));
+    if real(&days) {
+        return Some(days);
+    }
+    // 03/31/2026 can only be read with the month first, so the whole text is
+    let turned: Vec<_> = days.iter().map(|&(year, month, day)| (year, day, month)).collect();
+    (parts.chunks(3).all(|part| matches!(part, [N(..), N(..), N(_, 4)])) && real(&turned)).then_some(turned)
 }
 
 fn day(parts: &[Part]) -> Option<(u32, u32, u32)> {
@@ -250,7 +385,7 @@ fn counted(text: &str) -> String {
 
 /// Names of one currency or unit. The first of a row stands for all.
 const UNITS: &[&[&str]] = &[
-    &["eur", "€", "euro", "euros"], &["usd", "$", "us$", "ドル", "美元", "달러", "dollar", "dollars"], &["gbp", "£"], &["jpy", "円", "엔"], &["cny", "元", "rmb", "人民币", "위안"], &["krw", "₩", "원"],
+    &["eur", "€", "euro", "euros", "유로", "ユーロ", "欧元", "يورو"], &["usd", "$", "us$", "ドル", "美元", "달러", "dollar", "dollars"], &["gbp", "£"], &["jpy", "円", "엔"], &["cny", "元", "rmb", "人民币", "위안"], &["krw", "₩", "원"],
     &["brl", "r$", "reais", "real"], &["czk", "kč"], &["sar", "ر.س", "ريال"], &["aed", "د.إ", "درهم"], &["%", "percent", "prozent", "por cento", "per cento", "procent", "por ciento", "pour cent", "퍼센트"],
     &["kg", "kilogram", "kilograms", "kilogramm", "kilogramme", "kilogrammes", "kilogramos", "kilogramas", "chilogrammi", "kilo", "킬로그램", "千克", "公斤", "キログラム", "كغ", "كجم"], &["dinar", "دينار"],
     &["l", "litre", "litres", "liter", "liters", "litro", "litros", "litri", "litrů", "リットル", "리터", "升", "لتر"],
@@ -352,6 +487,9 @@ mod tests {
             ("January 1 to 31, 2026", "2026-01-01 - 2026-01-31"), ("2026年1月1日から1月31日まで", "2026/01/01～2026/01/31"), ("Nr. 88213", "nr 88213"),
             ("2.5억 원", "250,000,000원"), ("125만 원", "1,250,000원"), ("2,5 mld. Kč", "2 500 000 000 Kč"), ("2,5 miliardi di euro", "2.500.000.000 €"), ("12,5 t", "12.500 kg"), ("0,05 €", "0,050 €"),
             ("1. 7. – 30. 9. 2025", "od 1. července do 30. září 2025"), ("2025.07.01 ~ 2025.09.30", "2025년 7월 1일부터 9월 30일까지"), ("김민수", "김 민수"), ("1,025.50 USD", "1.025,50 USD"), ("1.025 €", "1025 EUR"), ("Jan 1 to Mar 31, 2025", "2025-01-01 to 2025-03-31"), ("240 litros", "240 L"), ("240 صندوق", "240 صندوقاً"), ("第 88213 号", "第88213号"),
+            ("Invoice no. 4711", "Invoice 4711"), ("Rechnungsnummer: 4711", "Rechnung Nr. 4711"), ("n. ordine 312/2025", "ordine n. 312/2025"), ("注文番号 7719", "注文 No.7719"), ("주문번호 7719", "주문 7719번"),
+            ("Q3 2024", "July to September 2024"), ("3. Quartal 2024", "2024-07-01 - 2024-09-30"), ("2024年第3四半期", "2024年7月から9月まで"), ("2024년 3분기", "2024년 7월 ~ 9월"), ("2º trimestre de 2023", "abril a junio de 2023"),
+            ("06/2026", "June 2026"), ("01/01/2026 – 03/31/2026", "2026-01-01 - 2026-03-31"), ("7, avenue Foch, Paris", "7 avenue Foch Paris"), ("75,50 유로", "EUR 75.50"), ("2010.5", "2,010.50"), ("2024.1", "2,024.10"),
         ] {
             assert!(same_value(one, other) && same_value(other, one), "{one} is {other}");
         }
@@ -365,6 +503,8 @@ mod tests {
             ("6205.20", "2026-06-20"), ("ST-8575", "8575"),
             ("1,234円", "1,234元"), ("$ 800", "€ 800"), ("4 mars 2026", "4 mai 2026"), ("04/03/2026", "03/04/2026"), ("2026年1月1日から1月31日まで", "2026年1月1日"), ("第0417号", "第417号"),
             ("12 kg", "12 pcs"), ("12.5 t", "12.5 kg"), ("2.5억 원", "2.5만 원"), ("2,5 mld. Kč", "2,5 mio Kč"), ("0.05", "0.5"), ("240 boxes", "240 bags"), ("5 m", "5 mm"), ("김민수", "김민주"), ("1.025 €", "1,025 €"), ("R$ 1.025", "R$ 1,025"), ("240 l", "240 kg"), ("二〇二六年十二月二十四日", "2026-12-14"), ("juin 2026", "juillet 2026"),
+            ("Invoice no. 4711", "Order no. 4711"), ("Invoice no. 0417", "Invoice 417"), ("Invoice no. 4711", "Invoice no. 4712"), ("Q2 2023", "Q3 2023"), ("Q2 2023", "April to May 2023"), ("Q2 2023", "Q2 2024"),
+            ("01/02/2026 – 03/31/2026", "2026-02-01 - 2026-03-31"), ("7, avenue Foch", "17, avenue Foch"), ("3 of 4", "3/4 2026"), ("June 2026", "2026-06-01"), ("12 kg", "no. 12"), ("2010.5", "2010-05"),
         ] {
             assert!(!same_value(one, other) && !same_value(other, one), "{one} is not {other}");
         }
