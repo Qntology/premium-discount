@@ -192,7 +192,7 @@ flowchart TD
 | 대상 | 핀 값 | 위치 |
 | --- | --- | --- |
 | candle (`Qntology/candle-rocm-vulkan`) | `b1aca5d13a68698f9861d80acae38c16b140eefd` | 루트 `Cargo.toml` `[patch.crates-io]`, `verify-pins.py` `EXPECTED_CANDLE_REV` |
-| louis-vision (Tier 1) | `f73ad95c9cf4a9bcae52d7bd396154cd898083a5` | `apps/Cargo.toml` `lv-*` 전부, `verify-pins.py` `EXPECTED_LV_REV` |
+| louis-vision (Tier 1) | `19ee78eceb951088fcac798e4b5b083a1d3dcdc0` | `apps/Cargo.toml` `lv-*` 전부, `verify-pins.py` `EXPECTED_LV_REV` |
 | 이 저장소(`premium-discount`)를 핀하는 쪽 | 로컬 작업 트리 기준 `louis-vision/Cargo.toml` · `logis-center/Cargo.toml` 이 `d8b84a52c46fdd3f83db2149125f157bc7d870f8` 을 가리킴. `noto-sandbox/Cargo.toml` 은 `b024dbb5…` | 각 저장소의 `Cargo.toml` (로컬 체크아웃을 읽은 값 — 커밋 여부는 확인하지 않음) |
 
 - `verify-pins.py` 의 `EXPECTED_PD_REV` 는 현재 소비 저장소 핀 `d8b84a52c46fdd3f83db2149125f157bc7d870f8` 입니다. 릴리스 브랜치를 병합해 소비 저장소 핀을 올릴 때는 `EXPECTED_PD_REV` 도 함께 갱신해야 합니다.
